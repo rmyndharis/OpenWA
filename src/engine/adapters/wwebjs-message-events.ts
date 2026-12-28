@@ -8,6 +8,7 @@ import {
   type EditedMessage,
   type PollVoteEvent,
 } from '../interfaces/whatsapp-engine.interface';
+import { earlierChatOf } from '../identity/wa-id';
 import { readWid, type SerializedWid } from '../types/whatsapp-web-js.types';
 import {
   boundPollOptions,
@@ -449,12 +450,15 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
     // adapter boundary, so no downstream consumer ever sees engine-specific ack codes. The chat is
     // the one the id of the message names, so the ack of an old message names it like the other
     // events of the chat do.
-    const ackChatId = chatOf(msg);
+    const ackChatId = chatOf(msg) || undefined;
+    const earlierChatId = earlierChatOf(ackId, msg.from, msg.to);
     // An ack is told once, and one for an own message still being processed, while its media is fetched, would find
     // no row to advance: it follows the message, like the other changes that reach it meanwhile.
-    afterMessage(ackId, () =>
-      host.getCallbacks().onMessageAck?.(ackId, wwebjsAckToDeliveryStatus(ack), ackChatId || undefined),
-    );
+    afterMessage(ackId, () => {
+      const status = wwebjsAckToDeliveryStatus(ack);
+      if (earlierChatId) host.getCallbacks().onMessageAck?.(ackId, status, ackChatId, earlierChatId);
+      else host.getCallbacks().onMessageAck?.(ackId, status, ackChatId);
+    });
   });
 
   client.on('message_revoke_everyone', (after, before) => {

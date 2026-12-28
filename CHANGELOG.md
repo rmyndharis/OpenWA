@@ -191,8 +191,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lid too. They answered `404`: only the phone number found them.
 - whatsapp-web.js: such a message is found by the id stored for it, which names the phone number: for its receipts, and
   to answer, forward, react to, vote in, pin, star, edit or delete it. Each answered `404`.
-- whatsapp-web.js: the stored copy of such a message follows a deletion or an edit through the API by phone number. It
-  kept its text while the gateway did not know which lid the number belongs to.
+- whatsapp-web.js: the stored copy of such a message follows its acks and an edit or a deletion of it, made in WhatsApp
+  or through the API, and a reaction once the gateway knows the phone number of the lid. It kept its text and status.
 - whatsapp-web.js: `message.ack`, `poll.vote`, `message.edited` and `message.revoked` of such a message name its chat by
   the lid, as its id does. They named the phone number, so a webhook filter or an API key for the lid missed them. One
   for the phone number misses them while the gateway does not know that the lid belongs to it.

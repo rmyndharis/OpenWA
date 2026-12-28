@@ -11,7 +11,14 @@ import { updateMessageMetadata } from '../message/message-metadata';
 import { type MutationSource, type StoredMessageRef, storedSpellings } from './message-mutation-guard';
 import type { ContactDirectory } from '../../engine/identity/jid-candidates';
 import type { LidRowVetoes } from '../../engine/identity/lid-mapping-store.service';
-import { isChannelJid, parseWaId } from '../../engine/identity/wa-id';
+import {
+  SERIALIZED_MESSAGE_ID,
+  earlierChatOf,
+  isChannelJid,
+  messageIdInChat,
+  parseWaId,
+  toNeutralJid,
+} from '../../engine/identity/wa-id';
 import { judgeStoredRow, outboxPayloadPredicate, revokeSourceFor } from './message-row-judgement';
 import type { ChangeSlots, EditSlot, OwnRow } from './message-change-park';
 import type { SessionOwnershipService } from './session-ownership.service';
@@ -27,6 +34,8 @@ export type StoredRowVerdict = {
   row?: StoredMessageRef;
   /** The primary key of the row the judging read found. */
   rowId?: string;
+  /** The id it is stored under, which can be another one of the message's (see MessageMutationProjector.idsOf). */
+  storedId?: string;
   moved?: boolean;
   /** Why the row could not be read. */
   error?: unknown;
@@ -256,12 +265,40 @@ export class MessageMutationProjector {
   }
 
   /**
+   * The ids a message a change names can be stored under, its own first. A whatsapp-web.js id names the chat, and when
+   * WhatsApp moved a person's chat from the phone number to the lid, WhatsApp Web renamed it in the ids of the messages
+   * too, while a row keeps the one it was stored under: the id is also taken in the chats the change names and under
+   * the number known for the lid. An id that names no person's chat is the only one, with nothing looked up.
+   */
+  async idsOf(waMessageId: string, source?: MutationSource): Promise<string[]> {
+    if (!source) return [waMessageId];
+    const chat = SERIALIZED_MESSAGE_ID.exec(waMessageId)?.[2];
+    const phone = chat?.endsWith('@lid') ? await this.resolveLid?.(chat) : null;
+    const chats = [source.chatId, source.callerChatId, phone && `${phone}@c.us`];
+    return [...new Set([waMessageId, ...chats.map(id => messageIdInChat(waMessageId, toNeutralJid(id ?? '')))])];
+  }
+
+  /**
    * What the stored row says of a change: whether there is one to ask, and why the change must not touch
    * it (null when it may), with the row it read. A row that cannot be read is reported absent with no reason,
    * as before, and marked unread, and so is no row while the SENT write of the send under the id is kept to run
-   * again: the change waits for that row instead of going on without it.
+   * again: the change waits for that row instead of going on without it. Where none is stored under the id itself,
+   * the row under another id of the message is asked ({@link idsOf}).
    */
   async storedRowVerdict(sessionId: string, waMessageId: string, source: MutationSource): Promise<StoredRowVerdict> {
+    let verdict = await this.verdictUnder(sessionId, waMessageId, source);
+    for (const id of isAbsent(verdict) ? (await this.idsOf(waMessageId, source)).slice(1) : []) {
+      if (isAbsent(verdict)) verdict = await this.verdictUnder(sessionId, id, source);
+    }
+    return verdict;
+  }
+
+  /** {@link storedRowVerdict} of the row stored under one id. */
+  private async verdictUnder(
+    sessionId: string,
+    waMessageId: string,
+    source: MutationSource,
+  ): Promise<StoredRowVerdict> {
     if (!waMessageId) return { exists: false, reason: null };
     try {
       const options: FindOneOptions<Message> = {
@@ -276,6 +313,7 @@ export class MessageMutationProjector {
           ...(await judgeStoredRow(row, waMessageId, source, this.resolveLid)),
           row,
           rowId: row.id,
+          storedId: waMessageId,
         };
       }
       if (this.sendPending?.(sessionId, waMessageId)) {
@@ -429,7 +467,9 @@ export class MessageMutationProjector {
   ): Promise<void> {
     const canPark = canKeep ?? isLive;
     if (canPark && !canPark()) return;
-    const source = { kind: 'edit', chatId: message.chatId, fromMe: message.fromMe, author: message.author } as const;
+    const { chatId, fromMe, author } = message;
+    const callerChatId = earlierChatOf(message.messageId, message.from, message.to);
+    const source = { kind: 'edit', chatId, fromMe, author, callerChatId } as const;
     const slot: EditSlot = { body: message.body, judge: source, mark: 'changed', announceText: true };
     if (isLive && !isLive()) {
       const fence = await this.checkRetiredPeerFence(id);
@@ -547,7 +587,9 @@ export class MessageMutationProjector {
       await this.changeCopies(sessionId, waMessageId, slot.body, slot.judge, verdict);
       slot.outboxSettled = true;
     }
-    if (changed && announce && slot.announceText) await this.onTextChanged(sessionId, waMessageId);
+    if (changed && announce && slot.announceText) {
+      await this.onTextChanged(sessionId, verdict?.storedId ?? waMessageId);
+    }
     return { changed, target };
   }
 
@@ -602,7 +644,9 @@ export class MessageMutationProjector {
     const filed = verdict?.moved && verdict.row ? revokeSourceFor(verdict.row) : undefined;
     const ours = Boolean(verdict?.exists && !verdict.reason);
     const predicate = source ? outboxPayloadPredicate(source, this.resolveLid, ours, filed) : undefined;
-    await this.webhookService.changeMessageCopies?.(sessionId, waMessageId, { kind: 'rewrite', body }, predicate);
+    for (const id of await this.idsOf(waMessageId, source)) {
+      await this.webhookService.changeMessageCopies?.(sessionId, id, { kind: 'rewrite', body }, predicate);
+    }
   }
 
   /** Keep the marker alongside existing reactions, media and quote metadata. */

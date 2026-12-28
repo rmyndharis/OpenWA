@@ -31,6 +31,8 @@ describe('a delete or edit through the API, judged by the chat the engine found 
   let persisted: string[];
   let hooks: HookManager;
   let projector: MessageProjector;
+  // The phone number reported for LID; none unless a test sets one.
+  let phoneOfLid: string | null;
 
   const store = (row: Partial<Message>): Promise<unknown> =>
     messages.insert({
@@ -43,7 +45,7 @@ describe('a delete or edit through the API, judged by the chat the engine found 
       direction: MessageDirection.INCOMING,
       ...row,
     } as never);
-  const row = (): Promise<Message> => messages.findOneByOrFail({ waMessageId: 'WA-1' });
+  const row = (waMessageId = 'WA-1'): Promise<Message> => messages.findOneByOrFail({ waMessageId });
   const lidRef = (direction: 'incoming' | 'outgoing') => ({ chatId: LID, direction: direction as MessageDirection });
   const engineFound = (engineChatId?: string): void => {
     engine.deleteMessage.mockResolvedValue(engineChatId ? { engineChatId } : undefined);
@@ -62,6 +64,7 @@ describe('a delete or edit through the API, judged by the chat the engine found 
     engine = { deleteMessage: jest.fn(), editMessage: jest.fn() };
     engines.set('s1', engine as unknown as IWhatsAppEngine);
     hooks = new HookManager();
+    phoneOfLid = null;
     persisted = [];
     hooks.register('index', 'message:persisted', ctx => {
       persisted.push((ctx.data as { message: Message }).message.type);
@@ -79,8 +82,7 @@ describe('a delete or edit through the API, judged by the chat the engine found 
       undefined,
       undefined,
       undefined,
-      // No pairing of the lid and the phone number is reported.
-      { findPhoneForLid: jest.fn().mockResolvedValue(null) } as never,
+      { findPhoneForLid: (jid: string) => Promise.resolve(jid === LID ? phoneOfLid : null) } as never,
     );
     const pacing = { assertSendAllowed: jest.fn().mockResolvedValue(undefined) };
     service = new MessageService(messages, engines, projector, hooks, {} as never, pacing as never, {} as never);
@@ -213,6 +215,48 @@ describe('a delete or edit through the API, judged by the chat the engine found 
       await service.deleteMessage('s1', { chatId: FILED, messageId: 'WA-1' });
 
       expect(await row()).toMatchObject({ chatId: FILED, type: 'text', body: 'the original text' });
+    });
+  });
+
+  // WhatsApp Web renamed the chat in the ids of a person's messages when WhatsApp moved it from the phone number to the
+  // lid. A row keeps the id it was stored under.
+  describe('a message named by the id it has since its chat moved to the lid', () => {
+    const NOW = `true_${LID}_3EB0`;
+    const idIn = (chat: string): string => `true_${chat}_3EB0`;
+    const change = async (chatId: string, engineChatId: string): Promise<void> => {
+      engine.editMessage.mockResolvedValue({ id: NOW, timestamp: 1, engineChatId });
+      engine.deleteMessage.mockResolvedValue({ id: NOW, engineChatId });
+      await service.editMessage('s1', { chatId, messageId: NOW, body: 'edited' });
+      await service.deleteMessage('s1', { chatId, messageId: NOW });
+    };
+
+    // whatsapp-web.js reports the name of the chat its caller did not use.
+    it.each([
+      ['the phone number', PHONE, LID, null],
+      ['the lid', LID, PHONE, null],
+      ['the lid, which alone is reported, once it is known for the phone number', LID, LID, '628222'],
+    ])(
+      'is edited and cleared in the row from before, for a caller that names %s',
+      async (_named, chatId, other, phone) => {
+        phoneOfLid = phone;
+        await store({ waMessageId: idIn(PHONE), chatId: PHONE, to: PHONE, direction: MessageDirection.OUTGOING });
+
+        await change(chatId, other);
+
+        expect(await row(idIn(PHONE))).toMatchObject({ chatId: PHONE, type: 'revoked', body: '' });
+        // Once for the edit, once for the delete.
+        expect(persisted).toEqual(['text', 'revoked']);
+      },
+    );
+
+    it('leaves the message of another contact that has the same key alone', async () => {
+      const other = '628777@c.us';
+      await store({ waMessageId: idIn(other), chatId: other, to: other, direction: MessageDirection.OUTGOING });
+
+      await change(PHONE, LID);
+
+      expect(await row(idIn(other))).toMatchObject({ type: 'text', body: 'the original text' });
+      expect(persisted).toEqual([]);
     });
   });
 

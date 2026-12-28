@@ -5,7 +5,7 @@ import { createLogger, LoggerService } from '../../common/services/logger.servic
 import type { WwebjsEngineHost } from '../../engine/adapters/wwebjs-host';
 import { registerWwebjsMessageEvents } from '../../engine/adapters/wwebjs-message-events';
 import type { EngineEventCallbacks } from '../../engine/interfaces/whatsapp-engine.interface';
-import { Message, MessageDirection } from '../message/entities/message.entity';
+import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
 import { mediaFetch, SESSION } from '../../../test/helpers/message-media-fetch';
 
 /** The library's own message over a page model, as its events hand it over. */
@@ -45,6 +45,7 @@ describe('the chat a whatsapp-web.js message is announced and stored in', () => 
   let ds: DataSource;
   let gateway: ReturnType<typeof mediaFetch>;
   let client: EventEmitter;
+  let remember: jest.Mock;
 
   beforeEach(async () => {
     jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
@@ -58,13 +59,18 @@ describe('the chat a whatsapp-web.js message is announced and stored in', () => 
       onMessageCreate: message => projector.handleOwnSendEcho(SESSION, engine, message),
       onMessageEdited: message => projector.applyMessageEditQueued(SESSION, message),
       onMessageRevoked: message => projector.handleMessageRevoked(SESSION, engine, message),
+      onMessageReaction: event => projector.applyReactionQueued(SESSION, event),
+      onMessageAck: (...ack) => projector.handleMessageAck(SESSION, engine, ...ack),
     };
     const logger = createLogger('message-projector.wwebjs-chat.spec');
-    const host = { logger, getCallbacks: () => callbacks } as unknown as WwebjsEngineHost;
+    remember = jest.fn().mockResolvedValue(true);
+    const config = { lidMappingStore: { remember, resolveLid: () => null } };
+    const host = { logger, config, getCallbacks: () => callbacks } as unknown as WwebjsEngineHost;
     registerWwebjsMessageEvents(client as unknown as Client, host);
   });
 
   afterEach(async () => {
+    gateway.projector.onModuleDestroy();
     await ds.destroy();
     jest.restoreAllMocks();
   });
@@ -198,5 +204,164 @@ describe('the chat a whatsapp-web.js message is announced and stored in', () => 
     // A deletion through the API, which names the chat its caller and the engine both name.
     await gateway.projector.recordRevoke(SESSION, waMessageId, { kind: 'revoke', chatId, callerChatId: chatId });
     expect(await gateway.row(waMessageId)).toMatchObject({ ...filed, type: 'revoked', body: '' });
+  });
+
+  /**
+   * When WhatsApp moved the chats of persons from the phone number to the lid, WhatsApp Web renamed the chat in the ids
+   * of their messages and left the number at the messages' ends. A row keeps the id it was stored under.
+   */
+  describe('a message stored before its chat moved to the lid', () => {
+    const SENT: PageModel = { fromMe: true, remote: LID, from: ME, to: PHONE };
+    const RECEIVED: PageModel = { fromMe: false, remote: LID, from: PHONE, to: ME };
+    const storedIdOf = (model: PageModel, chat = PHONE): string => idOf({ ...model, remote: chat });
+    const storeBefore = (model: PageModel, chat = PHONE, filedUnder = chat): Promise<Message> =>
+      gateway.store({
+        waMessageId: storedIdOf(model, chat),
+        chatId: filedUnder,
+        from: model.fromMe ? ME : chat,
+        to: model.fromMe ? chat : ME,
+        type: 'text',
+        body: 'hello',
+        direction: model.fromMe ? MessageDirection.OUTGOING : MessageDirection.INCOMING,
+      });
+    const indexed: Array<[id: string, body: string]> = [];
+    const edit = async (model: PageModel): Promise<void> => {
+      client.emit('message_edit', onPage({ ...model, body: 'hello, all' }), 'hello, all', 'hello');
+      await settle();
+    };
+    const revoke = async (model: PageModel): Promise<void> => {
+      client.emit('message_revoke_everyone', onPage({ ...model, type: 'revoked', body: '' }), onPage(model));
+      await settle();
+    };
+    const reaction = (model: PageModel): object => ({
+      msgId: { _serialized: idOf(model) },
+      id: { remote: model.remote },
+      senderId: LID,
+      reaction: '+1',
+    });
+
+    beforeEach(() => {
+      indexed.length = 0;
+      gateway.hooks.register('index', 'message:persisted', ctx => {
+        const { waMessageId, body } = (ctx.data as { message: Message }).message;
+        indexed.push([waMessageId, body]);
+        return Promise.resolve({ continue: true });
+      });
+    });
+    // The number at the end of an old message is no word on whose number it is today, so no pair is reported by it.
+    afterEach(() => expect(remember).not.toHaveBeenCalled());
+
+    it.each([
+      ['sent', SENT, PHONE],
+      ['received', RECEIVED, PHONE],
+      ['sent that a message hook filed under another chat', SENT, GROUP],
+    ])('is edited, then cleared, by the events of one %s, which name the lid', async (_way, model, filedUnder) => {
+      const { id } = await storeBefore(model, PHONE, filedUnder);
+
+      await edit(model);
+      expect(announced('message.edited')).toEqual([
+        expect.objectContaining({ messageId: idOf(model), chatId: LID, body: 'hello, all' }),
+      ]);
+      expect(await gateway.messages.find()).toEqual([
+        expect.objectContaining({
+          id,
+          body: 'hello, all',
+          metadata: expect.objectContaining({ edited: true }) as object,
+        }),
+      ]);
+
+      await revoke(model);
+      expect(announced('message.revoked')).toEqual([expect.objectContaining({ revokedId: idOf(model), chatId: LID })]);
+      expect(await gateway.messages.find()).toEqual([expect.objectContaining({ id, type: 'revoked', body: '' })]);
+      expect(indexed).toEqual([
+        [storedIdOf(model), 'hello, all'],
+        [storedIdOf(model), ''],
+      ]);
+    });
+
+    it('is delivered and read by the acks of one sent', async () => {
+      await storeBefore(SENT);
+      const statusAfter = async (ack: number): Promise<string | undefined> => {
+        client.emit('message_ack', onPage(SENT), ack);
+        await settle();
+        return (await gateway.row(storedIdOf(SENT)))?.status;
+      };
+
+      expect(await statusAfter(2)).toBe(MessageStatus.DELIVERED);
+      expect(await statusAfter(3)).toBe(MessageStatus.READ);
+      expect(announced('message.ack')).toEqual([
+        expect.objectContaining({ messageId: idOf(SENT), chatId: LID, status: 'delivered' }),
+        expect.objectContaining({ messageId: idOf(SENT), chatId: LID, status: 'read' }),
+      ]);
+    });
+
+    it('takes a reaction, which carries no number, once the lid is known for it', async () => {
+      await storeBefore(RECEIVED);
+      client.emit('message_reaction', reaction(RECEIVED));
+      await settle();
+      expect((await gateway.row(storedIdOf(RECEIVED)))?.metadata).not.toHaveProperty('reactions');
+
+      gateway.lids.findPhoneForLid.mockImplementation(jid => Promise.resolve(jid === LID ? '628111' : null));
+      client.emit('message_reaction', reaction(RECEIVED));
+      await settle();
+
+      expect((await gateway.row(storedIdOf(RECEIVED)))?.metadata).toMatchObject({ reactions: { [LID]: '+1' } });
+      expect(announced('message.reaction')).toEqual([
+        expect.not.objectContaining({ reactions: expect.anything() as unknown }),
+        expect.objectContaining({ messageId: idOf(RECEIVED), chatId: LID, reactions: { [LID]: '+1' } }),
+      ]);
+    });
+
+    it('is edited in the row under its own id when it was stored again since, and cleared in both', async () => {
+      await storeBefore(RECEIVED);
+      await gateway.store({
+        waMessageId: idOf(RECEIVED),
+        chatId: LID,
+        from: PHONE,
+        to: ME,
+        type: 'text',
+        body: 'hello',
+      });
+
+      await edit(RECEIVED);
+      expect(await gateway.row(idOf(RECEIVED))).toMatchObject({ body: 'hello, all' });
+      expect(await gateway.row(storedIdOf(RECEIVED))).toMatchObject({ body: 'hello' });
+
+      await revoke(RECEIVED);
+      expect(await gateway.row(idOf(RECEIVED))).toMatchObject({ type: 'revoked', body: '' });
+      expect(await gateway.row(storedIdOf(RECEIVED))).toMatchObject({ type: 'revoked', body: '' });
+    });
+
+    it('is not the message of another contact that has the same key', async () => {
+      const other = '628999@c.us';
+      await storeBefore(SENT, other);
+
+      client.emit('message_ack', onPage(SENT), 3);
+      client.emit('message_reaction', reaction(SENT));
+      await edit(SENT);
+      await revoke(SENT);
+
+      expect(await gateway.row(storedIdOf(SENT, other))).toMatchObject({
+        body: 'hello',
+        type: 'text',
+        status: MessageStatus.SENT,
+      });
+      expect(indexed).toEqual([]);
+    });
+
+    it.each([
+      ['a group', `false_${GROUP}_KEY_${LID}`, GROUP],
+      ['a channel', `false_${CHANNEL}_KEY`, CHANNEL],
+      ['a contact on Baileys', 'KEY', PHONE],
+    ])(
+      'has no other id in %s: no lid is looked up for a message that is not stored',
+      async (_kind, messageId, chatId) => {
+        gateway.projector.applyReactionQueued(SESSION, { messageId, chatId, reaction: '+1', senderId: PHONE });
+        await settle();
+
+        expect(announced('message.reaction')).toHaveLength(1);
+        expect(gateway.lids.findPhoneForLid).not.toHaveBeenCalled();
+      },
+    );
   });
 });

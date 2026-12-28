@@ -1167,9 +1167,10 @@ export interface EngineEventCallbacks {
    * delivery signal to the neutral `DeliveryStatus`, so consumers never see engine-specific codes.
    * `chatId` is the conversation the acked message belongs to, canonicalized the same way the
    * inbound mappers canonicalize `IncomingMessage.chatId`; undefined when the engine's update
-   * carries no chat, and the emitted payload then omits the field rather than guess.
+   * carries no chat, and the emitted payload then omits the field rather than guess. `earlierChatId` is the chat of a
+   * message from before WhatsApp moved it, whose row can be stored under it (see `earlierChatOf`).
    */
-  onMessageAck?: (messageId: string, status: DeliveryStatus, chatId?: string) => void;
+  onMessageAck?: (messageId: string, status: DeliveryStatus, chatId?: string, earlierChatId?: string) => void;
   /**
    * Fired once per recipient as each one receives, reads or plays a message the account sent to a
    * group or status. Baileys only: whatsapp-web.js has no per-participant receipt event.

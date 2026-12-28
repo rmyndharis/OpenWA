@@ -31,7 +31,8 @@ export interface MutationSource {
   admin?: boolean;
   /**
    * For a delete or edit through the API, the chat its caller named when `chatId` is the one the engine reported:
-   * the engine found the message there too, so a row stored under either chat may take the change.
+   * the engine found the message there too, so a row stored under either chat may take the change. So may one stored
+   * before WhatsApp moved the chat to the lid, for a live change whose message still names the number at its end.
    */
   callerChatId?: string;
   /**

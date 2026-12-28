@@ -324,6 +324,16 @@ export function messageIdInChat(messageId: string, chat: string): string {
   return SERIALIZED_MESSAGE_ID.test(renamed) ? renamed : messageId;
 }
 
+/**
+ * The chat a whatsapp-web.js message was in before WhatsApp moved it from the phone number to the lid: the number its
+ * end still names while its id names the lid, so its row can be under the id with that number. Undefined for any other
+ * message.
+ */
+export function earlierChatOf(messageId: string, from?: string, to?: string): string | undefined {
+  const end = toNeutralJid((messageId.startsWith('true_') ? to : from) ?? '');
+  return messageIdInChat(messageId, end) === messageId ? undefined : end;
+}
+
 /** An id that names a person exactly as an engine writes it: digits, an optional device, a person's domain. */
 const PERSON_WID = /^\d{5,}(?::\d+)?@(?:c\.us|s\.whatsapp\.net|lid|hosted|hosted\.lid)$/;
 

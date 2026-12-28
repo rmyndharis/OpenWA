@@ -555,8 +555,9 @@ export class MessageProjector implements OnModuleDestroy {
     messageId: string,
     status: DeliveryStatus,
     chatId?: string,
+    earlierChatId?: string,
   ): void {
-    this.ackRevoke.handleMessageAck(id, engine, messageId, status, chatId);
+    this.ackRevoke.handleMessageAck(id, engine, messageId, status, chatId, earlierChatId);
   }
 
   /** Engine callback body for one recipient's receipt (Baileys group and status messages). */

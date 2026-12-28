@@ -8,6 +8,7 @@ import { WebhookService } from '../webhook/webhook.service';
 import { HookManager } from '../../core/hooks';
 import { LoggerService } from '../../common/services/logger.service';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
+import { earlierChatOf, messageIdInChat } from '../../engine/identity/wa-id';
 import {
   DeliveryStatus,
   IWhatsAppEngine,
@@ -95,6 +96,7 @@ export class MessageAckRevokeProjector {
     messageId: string,
     status: DeliveryStatus,
     chatId?: string,
+    earlierChatId?: string,
   ): void {
     if (!this.isOwnedLive(id, engine)) return;
     this.logger.debug(`Message ack: ${messageId} -> ${status}`, {
@@ -146,7 +148,8 @@ export class MessageAckRevokeProjector {
     // the receipt judged against it as receiptVerdict judges one (advanceKeptAcks).
     const keepAck = (error: unknown): Promise<void> | undefined => {
       if (!messageStatus) return undefined;
-      const acks: AckSlot = { judge: { kind: 'reaction', chatId: '' }, acks: new Map([[chat, messageStatus]]) };
+      const judge = { kind: 'reaction', chatId: '', callerChatId: earlierChatId } as const;
+      const acks: AckSlot = { judge, acks: new Map([[chat, messageStatus]]) };
       return this.recoveryPark.parkChange(id, messageId, { acks }, error);
     };
     const onAckError = (err: unknown): Promise<void> | void =>
@@ -233,7 +236,11 @@ export class MessageAckRevokeProjector {
     };
 
     if (!receiptChat) {
-      if (messageStatus) void advance(() => this.advanceAck(id, messageId, messageStatus));
+      // The row of a message from before its chat moved to the lid can be under the id that names the number.
+      const waMessageId = earlierChatId ? In([messageId, messageIdInChat(messageId, earlierChatId)]) : messageId;
+      if (messageStatus) {
+        void advance(() => this.advanceAck(id, messageId, messageStatus, { sessionId: id, waMessageId }));
+      }
       this.announceBehindMessage(id, messageId, announce);
       return;
     }
@@ -435,6 +442,7 @@ export class MessageAckRevokeProjector {
     // `message.id` is the revocation notification, which never matches a stored row.
     // `revokedId` falls back to `id` (Baileys, where the two are the same).
     const revokedWaMessageId = message.revokedId ?? message.id;
+    const earlierChatId = earlierChatOf(revokedWaMessageId, message.from, message.to);
     // A story is not a row of `messages`: the status store drops it, and the rest of the revoke goes on as for any chat.
     if (message.chatId === 'status@broadcast') this.statusProjector.removeDeletedStory(id, revokedWaMessageId, actor);
     const source: MutationSource | undefined = actor
@@ -447,6 +455,10 @@ export class MessageAckRevokeProjector {
     const isOwned = (): boolean => nodeOwnsSession(this.ownership, id);
     const apply = (): void => {
       void this.recordRevoke(id, revokedWaMessageId, source, true, isOwned);
+      // The row of a message from before its chat moved to the lid can be under the id that names the number.
+      if (earlierChatId) {
+        void this.recordRevoke(id, messageIdInChat(revokedWaMessageId, earlierChatId), source, true, isOwned);
+      }
 
       // Notify consumers regardless of whether the row existed: webhook (message.revoked
       // is a declared event) + the real-time dashboard stream.
@@ -554,12 +566,10 @@ export class MessageAckRevokeProjector {
     const filed = verdict?.moved && verdict.row ? revokeSourceFor(verdict.row) : undefined;
     const ours = Boolean(verdict?.exists && !verdict.reason);
     const predicate = slot.source ? outboxPredicateFor(this.lidMappingStore, slot.source, ours, filed) : undefined;
-    await this.webhookService.changeMessageCopies?.(
-      sessionId,
-      waMessageId,
-      { kind: slot.announced ? 'close' : 'redact' },
-      predicate,
-    );
+    const kind = slot.announced ? 'close' : 'redact';
+    for (const id of await this.mutationProjector.idsOf(waMessageId, slot.source)) {
+      await this.webhookService.changeMessageCopies?.(sessionId, id, { kind }, predicate);
+    }
   }
 
   /**

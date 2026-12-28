@@ -45,11 +45,14 @@ import { EventsGateway } from '../events/events.gateway';
 import { StatusStoreService } from '../status-store/status-store.service';
 import { SessionLidResolver } from './session-lid-resolver.service';
 import { LoggerService } from '../../common/services/logger.service';
+import { waitUntil } from '../../../test/helpers/wait-until';
 import type { IncomingMessage, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 
 const CHAT = '628111@c.us';
 const OTHER_CHAT = '628999@c.us';
 const LID = '999555@lid';
+// The lid WhatsApp moved the chat to; it is not reported as a pair with the phone number.
+const MOVED_TO = '777444@lid';
 const GROUP = '120363000000000001@g.us';
 const MEMBER = '628333@c.us';
 const MEMBER_LID = '999666@lid';
@@ -342,6 +345,48 @@ describe('Changes to a stored message and the copies its deliveries hold (SQLite
       expect(postedBodies()).toEqual([]);
     });
 
+    // The message was announced under the id that names the phone number, an edit made since the chat moved under the
+    // one that names the lid.
+    const idIn = (chat: string): string => `false_${chat}_3EB0`;
+    const deleteMoved = (): Promise<void> =>
+      projector.recordRevoke(sessionId, idIn(MOVED_TO), { kind: 'revoke', chatId: MOVED_TO, callerChatId: CHAT });
+    const revokeMoved = (): void =>
+      projector.handleMessageRevoked(sessionId, engine, {
+        id: `false_${MOVED_TO}_REVOKE`,
+        revokedId: idIn(MOVED_TO),
+        chatId: MOVED_TO,
+        from: CHAT,
+        to: '628222@c.us',
+        type: 'revoked',
+        body: '',
+        timestamp: 1_700_000_002,
+      });
+
+    it.each([
+      ['a revoke that names the lid', true, revokeMoved],
+      ['a delete through the API that names it', true, deleteMoved],
+      ['such a delete of a message that is not stored', false, deleteMoved],
+    ] as const)(
+      'are withdrawn, and those of the message from before its chat moved, by %s',
+      async (_l, stored, revoke) => {
+        if (stored) await storeRow(idIn(CHAT));
+        await openDelivery(idIn(CHAT), 'pending');
+        await keepFailedCopy(idIn(CHAT));
+        await openEdit(idIn(MOVED_TO), 'o6', 'secret edit', MOVED_TO);
+        const textsHeld = async (): Promise<unknown[]> => {
+          const [, ...ofEdit] = await editCopies('o6', idIn(MOVED_TO));
+          const ofMessage = [(await delivered(idIn(CHAT)))?.payload, await keptCopy(idIn(CHAT))];
+          return [...ofEdit, ...ofMessage.map(payload => payload?.body)].filter(Boolean);
+        };
+        expect(await textsHeld()).toEqual(['secret edit', 'secret edit', 'first text', 'first text']);
+
+        await revoke();
+        await waitUntil(async () => !(await textsHeld()).length, 5_000);
+
+        expect(await textsHeld()).toEqual([]);
+      },
+    );
+
     it("leave the edits of another chat's message, and of a message whose id only starts with it, alone", async () => {
       await storeRow('E_2');
       await openEdit('E_2', 'o2', 'kept edit', OTHER_CHAT);
@@ -496,6 +541,26 @@ describe('Changes to a stored message and the copies its deliveries hold (SQLite
       expect((await delivered('M-7'))?.payload).toMatchObject({ body: 'edited text', edited: true });
       await sweep();
       expect(postedBodies()).toEqual([expect.objectContaining({ body: 'edited text', edited: true })]);
+    });
+
+    it('rewrites the deliveries of a message announced before its chat moved, on an edit that names the lid', async () => {
+      const before = `false_${CHAT}_3EB1`;
+      await storeRow(before);
+      await openDelivery(before, 'pending');
+      await keepFailedCopy(before);
+
+      projector.applyMessageEditQueued(sessionId, {
+        messageId: `false_${MOVED_TO}_3EB1`,
+        chatId: MOVED_TO,
+        from: CHAT,
+        to: '628222@c.us',
+        body: 'edited text',
+        fromMe: false,
+      } as never);
+      await waitUntil(async () => (await keptCopy(before))?.body === 'edited text', 5_000);
+
+      expect((await delivered(before))?.payload).toMatchObject({ body: 'edited text', edited: true });
+      expect(await keptCopy(before)).toMatchObject({ body: 'edited text', edited: true });
     });
 
     it('rewrites a delivery handed to the queue and the copy a failed delivery keeps, on an edit through the API', async () => {
