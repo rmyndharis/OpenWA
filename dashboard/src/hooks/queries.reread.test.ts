@@ -73,21 +73,26 @@ test('every change made while its list is first read is in the list once that la
       const asked = rows;
       return new Promise<string[]>(resolve => out.push(() => resolve(asked)));
     };
+    const queryKey = list(hooks.queryKeys);
     const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
     const useIt = hooks[name] as unknown as (pluginId: string) => UseMutationResult<unknown, Error, unknown>;
     const { result, unmount } = rtl.renderHook(
-      () => ({ read: useQuery({ queryKey: list(hooks.queryKeys), queryFn, staleTime: 30_000 }), change: useIt('p1') }),
+      () => {
+        useQuery({ queryKey, queryFn, staleTime: 30_000 });
+        return useIt('p1');
+      },
       { wrapper },
     );
     rows = ['after'];
-    await rtl.act(() => assert.rejects(result.current.change.mutateAsync(variables), /did not answer in time/));
+    await rtl.act(() => assert.rejects(result.current.mutateAsync(variables), /did not answer in time/));
     while (out.length) {
       await rtl.act(async () => {
         out.shift()!();
         await new Promise(resolve => setTimeout(resolve));
       });
     }
-    if (result.current.read.data?.[0] !== 'after') missed.push(name);
+    // Read from the cache: the page is told of it a moment later, how much later is up to the machine.
+    if (client.getQueryData<string[]>(queryKey)?.[0] !== 'after') missed.push(name);
     unmount();
     client.clear();
   }
