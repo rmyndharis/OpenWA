@@ -7029,6 +7029,14 @@ describe('editMessage', () => {
     expect(res).toEqual({ id: 'M1', timestamp: 1700000002, engineChatId: '99887766@lid' });
   });
 
+  it('reports the lid for a message sent before its chat moved there, when the caller names the phone number', async () => {
+    const edit = jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1700000002 });
+    const id = { _serialized: 'M1', id: 'RAW1', remote: '99887766@lid' };
+    const own = { id, fromMe: true, from: '628000@c.us', to: '628123456789@c.us', edit };
+    const res = await ready(chatWith([own])).editMessage('628123456789@c.us', 'M1', 'new body');
+    expect(res.engineChatId).toBe('99887766@lid');
+  });
+
   it('edit re-applies participant tags, and sends no options bag when none were asked for', async () => {
     const edit = jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1700000002 });
     const adapter = ready(chatWith([{ id: { _serialized: 'M1', id: 'RAW1' }, edit }]));

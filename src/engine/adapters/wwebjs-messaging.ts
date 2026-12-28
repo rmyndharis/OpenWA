@@ -705,6 +705,17 @@ export async function toMessageMedia(
 const chatOf = (message: Message): string => readWid(message.id.remote) ?? (message.fromMe ? message.to : message.from);
 
 /**
+ * The chat a delete or an edit reports for a message, by which its stored row is judged beside the chat the caller
+ * named. A message from before the move (see {@link chatOf}) can be stored under either name of its chat, so this is
+ * the name the caller did not use.
+ */
+const reportedChat = (message: Message, chatId: string): string => {
+  const chat = readWid(message.id.remote);
+  if (chat && toNeutralJid(chat) !== toNeutralJid(chatId)) return chat;
+  return message.fromMe ? message.to : message.from;
+};
+
+/**
  * Build the `MessageResult` for a send from whatever whatsapp-web.js hands back.
  *
  * `client.sendMessage()` can RESOLVE with `undefined` instead of throwing, and it collapses two
@@ -2071,9 +2082,8 @@ export class WwebjsMessaging {
     const message = await this.changeThroughPage('deleteMessage', chatId, messageId, forEveryone ? 'revoke' : 'delete');
     this.host.logger.debug('Deleted message', { chatId, messageId, forEveryone });
     // The message is found by its serialized id or by the bare key id, but its row is keyed by the serialized one,
-    // which is what the caller needs to clear the stored copy, with the chat it is stored under (as the inbound
-    // mapper derives it).
-    return { id: readWid(message.id), engineChatId: message.fromMe ? message.to : message.from };
+    // which is what the caller needs to clear the stored copy, with the chat it is stored under.
+    return { id: readWid(message.id), engineChatId: reportedChat(message, chatId) };
   }
 
   async editMessage(chatId: string, messageId: string, body: string, mentions?: string[]): Promise<MessageResult> {
@@ -2117,7 +2127,7 @@ export class WwebjsMessaging {
           ? message.edit(body, { mentions: neutralMentions(mentions) })
           : message.edit(body));
         if (!result) throwIfNavigatedSince(this.host, since);
-        return { result, engineChatId: message.fromMe ? message.to : message.from };
+        return { result, engineChatId: reportedChat(message, chatId) };
       });
       if (!edited.result) {
         // wwebjs RESOLVES null (instead of throwing) for a message WhatsApp Web offers no edit of; surface the

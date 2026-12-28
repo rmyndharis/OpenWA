@@ -52,6 +52,18 @@ describe('whatsapp-web.js deleteMessage resolves the id the deleted message is k
     await expect(messaging.deleteMessage(GROUP, KEY, false)).resolves.toEqual({ id: group, engineChatId: GROUP });
   });
 
+  // The move of a chat to the lid renames the keys of its messages and leaves the phone number in `to`, and a stored
+  // row can be filed under either: the caller's own name goes along, so the engine reports the other one.
+  it.each([
+    ['the lid when the caller names the phone number', CHAT, '99887766@lid'],
+    ['the phone number when the caller names the lid', '99887766@lid', CHAT],
+  ])('reports, for a message sent before its chat moved to the lid, %s', async (_what, asked, reported) => {
+    const id = `true_99887766@lid_${KEY}`;
+    const { messaging } = messagingWith({ _serialized: id, id: KEY, remote: '99887766@lid' });
+
+    await expect(messaging.deleteMessage(asked, id, false)).resolves.toEqual({ id, engineChatId: reported });
+  });
+
   it('reads the id of a WhatsApp Web build that renamed the field', async () => {
     const { messaging } = messagingWith({ $1: FULL, id: KEY });
 
