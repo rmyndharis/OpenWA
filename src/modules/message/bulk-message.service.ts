@@ -72,6 +72,7 @@ import { sendChatId } from '../../engine/identity/wa-id';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { markNothingSent } from '../../common/errors/engine-not-sent.error';
+import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import { isUniqueViolation } from '../../common/utils/db-errors';
 
 // Type definitions for bulk message content
@@ -1164,10 +1165,13 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         if (countsTowardSendBreaker(engineError)) {
           this.pacing.recordSendFailure(batch.sessionId);
         }
-        outcomeUnknown = !sentNothing(engineError);
+        const mayHaveSent = !sentNothing(engineError);
+        // A recipient whatsapp-web.js cannot resolve keeps its admission as well, but it is a plain failure to the
+        // client, as the 400 of a single send is: a number that is not on WhatsApp has no chat to check.
+        outcomeUnknown = mayHaveSent && !(engineError instanceof RecipientUnreachableError);
         // A failure that may still have sent the message keeps its admission for a window from now, while
         // the echo row lands.
-        settleAdmission?.(outcomeUnknown);
+        settleAdmission?.(mayHaveSent);
         throw engineError;
       } finally {
         releaseEchoOrigin?.();

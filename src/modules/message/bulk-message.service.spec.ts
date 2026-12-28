@@ -36,6 +36,7 @@ import { EngineThrottledError } from '../../common/errors/engine-throttled.error
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
+import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import * as offThreadReads from '../../database/off-thread-reads';
 
 /** Regression lock for the terminal-status decision (cancel-clobber + stopOnError overwrite bugs). */
@@ -1564,6 +1565,11 @@ describe('BulkMessageService.processBatch', () => {
     [
       'the engine answers not-ready after it attempted the send',
       () => engine.sendTextMessage.mockRejectedValueOnce(markOutcomeUnknown(new EngineNotReadyError())),
+    ],
+    [
+      'whatsapp-web.js cannot resolve the recipient after it attempted the send',
+      () =>
+        engine.sendTextMessage.mockRejectedValueOnce(markOutcomeUnknown(new RecipientUnreachableError('628111@c.us'))),
     ],
   ])('keeps the pacing admission held for a window from the engine return when %s', async (_label, arrange) => {
     const release = jest.fn();
@@ -3402,7 +3408,9 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
     const { hookManager } = service as unknown as { hookManager: { execute: jest.Mock } };
     hookManager.execute.mockRejectedValueOnce(new Error('plugin crashed'));
     engine.sendTextMessage
-      .mockRejectedValueOnce(new EngineRefusedError('This number is not on WhatsApp'))
+      .mockRejectedValueOnce(new EngineRefusedError('This group takes messages from its admins only'))
+      // How whatsapp-web.js answers for a number that is not on WhatsApp.
+      .mockRejectedValueOnce(markOutcomeUnknown(new RecipientUnreachableError('c@c.us', 'No such recipient')))
       .mockRejectedValueOnce(new EngineTransportError('Transport died during sendMessage'))
       .mockRejectedValueOnce(markOutcomeUnknown(new EngineNotReadyError('The page reloaded during the send')));
     const batch = await batchRepo.save(
@@ -3411,9 +3419,9 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
         batchId: 'norm-unknown',
         sessionId: 's1',
         status: BatchStatus.PENDING,
-        messages: ['a', 'b', 'c', 'd'].map(name => ({ chatId: `${name}@c.us`, type: 'text', content: { text: 'x' } })),
+        messages: [...'abcde'].map(name => ({ chatId: `${name}@c.us`, type: 'text', content: { text: 'x' } })),
         options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: false },
-        progress: { total: 4, sent: 0, failed: 0, pending: 4, cancelled: 0 },
+        progress: { total: 5, sent: 0, failed: 0, pending: 5, cancelled: 0 },
         results: [],
         currentIndex: 0,
       }),
@@ -3424,7 +3432,8 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
     const { results } = await service.getBatchStatus('s1', 'norm-unknown');
     expect(results.map(result => result.error)).toEqual([
       { code: 'SEND_FAILED', message: 'plugin crashed' }, // before the engine was asked
-      { code: 'SEND_FAILED', message: 'This number is not on WhatsApp' },
+      { code: 'SEND_FAILED', message: 'This group takes messages from its admins only' },
+      { code: 'SEND_FAILED', message: 'No such recipient' },
       { code: 'SEND_FAILED', message: 'Transport died during sendMessage', outcomeUnknown: true },
       { code: 'SEND_FAILED', message: 'The page reloaded during the send', outcomeUnknown: true },
     ]);
