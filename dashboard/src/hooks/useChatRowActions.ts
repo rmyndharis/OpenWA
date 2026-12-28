@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { sessionApi, contactApi, type Chat } from '../services/api';
 import {
@@ -10,6 +10,7 @@ import {
   savedContactKeySet,
   type ChatListFilter,
 } from '../utils/chatFilters';
+import { isUncertainSendOutcome } from '../utils/composerSend';
 import { chatTitle } from '../utils/formatPhone';
 import { CHAT_FLAGS_CHANNEL, chatFlagsChange, readChatFlagsChange } from '../utils/messageAlerts';
 import type { ChatRowActions } from '../components/chats/chatActionItems';
@@ -149,8 +150,13 @@ export function useChatRowActions({
   const expectSuccess = (result: { success: boolean }) => {
     if (!result.success) throw new Error(t('chats.rowActions.declined'));
   };
-  const failWith = (key: string) => (err: unknown) =>
+  // A change without a clear answer can have been made all the same, so the list, and what else shows it, is read again.
+  const failWith = (key: string, sessionId: string, also?: QueryKey) => (err: unknown) => {
     showErrorToast(t(key), err instanceof Error ? err.message : undefined);
+    if (!isUncertainSendOutcome(err)) return;
+    if (stillOn(sessionId)) void loadChats(sessionId, { background: true });
+    if (also) void queryClient.invalidateQueries({ queryKey: also });
+  };
 
   // A change to a chat reaches the rows on screen when its session is selected, else the list kept for that session's
   // alerts: a mute or archive that answers after a switch must still silence the chat.
@@ -208,7 +214,7 @@ export function useChatRowActions({
       if (activeChatIdRef.current === chat.id) setActiveChat(null);
     } catch (err) {
       keptUnread.delete(key);
-      failWith('chats.rowActions.markUnreadFailed')(err);
+      failWith('chats.rowActions.markUnreadFailed', sessionId)(err);
     }
   };
 
@@ -244,7 +250,7 @@ export function useChatRowActions({
       .pinChat(sessionId, chat.id, !chat.pinned)
       .then(expectSuccess)
       .then(() => patchChat(sessionId, chat.id, { pinned: !chat.pinned }))
-      .catch(failWith(chat.pinned ? 'chats.rowActions.unpinFailed' : 'chats.rowActions.pinFailed'));
+      .catch(failWith(chat.pinned ? 'chats.rowActions.unpinFailed' : 'chats.rowActions.pinFailed', sessionId));
   };
 
   const handleToggleArchive = (chat: Chat) => {
@@ -258,7 +264,7 @@ export function useChatRowActions({
         showSuccessToast(t(chat.archived ? 'chats.rowActions.unarchived' : 'chats.rowActions.archived'));
         if (unchanged()) patchChat(sessionId, chat.id, { archived: !chat.archived }, askedAt);
       })
-      .catch(failWith('chats.rowActions.archiveFailed'));
+      .catch(failWith('chats.rowActions.archiveFailed', sessionId));
   };
 
   const handleMute = async (chat: Chat, duration: MuteDuration | null) => {
@@ -286,7 +292,7 @@ export function useChatRowActions({
       }
       setMuteDialogChat(open => (open === chat ? null : open));
     } catch (err) {
-      failWith('chats.rowActions.muteFailed')(err);
+      failWith('chats.rowActions.muteFailed', sessionId)(err);
     } finally {
       if (dialogRunningRef.current === chat) dialogRunningRef.current = null;
       setDialogRunning(running => (running === chat ? null : running));
@@ -307,7 +313,7 @@ export function useChatRowActions({
       renameChat(sessionId, chat.id, [firstName, lastName].filter(Boolean).join(' '));
       setContactDialogChat(open => (open === chat ? null : open));
     } catch (err) {
-      failWith('chats.rowActions.contactSaveFailed')(err);
+      failWith('chats.rowActions.contactSaveFailed', sessionId, ['contacts', sessionId])(err);
     } finally {
       if (dialogRunningRef.current === chat) dialogRunningRef.current = null;
       setDialogRunning(running => (running === chat ? null : running));
@@ -323,7 +329,7 @@ export function useChatRowActions({
         showSuccessToast(t('chats.rowActions.unblocked', { name: chatTitle(chat) }));
         return queryClient.invalidateQueries({ queryKey: ['contacts-blocked', sessionId] });
       })
-      .catch(failWith('chats.rowActions.blockFailed'));
+      .catch(failWith('chats.rowActions.blockFailed', sessionId, ['contacts-blocked', sessionId]));
   };
 
   const isSavedContact = (chat: Chat) => isSavedChatContact(chat, savedContactKeys, resolvedPhoneOf(chat));
@@ -406,7 +412,8 @@ export function useChatRowActions({
             : kind === 'clear'
               ? 'chats.rowActions.clearFailed'
               : 'chats.rowActions.deleteFailed';
-      failWith(failed)(err);
+      const also = kind === 'block' ? ['contacts-blocked', sessionId] : messagesQueryKey(sessionId, chat.id);
+      failWith(failed, sessionId, also)(err);
     } finally {
       if (confirmRunningRef.current === started) confirmRunningRef.current = null;
       setConfirmRunning(running => (running === started ? null : running));

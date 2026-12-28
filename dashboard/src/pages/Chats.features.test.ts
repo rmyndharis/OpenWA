@@ -61,6 +61,8 @@ function hold(name: string): () => void {
 // When true, the chat and contact writes answer HTTP 200 with `{ success: false }`, as an engine that
 // declined to act does.
 let declineWrites = false;
+/** A write takes effect, and its answer is lost on the way. */
+let loseAnswers = false;
 // When true, the mark-as-read answers HTTP 200 with `{ success: false }`, as an engine with nothing to acknowledge does.
 let declineReads = false;
 // The profile pictures the batch route serves, by chat id; an id with none answers null.
@@ -212,6 +214,12 @@ function installFetchStub(): void {
     const base = `/api/sessions/${SESSION.id}`;
     const gated = (name: string, response: () => Response) =>
       gates.get(name)?.then(response) ?? Promise.resolve(response());
+    if (loseAnswers && method !== 'GET') {
+      if (path.endsWith('/chats/pin')) aliceNow.pinned = (body as { pin: boolean }).pin;
+      if (path.endsWith('/subject')) groupName = (body as { subject: string }).subject;
+      if (path.endsWith('/participants/promote')) bobIsAdmin = true;
+      return Promise.resolve(jsonResponse({ statusCode: 504, message: 'Gateway Timeout' }, 504));
+    }
 
     if (method === 'GET' && path === '/api/sessions') {
       // Taken when the request is made, so an answer a test holds back is as stale as one still in flight.
@@ -436,6 +444,7 @@ afterEach(async () => {
   for (const key of Object.keys(aliceNow)) delete aliceNow[key as keyof Chat];
   aliceThread = [];
   declineWrites = false;
+  loseAnswers = false;
   declineReads = false;
   for (const id of Object.keys(pictureFor)) delete pictureFor[id];
   gates.clear();
@@ -2327,6 +2336,28 @@ test("a pin that answers after a switch does not pin the other session's chat wi
   await settle();
 
   assert.ok(!screen.queryByRole('img', { name: 'Pinned' }), "B's row was pinned by A's late answer");
+});
+
+test('a change whose answer is lost is read back, in the chat list and in the group dialog', async () => {
+  const { screen, fireEvent, waitFor, within } = rtl;
+  listGroup = true;
+  renderPage();
+  await screen.findByText('Team');
+  loseAnswers = true;
+  pickRowAction('Alice', 'Pin chat');
+  await screen.findByRole('img', { name: 'Pinned' });
+
+  pickRowAction('Team', 'Group info');
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.change(await within(dialog).findByDisplayValue('Team'), { target: { value: 'Crew' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+  // The row takes the name, and nothing is left to save.
+  await waitFor(() => assert.ok(document.querySelector('.chats-list')?.textContent?.includes('Crew')));
+  assert.equal(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Save changes' }).disabled, true);
+
+  fireEvent.click(within(dialog).getByRole('tab', { name: 'Participants' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Make admin: Bob' }));
+  await within(dialog).findByRole('button', { name: 'Remove admin: Bob' });
 });
 
 test('a busy confirmation dialog stays locked against Escape and double-click, and a late answer after session switch leaves the next confirmation enabled', async () => {

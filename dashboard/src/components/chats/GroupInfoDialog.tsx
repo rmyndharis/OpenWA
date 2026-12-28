@@ -15,6 +15,7 @@ import {
 import { useProfilePicture } from '../../hooks/useProfilePicture';
 import { useDeniedPermissions, useRole } from '../../hooks/useRole';
 import { useToast } from '../../hooks/useToast';
+import { isUncertainSendOutcome } from '../../utils/composerSend';
 import { formatPhoneForDisplay, isolateNumber } from '../../utils/formatPhone';
 import { MEDIA_UPLOAD_MAX_BYTES } from '../../utils/mediaUpload';
 import { normalizePhoneDigits } from '../../utils/phone';
@@ -148,6 +149,20 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
   const [pending, setPending] = useState<string | null>(null);
   const pendingRef = useRef<string | null>(null);
 
+  const readPictures = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['profilePicture', session.id, group.id] });
+    await queryClient.invalidateQueries({ queryKey: ['profilePictures', session.id] });
+  };
+  // A change without a clear answer can have been made all the same: the group tells, and its row takes the name.
+  const readAfter = (err: unknown) => {
+    if (!isUncertainSendOutcome(err)) return;
+    if (newPicture) void readPictures();
+    if (!canReadGroupsRef.current || !mountedRef.current) return;
+    void infoQuery.refetch().then(res => {
+      if (res.isSuccess) onRenamed(session.id, group.id, res.data.name);
+    });
+  };
+
   // Each field is its own route, called in turn: name, description, picture. Those before a refusal stay saved,
   // those after it are not tried, and the toast carries the gateway's text for the refusal.
   const save = async () => {
@@ -163,14 +178,14 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
       if (descriptionChanged) await sessionApi.setGroupDescription(session.id, group.id, description);
       if (newPicture) {
         await sessionApi.setGroupPicture(session.id, group.id, newPicture.base64, newPicture.mimetype);
-        await queryClient.invalidateQueries({ queryKey: ['profilePicture', session.id, group.id] });
-        await queryClient.invalidateQueries({ queryKey: ['profilePictures', session.id] });
+        await readPictures();
       }
       showSuccess(t('chats.group.saved'));
       if (canReadGroupsRef.current && mountedRef.current) await infoQuery.refetch();
       if (mountedRef.current) dropDraft();
     } catch (err) {
       showError(t('chats.group.saveFailed'), errorText(err));
+      readAfter(err);
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -199,6 +214,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
       return refused.length === 0;
     } catch (err) {
       showError(t('chats.group.memberActionFailed'), errorText(err));
+      readAfter(err);
       return false;
     } finally {
       pendingRef.current = null;
