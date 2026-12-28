@@ -17,7 +17,13 @@ import {
   removeMessageById,
   type ChatMessageView,
 } from '../utils/chatMessages';
-import { beingSent, upsertIntoPages, nextMessagePageParam, type MessagePage } from '../utils/messagePages';
+import {
+  beingSent,
+  SEND_UNDER_WAY_MS,
+  upsertIntoPages,
+  nextMessagePageParam,
+  type MessagePage,
+} from '../utils/messagePages';
 import { sessionApi } from '../services/api';
 
 export type MessagesQueryKey = readonly ['messages', string, string];
@@ -439,9 +445,14 @@ async function askAboutSends(queryClient: QueryClient, key: MessagesQueryKey): P
       return [{ ...known, mediaPath: m.mediaPath, metadata: { ...known.metadata, media } }];
     });
   // The row that goes can hold the picture it was sent with, so a file the thread lacks is not left out. Where that read
-  // is refused, the message is still shown as sent, with the button that loads its file.
+  // is refused, the next turn asks again. In the last one the message is shown as sent all the same, with the button that
+  // loads its file.
   if (sends.some(replaced) && lacking(inThread()).some(m => m.metadata?.media?.omitted)) {
-    ({ messages } = await read(true).catch(() => ({ messages })));
+    ({ messages } = await read(true).catch((refusal: unknown) => {
+      const nextTurn = Date.now() + ASK_AGAIN_MS;
+      if (sends.every(send => nextTurn - Date.parse(send.createdAt) < SEND_UNDER_WAY_MS)) throw refusal;
+      return { messages };
+    }));
   }
   for (const send of sends) {
     // One that left the thread while an answer was out went with the others when the chat was cleared.
