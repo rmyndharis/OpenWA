@@ -1217,6 +1217,29 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       expect(handedOver.sort()).toEqual(['newer: edited text', 'older: edited text']);
     });
 
+    it('waits for the row under its own id when that cannot be read, and leaves the older one as it was', async () => {
+      await storeUnder(older);
+      await storeUnder(newer);
+      jest.spyOn(ds.getRepository(Message), 'findOne').mockRejectedValueOnce(ioerr());
+      editOnPhone('edited text');
+      await settle();
+      await recover();
+
+      expect(await rowOf(newer)).toMatchObject({ body: 'edited text' });
+      expect(await rowOf(older)).toMatchObject({ body: 'first text' });
+    });
+
+    it('clears no row of a revoke that was announced before this node lost the session', async () => {
+      await storeUnder(older);
+      const revoked = { id: newer, revokedId: newer, chatId: lid, from: '628222@c.us', to: CHAT };
+      projector.handleMessageRevoked(sessionId, engine, { ...revoked, type: 'revoked', body: '', timestamp: 1 });
+      owns = false;
+      await settle();
+
+      expect(await rowOf(older)).toMatchObject({ type: 'text', body: 'first text' });
+      expect(await outboxOf(older)).toEqual([{ state: 'pending', body: 'first text' }]);
+    });
+
     it('lets go of what is kept under the older id once a delete through the API by the newer one landed', async () => {
       await storeUnder(older);
       outage = 'on';
