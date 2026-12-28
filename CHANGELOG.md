@@ -278,6 +278,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   engines. It was missing, and whatsapp-web.js left such an invite to a channel out.
 - Baileys: a WhatsApp Business template that holds an interactive message arrives with its text and its reply buttons.
   Its `body` was empty and it had no `buttons`.
+- Baileys: the picture, video, document or place above the text of a WhatsApp Business message arrives with it, such as
+  an invoice in a template. Only the text was reported.
+- An announcement of WhatsApp itself arrives with its picture or video, on both engines. WhatsApp keeps such a file at a
+  static address alone: whatsapp-web.js took the message for one without a file, and Baileys did not read that address.
+- Baileys: a product arrives with its picture, as on whatsapp-web.js.
+- Dashboard: a picture or a video above the text of a WhatsApp Business message, or of a product, is shown as one. It was
+  a document to download.
+- Baileys: a file in the history WhatsApp sends after linking is reported with its kind, its name and its size, also one
+  above the text of a WhatsApp Business message.
+- A location that carries no coordinates is reported without `location`. On Baileys it was a place at 0, 0.
 - Baileys: an instant photo or video, which disappears within a day, arrives as type `image` or `video` with its caption
   and its file, as on whatsapp-web.js. It was `unknown`, with neither.
 - Baileys: a stored message that is forwarded, quoted or sent again to a device that asks for it keeps the values

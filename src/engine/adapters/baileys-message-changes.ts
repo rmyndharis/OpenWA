@@ -16,7 +16,7 @@ import {
 } from './baileys-message-mapper';
 import { buildEditedMessage } from './message-mapper';
 import { toUnixSeconds } from './baileys-history';
-import { isBaileysMediaType, mediaSubMessage } from './baileys-inbound-media';
+import { hasBaileysFile, mediaSubMessage } from './baileys-inbound-media';
 import { bytesOf, decryptSecretPayload, messageSecretOf } from './baileys-secret-payload';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
 import { isChannelJid, parseWaId, userPart } from '../identity/wa-id';
@@ -385,7 +385,9 @@ export class BaileysMessageChanges {
         const normalizedEdited = normalizeBaileysContent(pm.editedMessage, b.normalizeMessageContent) ?? {};
         const editedContentType = b.getContentType(normalizedEdited);
         const editedSubMessage =
-          normalizedEdited.extendedTextMessage ?? mediaSubMessage(normalizedEdited) ?? normalizedEdited.locationMessage;
+          normalizedEdited.extendedTextMessage ??
+          mediaSubMessage(normalizedEdited, editedContentType) ??
+          normalizedEdited.locationMessage;
         const contextInfo = editedSubMessage?.contextInfo;
         const base = buildIncomingMessageFromBaileys(
           {
@@ -402,7 +404,7 @@ export class BaileysMessageChanges {
           },
           jid => this.host.toNeutralJid(jid),
         );
-        const edited: EditedMessage = buildEditedMessage(base, isBaileysMediaType(editedContentType));
+        const edited: EditedMessage = buildEditedMessage(base, hasBaileysFile(normalizedEdited, editedContentType));
         const target = this.guard.inboundInFlight.get(edited.messageId);
         if (target && this.guard.mayChange(target.key, msg.key, false)) {
           this.guard.recordInFlightEdit(edited.messageId, msg.key, edited.body);

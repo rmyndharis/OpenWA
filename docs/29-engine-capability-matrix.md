@@ -987,12 +987,15 @@ adapter boundary — none silently stubs.
   `media.filename` names the file on both, so a `body` that equals it is not a text anybody typed.
 - **The `body` of a received location without a text differs by engine.** On whatsapp-web.js it is the map picture
   in base64, as WhatsApp Web keeps it; on Baileys it is empty. The place itself is in `location` on both.
-- **What comes with the text of a WhatsApp Business prompt differs by engine.** Such a message (a text with
-  buttons or rows under it) is a `text` whose `body` is that text on both. The picture, video or document
-  above the text is reported as `media` on whatsapp-web.js only, where WhatsApp Web holds a file for it (in
-  the chat history with `includeMedia` only), and the choices as `buttons` on Baileys only. A template
-  message with a picture, video, document or place above its text is an `image`, `video`, `document` or
-  `location` with that text as its `body` on whatsapp-web.js, as WhatsApp Web keeps it.
+- **The type and the choices of a WhatsApp Business prompt differ by engine.** Such a message (a text with
+  buttons or rows under it) has that text as its `body` on both, but for a prompt WhatsApp Web leaves to the
+  phone, which is an `unknown` with an empty `body` on whatsapp-web.js. On Baileys it is a `text`, with the
+  picture, video or document above the text as `media`, a product there as its picture, and a place there as
+  `location`. On whatsapp-web.js it is what WhatsApp Web keeps: reply buttons, and a template that holds no
+  interactive message, are an `image`, `video`, `document` or `location` when one of these stands above the
+  text; any other prompt is a `text` with the file above it as `media`, and a place above it is not reported.
+  In the chat history whatsapp-web.js reports `media` with `includeMedia` only. The choices are reported as
+  `buttons` on Baileys only.
 - **`clickButton` (Baileys), native-flow is unverified.** Classic `buttonsMessage` /
   `templateMessage` / `listMessage` prompts go through Baileys' `buttonReply` / `listReply`
   helpers. A native-flow `interactiveMessage` prompt, and a template that holds one, is answered

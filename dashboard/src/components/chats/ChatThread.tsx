@@ -34,6 +34,7 @@ import type { ButtonPromptState, MediaFetchState, MediaRefusal } from '../../hoo
 import { sessionApi, type Chat, type StoreMessageMediaResponse } from '../../services/api';
 import {
   buildMentionNameMap,
+  fileKindOf,
   getMediaSrc,
   inlineMediaToBlob,
   isIdOf,
@@ -813,6 +814,7 @@ function ChatThread({
               );
             }
             if (!mediaInfo) return null;
+            const fileKind = fileKindOf(msg);
             const isPdf =
               mediaInfo.mimetype === 'application/pdf' ||
               Boolean(mediaInfo.filename && /\.pdf$/i.test(mediaInfo.filename));
@@ -872,20 +874,13 @@ function ChatThread({
               </span>
             );
             if (mediaInfo.omitted) {
-              const previewKind: ArchivedMediaKind | null =
-                msg.type === 'image' || msg.type === 'sticker'
-                  ? 'image'
-                  : msg.type === 'video'
-                    ? 'video'
-                    : msg.type === 'audio' || msg.type === 'voice'
-                      ? 'audio'
-                      : null;
+              const previewKind: ArchivedMediaKind | null = fileKind === 'document' ? null : fileKind;
               // Not a plain label: the bytes exist behind the per-message media route, or WhatsApp may still have
               // them, so this is the only handle the viewer has on them.
               const downloadButton = (
                 <button
                   type="button"
-                  className={`message-media-omitted ${msg.type === 'document' ? 'chat-document-card' : ''}`}
+                  className={`message-media-omitted ${fileKind === 'document' ? 'chat-document-card' : ''}`}
                   onClick={event => {
                     if (isInert) return;
                     // The file opens in this place. Partly above the edge of the thread it would count as above the
@@ -900,7 +895,7 @@ function ChatThread({
                   aria-busy={fetchState === 'loading'}
                   aria-live="polite"
                 >
-                  {msg.type === 'document' ? (
+                  {fileKind === 'document' ? (
                     documentCard
                   ) : fetchState === 'loading' ? (
                     busyMark(14)
@@ -943,9 +938,8 @@ function ChatThread({
             const mediaSrc = getMediaSrc(mediaInfo);
             if (!mediaSrc) return null;
 
-            switch (msg.type) {
+            switch (fileKind) {
               case 'image':
-              case 'sticker':
                 // A control of its own, as an archived preview is (ArchivedMediaPreview): the bubble's keys only move
                 // between messages, so without this the viewer opens for a pointer alone.
                 return (
@@ -983,7 +977,6 @@ function ChatThread({
                   </div>
                 );
               case 'audio':
-              case 'voice':
                 return (
                   <div className="message-media-audio">
                     <audio src={mediaSrc} controls className="chat-audio-media" />
@@ -991,7 +984,6 @@ function ChatThread({
                   </div>
                 );
               case 'document':
-              default:
                 if (/^https?:\/\//i.test(mediaSrc)) {
                   return (
                     <div className="message-media-document">

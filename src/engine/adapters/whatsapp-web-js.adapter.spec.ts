@@ -1156,11 +1156,14 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
       getQuotedMessage: jest.fn().mockResolvedValue({ id: { _serialized: 'Q1' }, body: 'earlier' }),
       mentionedIds: [{ server: 'lid', user: '222', _serialized: '222@lid' }],
     };
-    const chat = { fetchMessages: jest.fn().mockResolvedValue([locMsg, replyMsg]) };
+    const nowhere = { ...locMsg, id: { _serialized: 'M3' }, timestamp: 300, location: { description: 'Office' } };
+    const chat = { fetchMessages: jest.fn().mockResolvedValue([locMsg, replyMsg, nowhere]) };
     const client = { getChatById: jest.fn().mockResolvedValue(chat) };
 
     const out = await readyAdapter(client).getChatHistory('6281200000001@c.us', 50, false);
 
+    expect(out[2]).toMatchObject({ type: 'location' });
+    expect(out[2].location).toBeUndefined();
     expect(out[0].location).toEqual({
       latitude: -6.2,
       longitude: 106.8,
@@ -5069,6 +5072,7 @@ describe('WhatsAppWebJsAdapter inbound media (MEDIA_DOWNLOAD_ENABLED=false)', ()
       own('OWN_PLACE', { type: 'location', body: '/9j/', lat: -6.2, lng: 106.8, loc: 'Office\nJkt' }),
     );
     client.emit('message_create', own('OWN_CALL', { type: 'call_log', body: '', isVideoCall: true }));
+    client.emit('message_create', own('OWN_NOWHERE', { type: 'location', body: '/9j/' }));
     await new Promise(r => setImmediate(r));
 
     const sent = new Map((onMessageCreate.mock.calls as Array<[IncomingMessage]>).map(([m]) => [m.id, m]));
@@ -5081,6 +5085,8 @@ describe('WhatsAppWebJsAdapter inbound media (MEDIA_DOWNLOAD_ENABLED=false)', ()
       url: undefined,
     });
     expect(sent.get('OWN_CALL')?.call).toEqual({ video: true, missed: false });
+    expect(sent.get('OWN_NOWHERE')).toMatchObject({ type: 'location' });
+    expect(sent.get('OWN_NOWHERE')?.location).toBeUndefined();
   });
 
   it.each<[string, () => Promise<unknown>, boolean | undefined]>([
