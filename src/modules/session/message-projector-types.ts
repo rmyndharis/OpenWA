@@ -153,12 +153,11 @@ export const refOfSource = (source: MutationSource): StoredMessageRef => ({
  * prepared outbox rows newly inserted in the transaction, or `rowOnly` when that transaction failed
  * and the row was then stored without any of them), `dup` a unique violation (`retried` says
  * whether it came from a later attempt, when an earlier one may have committed before its error),
- * `failed` a non-conflict error, `stale` the engine was retired while the retry waited. `requested`: the row met was
- * one a request for the file of the message wrote, which no delivery was announced for. This one was written onto it
- * (`yes`), or left it as it is (`dup`).
+ * `failed` a non-conflict error, `stale` the engine was retired while the retry waited. `requested`: a request
+ * for the file of the message wrote the row it lost to, which stands for no delivery.
  */
 export type InsertOutcome =
-  | { landed: 'yes'; openedDeliveries?: PreparedWebhookDelivery[]; rowOnly?: true; requested?: true }
+  | { landed: 'yes'; openedDeliveries?: PreparedWebhookDelivery[]; rowOnly?: true }
   | { landed: 'failed'; error?: unknown }
   | { landed: 'stale' }
   | { landed: 'dup'; retried: boolean; requested?: true };

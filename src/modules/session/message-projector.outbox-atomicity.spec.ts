@@ -3845,41 +3845,78 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
     const stored = () => ds.getRepository(Message).findOneByOrFail({ sessionId, waMessageId: id });
     const posted = (): string[] =>
       mockFetch.mock.calls.map(([, init]: [string, { body: string }]) => {
-        const { event: sent, data } = JSON.parse(init.body) as { event: string; data: { body: string } };
-        return `${sent}: ${data.body}`;
+        const sent = JSON.parse(init.body) as { event: string; data: { body: string; edited?: boolean } };
+        return `${sent.event}: ${sent.data.body}${sent.data.edited ? ', edited' : ''}`;
       });
-    const requestedThenDelivered = async (): Promise<void> => {
+    const message = (body: string): IncomingMessage => incomingMsg({ id, body, ...ends });
+    const edit = (body: string): void => {
+      const { chatId, fromMe } = message(body);
+      projector.applyMessageEditQueued(sessionId, { messageId: id, chatId, fromMe, body } as never);
+    };
+    const requested = async (edited = false): Promise<void> => {
       await seedWebhook([event]);
-      await projector.storeOnRequest(sessionId, engine, incomingMsg({ id, body: 'as looked up', ...ends }));
-      const delivered = incomingMsg({ id, body: 'as delivered', ...ends });
-      if (delivered.fromMe) projector.handleOwnSendEcho(sessionId, engine, delivered);
-      else projector.handleInboundMessage(sessionId, engine, delivered);
+      await projector.storeOnRequest(sessionId, engine, message('as looked up'));
+      if (!edited) return;
+      edit('as edited');
+      await waitFor(async () => (await stored()).metadata?.edited === true);
+    };
+    const delivered = async (): Promise<void> => {
+      if (event === 'message.sent') projector.handleOwnSendEcho(sessionId, engine, message('as delivered'));
+      else projector.handleInboundMessage(sessionId, engine, message('as delivered'));
       await projector.drainInboundCommits(sessionId, 5_000);
     };
-
-    it('is left to the sweep when the session stops right after the row took it', async () => {
+    const onceTheRowTookIt = (run: () => void): void => {
       const runner = ds.createQueryRunner();
       const query = runner.query.bind(runner) as (...args: unknown[]) => Promise<unknown>;
       jest.spyOn(runner, 'query').mockImplementation(async (...args: unknown[]) => {
         const result = await query(...args);
-        if (/^UPDATE "messages" SET .*"body"/.test(String(args[0]))) engines.delete(sessionId);
+        if (/^UPDATE "messages" SET .*"direction"/.test(String(args[0]))) run();
         return result as never;
       });
+    };
 
-      await requestedThenDelivered();
-      expect(await stored()).toMatchObject({ body: 'as delivered' });
+    it.each([
+      ['', false, 'as delivered', 'as delivered'],
+      [', with an edit made before it came', true, 'as edited', 'as edited, edited'],
+    ])('is left to the sweep when the session stops right after the row took it%s', async (_, edited, body, sent) => {
+      await requested(edited);
+      onceTheRowTookIt(() => engines.delete(sessionId));
+
+      await delivered();
+      expect(await stored()).toMatchObject({ body });
       expect(posted()).toEqual([]);
 
       const settings = { intervalMs: 60_000, graceMs: 0, batchSize: 50, maxAttempts: 5 };
       await reconciler.sweep(settings, new Date(Date.now() + 1000));
-      expect(posted()).toEqual([`${event}: as delivered`]);
+      expect(posted()).toEqual([`${event}: ${sent}`]);
+    });
+
+    it.each([
+      ['the edit made before it came', undefined, 'as edited'],
+      ['the later one of two, made while the row took it', 'edited again', 'edited again'],
+    ])('is announced with %s, and a repeat of a sent one is marked too', async (_, later, body) => {
+      await requested(true);
+      if (later) onceTheRowTookIt(() => edit(later));
+
+      await delivered();
+      await waitFor(outboxRowDispatched);
+      expect(posted()).toEqual([`${event}: ${body}, edited`]);
+      await waitFor(async () => (await stored()).body === body);
+
+      await delivered();
+      const repeated = event === 'message.sent' ? [`${event}: as delivered, edited`] : [];
+      await waitFor(() => posted().length > repeated.length);
+      await flush();
+      expect(posted().slice(1)).toEqual(repeated);
+      expect(await stored()).toMatchObject({ body });
     });
 
     it('goes out live when its outbox rows cannot be written with the row, which takes it later', async () => {
       const persisted = collectPersisted();
       const openBatch = failOutboxInTransaction(() => new Error('simulated outbox failure'));
 
-      await requestedThenDelivered();
+      await requested();
+      await delivered();
       await waitFor(outboxRowDispatched);
       expect(inTransaction(openBatch)).toHaveLength(1);
       expect(posted()).toEqual([`${event}: as delivered`]);

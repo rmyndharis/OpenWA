@@ -491,7 +491,7 @@ export class MessagePersistOutbox {
     // inserted all the same, with no outbox row, and the live dispatch reads the webhooks again.
     const deliveries = lookupFailed ? [] : prepared;
     const claim = claimOf(identity);
-    const outcome = await this.storeDelivery(id, engine, dbMessage, 'incoming', claim, deliveries, async () => {
+    const outcome = await this.storeDelivery(id, engine, dbMessage, 'incoming', claim, entry, deliveries, async () => {
       await this.turns.waitForInFlightChanges(id, incoming.id);
       insertedCleared = applyHeldChanges(dbMessage, entry) || insertedCleared;
     });
@@ -944,6 +944,7 @@ export class MessagePersistOutbox {
     dbMessage: Message,
     direction: 'incoming' | 'outgoing',
     claim: MutationSource,
+    entry: InFlightEntry,
     prepared: readonly PreparedWebhookDelivery[] | undefined,
     takeHeldChanges: () => Promise<void>,
   ): Promise<InsertOutcome> {
@@ -951,6 +952,11 @@ export class MessagePersistOutbox {
     if (outcome.landed === 'yes') this.storedOnRequest.get(id)?.delete(dbMessage.waMessageId);
     if (outcome.landed !== 'dup' || !this.isOwnedLive(id, engine)) return outcome;
     const taken = await this.takeOverRequestedRow(id, dbMessage, claim, outcome.retried, takeHeldChanges, prepared);
+    // An edit the row took before the message came is announced with it, as one made on its way is.
+    if (taken?.landed === 'yes' && dbMessage.metadata?.edited) {
+      entry.edited = true;
+      entry.editedBody ??= dbMessage.body;
+    }
     return taken ?? outcome;
   }
 
@@ -995,9 +1001,7 @@ export class MessagePersistOutbox {
             ? await this.writeOntoRow(id, rowId, delivered, isRequested, !takeHeldChanges, prepared)
             : undefined;
         this.storedOnRequest.get(id)?.delete(waMessageId);
-        return openedDeliveries
-          ? { landed: 'yes', openedDeliveries, requested: true }
-          : { landed: 'dup', retried, requested: true };
+        return openedDeliveries ? { landed: 'yes', openedDeliveries } : { landed: 'dup', retried, requested: true };
       } catch (error) {
         return { landed: 'failed', error };
       }
@@ -1430,10 +1434,19 @@ export class MessagePersistOutbox {
       // on the inbound path, and the live dispatch below reads them again.
       const deliveries = lookupFailed ? [] : prepared;
       const claim = claimOf(identity);
-      const outcome = await this.storeDelivery(id, engine, dbMessage, 'outgoing', claim, deliveries, async () => {
-        await this.turns.waitForInFlightChanges(id, outgoing.id);
-        insertedCleared = applyHeldChanges(dbMessage, entry) || insertedCleared;
-      });
+      const outcome = await this.storeDelivery(
+        id,
+        engine,
+        dbMessage,
+        'outgoing',
+        claim,
+        entry,
+        deliveries,
+        async () => {
+          await this.turns.waitForInFlightChanges(id, outgoing.id);
+          insertedCleared = applyHeldChanges(dbMessage, entry) || insertedCleared;
+        },
+      );
       await this.turns.waitForInFlightChanges(id, outgoing.id);
       const engineMessage = { ...identity, id: outgoing.id };
       if (!this.isOwnedLive(id, engine)) {
@@ -1482,8 +1495,9 @@ export class MessagePersistOutbox {
           openedDeliveries = outcome.openedDeliveries ?? [];
           preparedCommitted = true;
         }
-        // The id had no row, so a mark remembered for it was of a row removed since.
-        if (!outcome.requested) this.markedEdited.get(id)?.delete(outgoing.id);
+        // The id had no row, so a mark remembered for it was of a row removed since. An edit of the row a request for
+        // the file wrote is among the changes below, which remember it again.
+        this.markedEdited.get(id)?.delete(outgoing.id);
         this.applyChangesMadeInFlight(id, engineMessage, entry, insertedCleared, undefined, false, dbMessage);
         // Fire-and-forget, mirroring onMessage: plugin providers (search etc.) see phone-
         // composed sends exactly like API sends.
