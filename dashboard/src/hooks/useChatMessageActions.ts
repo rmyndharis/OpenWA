@@ -271,7 +271,7 @@ export function useChatMessageActions({
       const media = await sessionApi.storeMessageMedia(selectedSessionId, chatId, messageId);
       updateCachedMessages(queryClient, messagesQueryKey(selectedSessionId, chatId), list =>
         patchMatchingMessage(list, messageId, m =>
-          m.metadata?.media?.omitted ? { ...m, metadata: { ...m.metadata, media: { ...media, omitted: true } } } : m,
+          m.metadata?.media?.data ? m : { ...m, metadata: { ...m.metadata, media: { ...media, omitted: true } } },
         ),
       );
       return media;

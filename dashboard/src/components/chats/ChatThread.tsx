@@ -382,7 +382,7 @@ function ChatThread({
         onMediaFetch?.(messageId, undefined, previews);
       } catch (error) {
         if (!sameKey()) return;
-        // Say so on the bubble rather than failing mutely. A file the gateway stored and then did not give is no refusal.
+        // Say so on the bubble rather than failing mutely. A stored file that could not be read is no refusal.
         const refusal: MediaRefusal = stored ? { reason: 'later' } : mediaRefusalOf(error);
         onMediaFetch?.(messageId, storeMedia ? refusal : 'unavailable');
       } finally {
@@ -829,6 +829,13 @@ function ChatThread({
             const documentMeta = [mediaInfo.sizeBytes ? formatFileSize(mediaInfo.sizeBytes) : '', isPdf ? 'PDF' : '']
               .filter(Boolean)
               .join(' \u2022 ');
+            // Read out as a word: the spinner alone would leave a busy button without a name.
+            const busyMark = (size: number) => (
+              <>
+                <Loader2 size={size} className="animate-spin" />
+                <span className="visually-hidden">{t('common.loading')}</span>
+              </>
+            );
             const documentCard = (
               <span className="chat-document-card-content">
                 <span className={`chat-document-icon-box ${isPdf ? 'pdf' : ''}`}>
@@ -854,11 +861,7 @@ function ChatThread({
                   )}
                 </span>
                 <span className="chat-document-action">
-                  {fetchState === 'loading' ? (
-                    <Loader2 size={16} className="animate-spin" />
-                  ) : (
-                    !isFinal && <Download size={16} />
-                  )}
+                  {fetchState === 'loading' ? busyMark(16) : !isFinal && <Download size={16} />}
                 </span>
               </span>
             );
@@ -890,7 +893,7 @@ function ChatThread({
                   {msg.type === 'document' ? (
                     documentCard
                   ) : fetchState === 'loading' ? (
-                    <Loader2 size={14} className="animate-spin" />
+                    busyMark(14)
                   ) : (
                     <>📎 {failure ?? t('chats.media.omitted')}</>
                   )}

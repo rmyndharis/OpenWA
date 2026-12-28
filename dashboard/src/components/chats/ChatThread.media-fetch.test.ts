@@ -210,6 +210,8 @@ test('a picture the gateway does not hold is fetched from WhatsApp and shown in 
   assert.ok(inert(container), 'the bubble can be pressed while its file is fetched');
   assert.equal(marker(container).getAttribute('aria-busy'), 'true');
   assert.ok(marker(container).querySelector('.animate-spin'), 'the bubble shows no progress');
+  assert.equal(marker(container).textContent, 'Loading...', 'the busy button has no name');
+  assert.ok(marker(container).querySelector('.visually-hidden'), 'the word is drawn beside the spinner');
   rtl.fireEvent.click(marker(container));
 
   stored(json(200, { mimetype: 'image/jpeg', sizeBytes: 1, fetched: true }));
@@ -243,6 +245,22 @@ test('a document is saved under the name the gateway answers, which its card sho
   rtl.fireEvent.click(marker(container));
   await waitFor(() => assert.deepEqual(saved, ['invoice.pdf', 'invoice.pdf']));
   assert.deepEqual(calls, [`GET ${PATH}`, `POST ${PATH}`, `GET ${PATH}`, `GET ${PATH}`]);
+});
+
+// Stored by a version that kept no marker for a file it did not store.
+test('a row stored without a word on its file offers it too, and its card names it once it is fetched', async () => {
+  serve(
+    NOT_STORED,
+    () => json(200, { mimetype: 'application/pdf', sizeBytes: 2_500_000, filename: 'invoice.pdf', fetched: true }),
+    file,
+  );
+  const container = renderThread({ ...fromHistory('document'), metadata: undefined });
+  assert.ok(marker(container), 'the message has no button');
+  assert.ok(!container.querySelector('.message-text'), 'the message still says [Document]');
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.deepEqual(saved, ['invoice.pdf']));
+  await waitFor(() => assert.equal(container.querySelector('.chat-document-title')?.textContent, 'invoice.pdf'));
+  assert.equal(container.querySelector('.chat-document-meta')?.textContent, '2.4 MB • PDF');
 });
 
 test('a preview whose archived file is missing shows the picture once it is fetched again', async () => {
@@ -309,6 +327,7 @@ test('a chat closed and opened again while a document is fetched is still fetchi
   reopen();
   assert.ok(inert(container), 'the card can be pressed while its file is fetched');
   assert.equal(marker(container).getAttribute('aria-busy'), 'true');
+  assert.equal(marker(container).querySelector('.chat-document-action')?.textContent, 'Loading...');
   rtl.fireEvent.click(marker(container));
 
   stored(json(200, { mimetype: 'application/pdf', filename: 'invoice.pdf', fetched: true }));

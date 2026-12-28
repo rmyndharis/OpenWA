@@ -162,6 +162,42 @@ test('mergeChatMessages: a row stored without its text, or with a picture for it
   });
 });
 
+// Versions before the gateway kept a marker for a file it did not store left such a row bare. The file can be fetched.
+test('mergeChatMessages: a stored row of a media type without a file is marked as a history row is', () => {
+  const MARKER = { mimetype: '', omitted: true };
+  const row = (id: string, over: Partial<ChatMessage>) => db({ id, waMessageId: id, ...over });
+  const quotedMessage = { id: 'Q', body: 'Hi' };
+  const stored = { mimetype: 'image/jpeg', data: 'eA==' };
+  const merged = mergeChatMessages(
+    [
+      ...(['image', 'video', 'audio', 'voice', 'sticker', 'document'] as const).map(type => row(type, { type })),
+      row('caption', { type: 'image', body: 'The way', metadata: { quotedMessage } }),
+      row('held', { type: 'image', metadata: { media: stored } }),
+      row('text', { type: 'text' }),
+      row('place', { type: 'location' }),
+      row('deleted', { type: 'revoked' }),
+      row('deleted-since', { type: 'image' }),
+      row('not-sent', { type: 'image', waMessageId: undefined }),
+    ],
+    [mapEngineHistoryMessage(hist({ id: 'deleted-since', type: 'revoked' }))],
+  );
+  assert.deepEqual(Object.fromEntries(merged.map(m => [m.id, m.metadata])), {
+    image: { media: MARKER },
+    video: { media: MARKER },
+    audio: { media: MARKER },
+    voice: { media: MARKER },
+    sticker: { media: MARKER },
+    document: { media: MARKER },
+    caption: { quotedMessage, media: MARKER },
+    held: { media: stored },
+    text: undefined,
+    place: undefined,
+    deleted: undefined,
+    'deleted-since': undefined,
+    'not-sent': undefined,
+  });
+});
+
 test('mergeChatMessages: returns ascending by timestamp (oldest first, newest last)', () => {
   const older = mapEngineHistoryMessage(hist({ id: 'a', timestamp: 1000 }));
   const newer = mapEngineHistoryMessage(hist({ id: 'b', timestamp: 2000 }));

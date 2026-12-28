@@ -7,6 +7,7 @@ export type { EngineHistoryMessage };
 // a row arrives with no payload — surface it as the omitted placeholder (📎 Media) instead of an empty
 // bubble. The DB copy of a recent message still wins in mergeChatMessages, so its real media is kept.
 export const HISTORY_MEDIA_TYPES = new Set(['image', 'video', 'audio', 'voice', 'sticker', 'document']);
+const OMITTED_MEDIA: MessageMedia = { mimetype: '', omitted: true };
 
 // Normalize an engine history message into the shape the thread renders. The engine history carries
 // no delivery state, so a row known only from it has no `status` and draws no tick; real status for
@@ -30,7 +31,7 @@ export function mapEngineHistoryMessage(h: EngineHistoryMessage): ChatMessageVie
       if (h.media) {
         metadata.media = h.media;
       } else if (HISTORY_MEDIA_TYPES.has(h.type)) {
-        metadata.media = { mimetype: '', omitted: true };
+        metadata.media = OMITTED_MEDIA;
       }
       if (h.hdCopyOf) metadata.hdCopyOf = h.hdCopyOf;
       if (h.quotedMessage) metadata.quotedMessage = h.quotedMessage;
@@ -144,6 +145,10 @@ export function mergeChatMessages(db: ChatMessageView[], history: ChatMessageVie
     // reads now.
     if (hist?.body && m.type !== 'text' && !m.metadata?.media && (!m.body || isPictureBody(m.body))) {
       merged = { ...merged, body: hist.body };
+    }
+    // A row that an earlier version stored without its file offers it as a history row does: the gateway can fetch it.
+    if (m.waMessageId && !m.metadata?.media && HISTORY_MEDIA_TYPES.has(m.type)) {
+      merged = { ...merged, metadata: { ...merged.metadata, media: OMITTED_MEDIA } };
     }
     const quoted = m.metadata?.quotedMessage;
     if (quoted && isPictureBody(quoted.body)) {
