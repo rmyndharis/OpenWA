@@ -359,7 +359,8 @@ export class BatchStatusResponseDto {
     nullable: true,
     description:
       'When the batch ended; null while it is still running. A cancelled batch runs on until the message that was ' +
-      'being sent has its result: no result is added once this is set.',
+      'being sent has its result, and gets no result after that. It stays null when that result was never stored, as ' +
+      'when the gateway stopped first.',
   })
   completedAt?: Date | null;
 }

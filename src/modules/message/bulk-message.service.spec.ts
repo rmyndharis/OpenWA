@@ -617,6 +617,23 @@ describe('BulkMessageService.processBatch', () => {
     expect(partial.currentIndex).toBe(1);
   });
 
+  // A cancel leaves the end of the batch to its run, which has to write it however it ends.
+  it('ends a batch cancelled meanwhile, with what the run sent, when a progress write throws', async () => {
+    repo.findOne.mockResolvedValue(makeBatch(3));
+    repo.update
+      .mockResolvedValueOnce({ affected: 1 }) // start transition
+      .mockRejectedValueOnce(new Error('database unavailable')) // progress write after item 0 was sent
+      .mockResolvedValueOnce({ affected: 0 }); // the FAILED finds the row cancelled
+
+    await expect(runProcessBatch()).rejects.toThrow('database unavailable');
+
+    const [criteria, partial] = (repo.update.mock.calls as Array<[unknown, Partial<MessageBatch>]>).at(-1)!;
+    expect(criteria).toEqual({ id: 'b1', status: BatchStatus.CANCELLED });
+    expect(partial.completedAt).toEqual(expect.any(Date));
+    expect(partial.results?.map(result => result.status)).toEqual([BatchMessageStatus.SENT]);
+    expect(partial.progress).toEqual({ total: 3, sent: 1, failed: 0, pending: 0, cancelled: 2 });
+  });
+
   // Shutdown releases this node's sessions, and the node that starts one next does not adopt it from
   // a lapsed lease, so it never reaps a batch left PROCESSING here.
   it('fails a running batch on shutdown, and the run records what it sent under that FAILED', async () => {
@@ -2847,16 +2864,14 @@ describe('BulkMessageService.cancelBatch', () => {
     expect(result.status).toBe(BatchStatus.CANCELLED);
     expect(result.progress.cancelled).toBe(2);
     expect(result.progress.pending).toBe(0);
-    // The write is guarded to the non-terminal statuses inside the UPDATE itself.
-    expect(repo.update).toHaveBeenCalledWith(
-      { id: 'b1', status: In([BatchStatus.PENDING, BatchStatus.PROCESSING]) },
-      expect.not.objectContaining({ completedAt: expect.anything() as unknown }),
-    );
-    // Nothing is on its way, so it has ended. A run that starts meanwhile finds it cancelled, or writes the end itself.
-    expect(repo.update).toHaveBeenLastCalledWith(
-      { id: 'b1', startedAt: IsNull() },
-      { completedAt: expect.any(Date) as unknown },
-    );
+    // The write is guarded to the non-terminal statuses inside the UPDATE itself. Nothing is on its way, so the batch
+    // ends with it, unless a run started it meanwhile.
+    expect(repo.update.mock.calls).toEqual([
+      [
+        { id: 'b1', status: In([BatchStatus.PENDING, BatchStatus.PROCESSING]), startedAt: IsNull() },
+        expect.objectContaining({ status: BatchStatus.CANCELLED, completedAt: expect.any(Date) as unknown }),
+      ],
+    ]);
   });
 
   // Only the process running a batch removes its marker, and a marker makes the takeover reap skip
@@ -2883,7 +2898,7 @@ describe('BulkMessageService.cancelBatch', () => {
     repo.findOne
       .mockResolvedValueOnce(batchWithStatus(BatchStatus.PROCESSING)) // upfront read — still running
       .mockResolvedValueOnce({ status: BatchStatus.COMPLETED }); // re-read after the write matched nothing
-    repo.update.mockResolvedValueOnce({ affected: 0 }); // the batch completed in between
+    repo.update.mockResolvedValue({ affected: 0 }); // the batch completed in between
 
     await expect(service.cancelBatch('s1', 'bx')).rejects.toThrow(/already completed/i);
   });
@@ -3777,6 +3792,119 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
     expect(finalStatus.progress.sent).toBe(1);
     expect(finalStatus.results).toHaveLength(1);
     expect(finalStatus.results[0].messageId).toBe('wa-live-0');
+  });
+
+  // A client that waits for the end of a batch would wait for good, and nobody could tell who was left out.
+  describe('the end of a cancelled batch', () => {
+    const saveBatch = (over: Partial<MessageBatch> = {}): Promise<MessageBatch> =>
+      batchRepo.save(
+        batchRepo.create({
+          id: 'abababab-abab-4bab-8bab-abababababab',
+          batchId: 'norm-end',
+          sessionId: 's1',
+          status: BatchStatus.PENDING,
+          messages: ['a@c.us', 'b@c.us'].map(chatId => ({ chatId, type: 'text', content: { text: 'x' } })),
+          options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: false },
+          progress: { total: 2, sent: 0, failed: 0, pending: 2, cancelled: 0 },
+          results: [],
+          currentIndex: 0,
+          ...over,
+        }),
+      );
+    const cancel = () => service.cancelBatch('s1', 'norm-end');
+    const stored = async () => {
+      const { status, completedAt, progress, results } = await service.getBatchStatus('s1', 'norm-end');
+      return { status, ended: completedAt instanceof Date, ...progress, results: results.length };
+    };
+
+    it.each([
+      [1, { status: BatchStatus.PENDING, ended: false, pending: 2, cancelled: 0 }],
+      [2, { status: BatchStatus.CANCELLED, ended: true, pending: 0, cancelled: 2 }],
+    ])('is stored with the cancel of one that never started, or neither is (write %i refused)', async (nth, row) => {
+      await saveBatch();
+      const update = batchRepo.update.bind(batchRepo);
+      let writes = 0;
+      jest
+        .spyOn(batchRepo, 'update')
+        .mockImplementation((criteria, partial) =>
+          ++writes === nth ? Promise.reject(new Error('database is locked')) : update(criteria, partial),
+        );
+
+      await cancel().catch(() => undefined);
+
+      expect(await stored()).toMatchObject(row);
+    });
+
+    it('is written by a run that finds its engine gone, when nobody was tried', async () => {
+      const batch = await saveBatch();
+      const update = batchRepo.update.bind(batchRepo);
+      jest.spyOn(batchRepo, 'update').mockImplementationOnce(async (criteria, partial) => {
+        const started = await update(criteria, partial);
+        engines.delete('s1');
+        await cancel();
+        return started;
+      });
+
+      await runBatchSync(batch);
+
+      expect(engine.sendTextMessage).not.toHaveBeenCalled();
+      expect(await stored()).toMatchObject({ status: BatchStatus.CANCELLED, ended: true, pending: 0, cancelled: 2 });
+    });
+
+    /** Cancel while the first message is on its way, which then lands. */
+    const cancelDuringTheFirst = () =>
+      engine.sendTextMessage.mockImplementationOnce(async () => {
+        await cancel();
+        return { id: 'wa-0', timestamp: 100 };
+      });
+
+    it('is written with the counters of a run whose own write was refused', async () => {
+      const batch = await saveBatch();
+      cancelDuringTheFirst();
+      const update = batchRepo.update.bind(batchRepo);
+      jest
+        .spyOn(batchRepo, 'update')
+        .mockImplementation((criteria, partial) =>
+          (criteria as { status?: unknown }).status === BatchStatus.PROCESSING
+            ? Promise.reject(new Error('database is locked'))
+            : update(criteria, partial),
+        );
+
+      await expect(runBatchSync(batch)).rejects.toThrow('database is locked');
+
+      expect(engine.sendTextMessage).toHaveBeenCalledTimes(1);
+      expect(await stored()).toEqual({
+        status: BatchStatus.CANCELLED,
+        ended: true,
+        total: 2,
+        sent: 1,
+        failed: 0,
+        pending: 0,
+        cancelled: 1,
+        results: 1,
+      });
+    });
+
+    it('stays open while a result cannot be stored: that recipient has the message', async () => {
+      const batch = await saveBatch();
+      cancelDuringTheFirst();
+      jest.spyOn(resultRepo, 'upsert').mockRejectedValue(new Error('database is locked'));
+
+      await expect(runBatchSync(batch)).rejects.toThrow('database is locked');
+
+      expect(await stored()).toMatchObject({ status: BatchStatus.CANCELLED, ended: false, results: 0 });
+    });
+
+    it('stays open after a restart, a takeover and a shutdown, which cannot tell how the last send went', async () => {
+      const { id } = await saveBatch({ status: BatchStatus.CANCELLED, startedAt: new Date() });
+      (service as unknown as { processingBatches: Map<string, boolean> }).processingBatches.set(id, false);
+
+      await service.onApplicationBootstrap();
+      await service.reapProcessingBatches('s1', 'taken over');
+      await service.onModuleDestroy();
+
+      expect(await stored()).toMatchObject({ status: BatchStatus.CANCELLED, ended: false });
+    });
   });
 
   it('persists the sent item result before progress so a crash between writes never drops an already-sent recipient', async () => {

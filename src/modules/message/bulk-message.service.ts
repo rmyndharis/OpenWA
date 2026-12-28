@@ -15,7 +15,7 @@ import { ShutdownService } from '../../common/services/shutdown.service';
 import { ConfigService } from '@nestjs/config';
 import { captureSessionWrites, SessionWriteScope } from '../../common/utils/session-write-scope';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, Not, QueryDeepPartialEntity, Repository, EntityManager } from 'typeorm';
+import { In, IsNull, QueryDeepPartialEntity, Repository, EntityManager } from 'typeorm';
 import { warmFind } from '../../database/off-thread-reads';
 import { createHash, randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -833,15 +833,19 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     batch.progress.pending = 0;
     stripBatchMediaPayloads(batch.messages);
 
+    const unfinished = { id: batch.id, status: In([BatchStatus.PENDING, BatchStatus.PROCESSING]) };
+    const cancelled = {
+      status: batch.status,
+      progress: batch.progress,
+      messages: batch.messages,
+    } as QueryDeepPartialEntity<MessageBatch>;
+    // A batch that never started sends nothing, so it ends with this write. The run of one that did writes the end
+    // itself, once the message on its way has its result. Either write is complete: no second one can be missing.
     const cancelledRows = await this.batchRepository.update(
-      { id: batch.id, status: In([BatchStatus.PENDING, BatchStatus.PROCESSING]) },
-      {
-        status: batch.status,
-        progress: batch.progress,
-        messages: batch.messages,
-      } as QueryDeepPartialEntity<MessageBatch>,
+      { ...unfinished, startedAt: IsNull() },
+      { ...cancelled, completedAt: new Date() },
     );
-    if (!cancelledRows.affected) {
+    if (!cancelledRows.affected && !(await this.batchRepository.update(unfinished, cancelled)).affected) {
       const fresh = await this.batchRepository.findOne({ where: { id: batch.id }, select: { status: true } });
       throw new BadRequestException(`Batch '${batchId}' is already ${fresh?.status ?? 'gone'}`);
     }
@@ -851,11 +855,6 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     // must not get one: it would leak, and it would make a later takeover reap skip the batch.
     if (this.processingBatches.has(batch.id)) this.processingBatches.set(batch.id, false);
     this.batchAborts.get(batch.id)?.abort();
-    // A run writes the end of its batch itself (finalizeBatch), once the message on its way has its result. One that
-    // never started sends nothing, so its batch has ended here.
-    if (!batch.startedAt) {
-      await this.batchRepository.update({ id: batch.id, startedAt: IsNull() }, { completedAt: new Date() });
-    }
     batch.results = await this.loadMergedBatchResults(batch);
     this.logger.log(`Cancelled batch ${batchId}`);
 
@@ -926,7 +925,10 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       // just failed may fail again. The row gets what this run sent, so delivered items are not
       // reported as pending.
       await lifetime
-        .write(() => this.failOrphanedBatch(batch ?? { id: batchDbId }, true, this.batchRepository, unpersistedResults))
+        .write(async () => {
+          if (batch) await this.failOwnBatch(batch, unpersistedResults);
+          else await this.failOrphanedBatch({ id: batchDbId });
+        })
         .catch((failError: unknown) => {
           this.logger.error(`Could not mark batch ${batchDbId} FAILED after its run threw: ${String(failError)}`);
         });
@@ -950,7 +952,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     lifetime.assertCurrent();
 
     if (!this.engines.get(batch.sessionId)) {
-      await lifetime.write(() => this.failBatchWithoutEngine(batch));
+      await lifetime.write(() => this.failOwnBatch(batch));
       return;
     }
 
@@ -991,15 +993,19 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     return true;
   }
 
-  private async failBatchWithoutEngine(batch: MessageBatch): Promise<void> {
-    batch.status = BatchStatus.FAILED;
+  /**
+   * Fail the batch of a run that cannot go on. One cancelled meanwhile stays cancelled and gets its end, which a cancel
+   * leaves to the run, unless a result could not be saved: that recipient would then read as one nobody tried.
+   */
+  private async failOwnBatch(
+    batch: MessageBatch,
+    unpersistedResults: Array<{ index: number; result: BatchMessageResult }> = [],
+  ): Promise<void> {
+    if (await this.failOrphanedBatch(batch, true, this.batchRepository, unpersistedResults)) return;
+    if (unpersistedResults.length > 0) return;
     batch.completedAt = new Date();
-    stripBatchMediaPayloads(batch.messages);
-    await this.batchRepository.update({ id: batch.id, status: Not(BatchStatus.CANCELLED) }, {
-      status: BatchStatus.FAILED,
-      completedAt: batch.completedAt,
-      messages: batch.messages,
-    } as QueryDeepPartialEntity<MessageBatch>);
+    const progress = { ...batch.progress, cancelled: batch.progress.pending, pending: 0 };
+    await this.keepResultsOnEndedRow(batch, batch.results ?? [], BatchStatus.CANCELLED, progress);
   }
 
   private async processBatchMessages(
