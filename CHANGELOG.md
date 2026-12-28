@@ -187,6 +187,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: an edit, a pin, a vote, a reaction, the reactions or receipts of a message and the deletion of a
   status answer that `409` too when the page reloads under them. They could answer `403`, `404`, an empty list or
   success with nothing done. A vote or a reaction can have gone through before the reload; a repeat changes nothing.
+- whatsapp-web.js: the receipts of a message asked for in a group or a channel it is not in answer `404` without a
+  request to WhatsApp for that chat. When WhatsApp refused it, they answered `500`.
 - whatsapp-web.js: the receipts of a message sent before WhatsApp moved its chat to the contact's lid are found by the
   lid too. They answered `404`: only the phone number found them.
 - whatsapp-web.js: such a message is found by the id stored for it, which names the phone number: for its receipts, as

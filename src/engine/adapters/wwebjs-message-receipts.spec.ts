@@ -103,14 +103,24 @@ describe('WwebjsMessaging.getMessageReceipts', () => {
     expect(message.getInfo).toHaveBeenCalledTimes(1);
   });
 
-  it('answers 404 for a message of another chat without reading it', async () => {
-    const id = `true_${OTHER}_X`;
-    const message = ownMessage(id, OTHER);
-    const { messaging } = makeMessaging({ [id]: message }, jest.fn().mockResolvedValue({ id: { _serialized: GROUP } }));
+  // Only a person's chat goes by two names. Opening a group or a channel reads it from WhatsApp again, and can fail.
+  it.each([
+    ['a group', GROUP],
+    ['a channel', '120363000000000003@newsletter'],
+    ['the statuses', 'status@broadcast'],
+  ])(
+    'answers 404 for a message of another chat asked for in %s, without opening or reading it',
+    async (_what, asked) => {
+      const id = `true_${OTHER}_X`;
+      const message = ownMessage(id, OTHER);
+      const getChatById = jest.fn().mockRejectedValue(new Error('rate-overlimit 429'));
+      const { messaging } = makeMessaging({ [id]: message }, getChatById);
 
-    await expect(messaging.getMessageReceipts(GROUP, id)).rejects.toBeInstanceOf(MessageNotFoundError);
-    expect(message.getInfo).not.toHaveBeenCalled();
-  });
+      await expect(messaging.getMessageReceipts(asked, id)).rejects.toBeInstanceOf(MessageNotFoundError);
+      expect(getChatById).not.toHaveBeenCalled();
+      expect(message.getInfo).not.toHaveBeenCalled();
+    },
+  );
 
   it('answers 404, not 403, for a received message of another chat', async () => {
     const id = `false_${OTHER}_IN_628333333333@c.us`;
@@ -124,8 +134,8 @@ describe('WwebjsMessaging.getMessageReceipts', () => {
     const id = `true_${OTHER}_Y`;
     const { messaging, getChatById } = makeMessaging({ [id]: ownMessage(id, OTHER) });
 
-    await expect(messaging.getMessageReceipts(GROUP, id)).rejects.toBeInstanceOf(MessageNotFoundError);
-    expect(getChatById).toHaveBeenCalledWith(GROUP);
+    await expect(messaging.getMessageReceipts('628222222222@c.us', id)).rejects.toBeInstanceOf(MessageNotFoundError);
+    expect(getChatById).toHaveBeenCalledWith('628222222222@c.us');
   });
 
   it('answers 404 for an own message that names no chat, even when the named chat is unknown too', async () => {
@@ -159,7 +169,7 @@ describe('WwebjsMessaging.getMessageReceipts', () => {
     const failure = new Error('chat lookup failed');
     const { messaging } = makeMessaging({ [id]: ownMessage(id, OTHER) }, jest.fn().mockRejectedValue(failure));
 
-    await expect(messaging.getMessageReceipts(GROUP, id)).rejects.toBe(failure);
+    await expect(messaging.getMessageReceipts('628222222222@c.us', id)).rejects.toBe(failure);
   });
 
   it('accepts the @c.us name of a 1:1 chat WhatsApp Web keeps under the @lid', async () => {

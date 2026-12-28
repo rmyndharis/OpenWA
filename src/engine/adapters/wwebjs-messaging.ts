@@ -1816,7 +1816,9 @@ export class WwebjsMessaging {
     const own = message && chatOf(message);
     if (isAsked(own)) return { message };
     if (!message && !canBeEarlierId(messageId, chatId)) return {};
-    const opened = (await openChat(this.host, context, chatId))?.id._serialized;
+    // Only a person's chat goes by two names. Opening a group or a channel reads it from WhatsApp again, and can fail.
+    const isPerson = chatKind(chatId) === 'individual';
+    const opened = isPerson ? (await openChat(this.host, context, chatId))?.id._serialized : undefined;
     if (message) {
       // A message that names no chat is in none, also when WhatsApp Web opens none for the name.
       const inChat = Boolean(own) && (own === opened || isAsked(message.fromMe ? message.to : message.from));
