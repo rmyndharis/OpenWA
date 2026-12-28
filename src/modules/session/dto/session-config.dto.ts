@@ -12,6 +12,7 @@ import {
 } from 'class-validator';
 import { ToStrictBoolean, ToStrictNumber } from '../../../common/utils/strict-boolean';
 import { sessionQuietHoursError } from '../../../common/utils/quiet-hours';
+import { sessionMinGapError } from '../../message/send-pacing.config';
 
 /** A session's own quiet-hours window. Only the schema: the value is validated by SessionQuietHoursConstraint. */
 export class QuietHoursSettingDto {
@@ -45,6 +46,16 @@ export class QuietHoursSettingDto {
  * union (`false` or an object) and because configErrors() on the create route reads only top-level
  * constraints: a nested error would otherwise never reach the 400.
  */
+@ValidatorConstraint({ name: 'isSessionMinGap', async: false })
+export class SessionMinGapConstraint implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    return sessionMinGapError(value) === null;
+  }
+  defaultMessage(args: ValidationArguments): string {
+    return sessionMinGapError(args.value) ?? 'minGapMs is invalid';
+  }
+}
+
 @ValidatorConstraint({ name: 'isSessionQuietHours', async: false })
 export class SessionQuietHoursConstraint implements ValidatorConstraintInterface {
   validate(value: unknown): boolean {
@@ -57,6 +68,13 @@ export class SessionQuietHoursConstraint implements ValidatorConstraintInterface
 
 const QUIET_HOURS_SCHEMA = {
   oneOf: [{ $ref: getSchemaPath(QuietHoursSettingDto) }, { type: 'boolean', enum: [false] }],
+};
+
+const MIN_GAP_SCHEMA = {
+  oneOf: [
+    { type: 'integer', minimum: 1, maximum: 3_600_000 },
+    { type: 'boolean', enum: [false] },
+  ],
 };
 
 /**
@@ -159,13 +177,29 @@ export class UpdateSessionConfigDto {
   @IsOptional()
   @Validate(SessionQuietHoursConstraint)
   quietHours?: QuietHoursSettingDto | false | null;
+
+  @ApiPropertyOptional({
+    description:
+      'Minimum gap between two sends of this session, in milliseconds. A send that follows the previous one ' +
+      'sooner is refused at once with `429 SEND_PACING_LIMITED`, and `retryAfterSeconds` counts the rest of the ' +
+      'gap. A number sets this session\'s own gap, `false` turns the gap off for this session even when ' +
+      '`SEND_PACING_MIN_GAP_MS` sets one, and `null` goes back to `SEND_PACING_MIN_GAP_MS`. Takes effect from the ' +
+      'next send, and the session is not restarted. An album counts as one send.',
+    nullable: true,
+    example: 3000,
+    ...MIN_GAP_SCHEMA,
+  })
+  @ToStrictNumber()
+  @IsOptional()
+  @Validate(SessionMinGapConstraint)
+  minGapMs?: number | false | null;
 }
 
 /**
  * The effective configuration, not the stored blob. `config` is deliberately stripped from
  * SessionResponseDto because it is an opaque column an operator may have put anything into
  * (alongside the credential-bearing proxyUrl) — echoing it back would leak that. Reporting only
- * the five recognised keys keeps that guarantee while still letting a caller confirm what landed.
+ * the six recognised keys keeps that guarantee while still letting a caller confirm what landed.
  *
  * Values are resolved through resolveReconnectConfig, so what is reported is what the engine will
  * actually do, including for legacy rows whose stored values fall outside the accepted range.
@@ -208,4 +242,13 @@ export class SessionConfigResponseDto {
     ...QUIET_HOURS_SCHEMA,
   })
   quietHours!: QuietHoursSettingDto | false | null;
+
+  @ApiProperty({
+    description:
+      "This session's own minimum send gap in milliseconds: a number, `false` for none, or `null` when it follows `SEND_PACING_MIN_GAP_MS`",
+    nullable: true,
+    example: 3000,
+    ...MIN_GAP_SCHEMA,
+  })
+  minGapMs!: number | false | null;
 }

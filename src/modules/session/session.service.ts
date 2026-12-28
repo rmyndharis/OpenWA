@@ -48,6 +48,7 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
 import { ACTIVE_STATUSES, Session, SessionStatus } from './entities/session.entity';
 import { STOP_MOVES, type SessionRowWrite } from './session-row-park';
 import { notifySessionQuietHoursChanged, sessionQuietHoursError } from '../../common/utils/quiet-hours';
+import { sessionMinGapError } from '../message/send-pacing.config';
 import {
   CreateSessionDto,
   QuietHoursSettingDto,
@@ -142,6 +143,16 @@ type LifecycleVerb = keyof typeof LIFECYCLE_DONE;
  * Anything else (absent, or a value written around the validator) is reported as `null`, inheriting
  * `SEND_QUIET_HOURS`, which is how the pacing governor reads it too (see sessionQuietHours).
  */
+/**
+ * `config.minGapMs` as stored, when it is one the gateway would honour: a whole number of milliseconds
+ * or `false`. Anything else is reported as `null`, inheriting `SEND_PACING_MIN_GAP_MS`.
+ */
+export function storedMinGap(config: unknown): number | false | null {
+  const value = (config as Record<string, unknown> | null)?.minGapMs;
+  if (value === undefined || value === null || sessionMinGapError(value)) return null;
+  return value as number | false;
+}
+
 export function storedQuietHours(config: unknown): QuietHoursSettingDto | false | null {
   const value = (config as Record<string, unknown> | null)?.quietHours;
   if (value === undefined || value === null || sessionQuietHoursError(value)) return null;
@@ -727,7 +738,9 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       sessionId: saved.id,
       action: 'create',
     });
-    if (saved.config?.quietHours !== undefined) notifySessionQuietHoursChanged(saved.id, saved.config);
+    if (saved.config?.quietHours !== undefined || saved.config?.minGapMs !== undefined) {
+      notifySessionQuietHoursChanged(saved.id, saved.config);
+    }
 
     // Execute hook after session created (outside transaction since hooks do external I/O). Plugins get
     // the session as the REST API returns it, not the entity: the entity carries proxyUrl (credentials
@@ -803,6 +816,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       reconnectBaseDelay: baseDelay,
       linkPreview: linkPreviewDefault(config),
       quietHours: storedQuietHours(config),
+      minGapMs: storedMinGap(config),
     };
   }
 
@@ -853,6 +867,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         'reconnectBaseDelay',
         'linkPreview',
         'quietHours',
+        'minGapMs',
       ] as const) {
         const value = dto[key];
         if (value === undefined) continue;
@@ -872,7 +887,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       if (affected !== 0) {
         // The pacing governor keeps each session's quiet hours in memory; update its copy so the change
         // applies from the next send rather than at its next reload.
-        if (dto.quietHours !== undefined) notifySessionQuietHoursChanged(id, config);
+        if (dto.quietHours !== undefined || dto.minGapMs !== undefined) notifySessionQuietHoursChanged(id, config);
         return this.projectConfig(config);
       }
       if (attempt >= 5) {

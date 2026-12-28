@@ -718,7 +718,11 @@ export class MessageSendService {
   ): Promise<{ engine: IWhatsAppEngine; photos: AlbumPhoto[] }> {
     const opts = writtenAs === dto.chatId ? { whilePreparing: true } : { whilePreparing: true, writtenAs };
     for (const index of dto.items.keys()) {
-      const release = await this.pacing.assertSendAllowed(sessionId, dto.chatId, opts);
+      // The album is one send for the minimum gap: the first photo sets it, and the rest are the same send.
+      const release = await this.pacing.assertSendAllowed(sessionId, dto.chatId, {
+        ...opts,
+        album: index > 0,
+      });
       admissions[index] = release;
       if (release) lifetime.onRetire(release);
       lifetime.assertCurrent();

@@ -18,7 +18,7 @@ describe('UpdateSessionConfigDto', () => {
   });
 
   describe('null clears a key', () => {
-    it.each(['autoRejectCalls', 'maxReconnectAttempts', 'reconnectBaseDelay', 'linkPreview', 'quietHours'])(
+    it.each(['autoRejectCalls', 'maxReconnectAttempts', 'reconnectBaseDelay', 'linkPreview', 'quietHours', 'minGapMs'])(
       'accepts an explicit null for %s and preserves it as null',
       key => {
         expect(errorsFor({ [key]: null })).toHaveLength(0);
@@ -72,6 +72,21 @@ describe('UpdateSessionConfigDto', () => {
       [{ start: 22, end: 7, extra: 1 }],
     ])('rejects %p', value => {
       expect(errorsFor({ quietHours: value }).length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('minGapMs', () => {
+    it.each([
+      [3000, 3000],
+      ['3000', 3000],
+      [false, false],
+    ])('reads %p as %p', (input, expected) => {
+      expect(errorsFor({ minGapMs: input })).toHaveLength(0);
+      expect(parse({ minGapMs: input }).minGapMs).toBe(expected);
+    });
+
+    it.each([0, -1, 3_600_001, 1.5, 'soon', true])('rejects %p', value => {
+      expect(errorsFor({ minGapMs: value }).length).toBeGreaterThan(0);
     });
   });
 

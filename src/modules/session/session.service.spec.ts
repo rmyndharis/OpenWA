@@ -13508,6 +13508,7 @@ describe('SessionService', () => {
         reconnectBaseDelay: 5000,
         linkPreview: null,
         quietHours: null,
+        minGapMs: null,
       });
     });
 
@@ -13630,6 +13631,7 @@ describe('SessionService', () => {
         reconnectBaseDelay: 1000,
         linkPreview: null,
         quietHours: null,
+        minGapMs: null,
       });
     });
 

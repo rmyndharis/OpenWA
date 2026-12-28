@@ -19,6 +19,7 @@ import { SsrfBlockedError } from '../../common/security/ssrf-guard';
 import { computeSendPacingConfig, type SendPacingConfig } from './send-pacing.config';
 import { getSendPacingRefusals, resetSendPacingRefusals } from '../../common/metrics/send-pacing-metrics';
 import { notifySessionQuietHoursChanged } from '../../common/utils/quiet-hours';
+import { minGapEnvError, parseMinGap } from './send-pacing.config';
 import { MessageDirection, type Message } from './entities/message.entity';
 import type { Session } from '../session/entities/session.entity';
 import type { Repository } from 'typeorm';
@@ -371,6 +372,90 @@ describe('SendPacingService', () => {
 
       forget('s1');
       await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+    });
+  });
+
+  describe('minimum gap', () => {
+    const at = (ms: number) =>
+      jest.useFakeTimers({ now: new Date(1_700_000_000_000 + ms), doNotFake: ['nextTick', 'setImmediate'] });
+    beforeEach(() => jest.useRealTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it('refuses a send that follows another inside the gap, and says how long is left', async () => {
+      at(0);
+      const { service, count, audit } = build({ enabled: false, minGapMs: 5_000 });
+      await expect(service.assertSendAllowed('s1', 'a@c.us')).resolves.toBeUndefined();
+
+      at(2_000);
+      const body = await expectPacingRefusal(service.assertSendAllowed('s1', 'b@c.us'));
+
+      expect(body.reason).toBe('min_gap');
+      expect(body.code).toBe(SEND_PACING_LIMITED);
+      expect(body.retryAfterSeconds).toBe(3);
+      expect(getSendPacingRefusals().get('min_gap')).toBe(1);
+      expect(auditCall(audit.logWarn)[1].metadata?.rule).toBe('min_gap');
+      // Fail-fast and its own opt-in: the caps stay off, so a refusal reads no row.
+      expect(count).not.toHaveBeenCalled();
+
+      at(5_000);
+      await expect(service.assertSendAllowed('s1', 'c@c.us')).resolves.toBeUndefined();
+    });
+
+    it('does nothing when no gap is set', async () => {
+      at(10_000);
+      const { service } = build({ enabled: false, minGapMs: null });
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+      at(10_001);
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+    });
+
+    it("follows the session's own gap, and lets false turn the environment's off", async () => {
+      at(20_000);
+      const { service } = build({ enabled: false, minGapMs: 10_000 });
+      notifySessionQuietHoursChanged('s1', { minGapMs: false });
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+      at(20_100);
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+
+      notifySessionQuietHoursChanged('s2', { minGapMs: 2_000 });
+      await expect(service.assertSendAllowed('s2')).resolves.toBeUndefined();
+      at(21_000);
+      await expectPacingRefusal(service.assertSendAllowed('s2'));
+    });
+
+    it('counts an album as one send: later photos neither wait nor move the gap', async () => {
+      at(40_000);
+      const { service } = build({ enabled: false, minGapMs: 5_000 });
+      await expect(service.assertSendAllowed('s1', 'a@c.us')).resolves.toBeUndefined();
+      at(40_010);
+      await expect(service.assertSendAllowed('s1', 'a@c.us', { album: true })).resolves.toBeUndefined();
+      await expect(service.assertSendAllowed('s1', 'a@c.us', { album: true })).resolves.toBeUndefined();
+      await expect(service.assertSendAllowed('s1', 'a@c.us', { album: true })).resolves.toBeUndefined();
+
+      at(43_000);
+      await expectPacingRefusal(service.assertSendAllowed('s1', 'b@c.us'));
+    });
+
+    it('forgets the gap of a session whose row is gone', async () => {
+      at(60_000);
+      let forget!: (sessionId: string) => void;
+      const projector = { onForgetSession: (fn: (sessionId: string) => void) => (forget = fn) };
+      const { service } = build({ enabled: false, minGapMs: 5_000 }, 0, sessionAged(0), {}, projector);
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+
+      forget('s1');
+      at(60_100);
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+    });
+
+    it('reads the environment gap, and refuses a value that is not a whole number of milliseconds', () => {
+      expect(parseMinGap(undefined)).toBeNull();
+      expect(parseMinGap('off')).toBeNull();
+      expect(parseMinGap('0')).toBeNull();
+      expect(parseMinGap('3000')).toBe(3000);
+      expect(minGapEnvError('3000')).toBeNull();
+      expect(minGapEnvError('soon')).toMatch(/SEND_PACING_MIN_GAP_MS/);
+      expect(minGapEnvError('3600001')).toMatch(/SEND_PACING_MIN_GAP_MS/);
     });
   });
 

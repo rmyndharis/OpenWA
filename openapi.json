@@ -21092,6 +21092,24 @@
                 ]
               }
             ]
+          },
+          "minGapMs": {
+            "description": "This session's own minimum send gap in milliseconds: a number, `false` for none, or `null` when it follows `SEND_PACING_MIN_GAP_MS`",
+            "nullable": true,
+            "example": 3000,
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3600000
+              },
+              {
+                "type": "boolean",
+                "enum": [
+                  false
+                ]
+              }
+            ]
           }
         },
         "required": [
@@ -21099,7 +21117,8 @@
           "maxReconnectAttempts",
           "reconnectBaseDelay",
           "linkPreview",
-          "quietHours"
+          "quietHours",
+          "minGapMs"
         ]
       },
       "UpdateSessionConfigDto": {
@@ -21139,6 +21158,24 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/QuietHoursSettingDto"
+              },
+              {
+                "type": "boolean",
+                "enum": [
+                  false
+                ]
+              }
+            ]
+          },
+          "minGapMs": {
+            "description": "Minimum gap between two sends of this session, in milliseconds. A send that follows the previous one sooner is refused at once with `429 SEND_PACING_LIMITED`, and `retryAfterSeconds` counts the rest of the gap. A number sets this session's own gap, `false` turns the gap off for this session even when `SEND_PACING_MIN_GAP_MS` sets one, and `null` goes back to `SEND_PACING_MIN_GAP_MS`. Takes effect from the next send, and the session is not restarted. An album counts as one send.",
+            "nullable": true,
+            "example": 3000,
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3600000
               },
               {
                 "type": "boolean",
