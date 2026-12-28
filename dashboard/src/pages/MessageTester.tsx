@@ -709,7 +709,8 @@ export function MessageTester() {
         } catch (err) {
           const status = (err as { status?: number } | null)?.status;
           const message = err instanceof Error ? err.message : '';
-          if (reusedBatch !== null && status === 400 && message.includes(batchId)) {
+          // The gateway has it from a request whose answer got lost, which may be one the browser repeated by itself.
+          if (status === 400 && message.includes(batchId)) {
             acceptedBatchId = batchId;
           } else {
             // A refused retry says nothing about the first attempt, so its ID stays until an answer names the batch.

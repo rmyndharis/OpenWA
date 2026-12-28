@@ -534,6 +534,30 @@ test('a batch whose first answer was lost is listed once the resend finds it', a
   ]);
 });
 
+// A browser sends a request again by itself when the connection dies before an answer, so the first the page hears of
+// its batch can be that the ID is taken.
+test('a batch that started without an answer is followed, and Send waits for it', async t => {
+  const gateway = stubGateway({
+    sendBulk: ({ batchId }) => ({ status: 400, body: { message: `Batch ID '${batchId}' already exists` } }),
+    batch: [batch('processing', 2, [sentTo(ANN)])],
+  });
+  await renderBulk();
+  const { poll } = await sendBatch(t, gateway, [ANN, BEN]);
+  assert.deepEqual([sendState(), cancelButtons().length], [['held', 'Sending...'], 1]);
+  await poll();
+  assert.equal(progressLine(), 'Sent 1 of 2 · 0 failed · 1 pending');
+});
+
+test('a batch the gateway refuses is not taken for one that runs', async () => {
+  const gateway = stubGateway({ sendBulk: () => ({ status: 400, body: { message: 'Invalid chat ID' } }) });
+  await renderBulk();
+  type(recipients(), ANN);
+  type(message(), 'hi');
+  await send(gateway.bodies, 1);
+  await rtl.screen.findByText('Invalid chat ID');
+  assert.deepEqual([sendState(), cancelButtons().length], [['free', ''], 0]);
+});
+
 test('a batch that stopped at an error lists the others as not sent', async t => {
   const gateway = stubGateway({
     batch: [batch('failed', 4, [sentTo(ANN), failedFor(BEN, 'Send refused')])],
