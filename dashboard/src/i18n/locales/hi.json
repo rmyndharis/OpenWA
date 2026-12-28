@@ -1092,7 +1092,7 @@
     "interactiveLabel": "बटन लेबल",
     "interactiveId": "उत्तर आईडी",
     "interactiveCode": "कॉपी करने का कोड",
-    "interactiveUrl": "HTTPS URL",
+    "interactiveUrl": "HTTPS लिंक",
     "interactiveHint": "1–3 बटन। संदेश के टेक्स्ट में कोड शामिल करें। त्वरित उत्तर और लिंक न मिलाएँ। प्रदर्शन क्लाइंट पर निर्भर करता है।",
     "pollQuestion": "पोल प्रश्न",
     "pollQuestionPlaceholder": "हमें कहाँ मिलना चाहिए?",

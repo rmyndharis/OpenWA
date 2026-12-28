@@ -197,6 +197,9 @@ export class SendInteractiveMessageDto {
   buttons!: InteractiveButtonDto[];
 }
 
+// A copy-code value is message content, not an ErrorResponse.code.
+const sampleCopyCode = 'DEMO123';
+
 export const SEND_INTERACTIVE_BODY_EXAMPLES = {
   replies: {
     value: {
@@ -211,9 +214,9 @@ export const SEND_INTERACTIVE_BODY_EXAMPLES = {
   copy: {
     value: {
       chatId: '212600000000@c.us',
-      text: 'Your example code: DEMO123',
+      text: `Your example code: ${sampleCopyCode}`,
       buttons: [
-        { type: 'cta_copy', text: 'Copy code', code: 'DEMO123' },
+        { type: 'cta_copy', text: 'Copy code', code: sampleCopyCode },
         { type: 'quick_reply', text: 'Not requested', id: 'not_requested' },
       ],
     },

@@ -1092,7 +1092,7 @@
     "interactiveLabel": "버튼 라벨",
     "interactiveId": "답장 ID",
     "interactiveCode": "복사할 코드",
-    "interactiveUrl": "HTTPS URL",
+    "interactiveUrl": "HTTPS 링크",
     "interactiveHint": "버튼 1~3개. 메시지 본문에 코드를 포함하세요. 빠른 답장과 링크를 섞지 마세요. 표시는 클라이언트에 따라 다릅니다.",
     "pollQuestion": "투표 질문",
     "pollQuestionPlaceholder": "어디서 만날까요?",

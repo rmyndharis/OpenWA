@@ -13,7 +13,7 @@ describe('SendInteractiveMessageDto', () => {
   const copy = { type: 'cta_copy', text: 'Copy code', code: 'DEMO123' };
   const url = { type: 'cta_url', text: 'Open', url: 'https://example.com/appointment' };
   const check = (input: unknown) =>
-    validate(plainToInstance(SendInteractiveMessageDto, input), {
+    validate(plainToInstance(SendInteractiveMessageDto, input, { enableImplicitConversion: true }), {
       whitelist: true,
       forbidNonWhitelisted: true,
     });
@@ -33,6 +33,9 @@ describe('SendInteractiveMessageDto', () => {
       [{ ...url, url: 'https://user:pass@example.com/' }],
       [{ ...reply, url: 'https://example.com/' }],
       [{ ...reply, text: 1 }],
+      [{ ...reply, id: 1 }],
+      [{ ...copy, code: 123 }],
+      [{ ...url, url: 1 }],
       [{ type: 'unknown', text: 'Other' }],
       [{ ...reply, params: { malicious: true } }],
     ].map(buttons => [buttons]),

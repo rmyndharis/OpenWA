@@ -1092,7 +1092,7 @@
     "interactiveLabel": "బటన్ లేబుల్",
     "interactiveId": "సమాధానం ID",
     "interactiveCode": "కాపీ చేయాల్సిన కోడ్",
-    "interactiveUrl": "HTTPS URL",
+    "interactiveUrl": "HTTPS లింక్",
     "interactiveHint": "1–3 బటన్‌లు. సందేశంలో కోడ్‌ను చేర్చండి. త్వరిత సమాధానాలు, లింక్‌లను కలపవద్దు. ప్రదర్శన క్లయింట్‌పై ఆధారపడి ఉంటుంది.",
     "pollQuestion": "పోల్ ప్రశ్న",
     "pollQuestionPlaceholder": "మనం ఎక్కడ కలవాలి?",
