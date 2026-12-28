@@ -208,7 +208,10 @@ function savedSpotTop(container: HTMLElement, spot: ScrollAnchor): number {
 export function useChatScrollPosition(
   activeChatId: string | null,
   isLoaded: boolean,
-  /** Whether rows may land above the reader: a page is out, or a history that was refused is still to come. */
+  /**
+   * Whether rows may land that no event announces: a page is out, a history that was refused is still to come, or a
+   * message read while it was being sent is asked about.
+   */
   olderRowsDue: boolean,
 ): {
   containerRef: RefObject<HTMLDivElement | null>;

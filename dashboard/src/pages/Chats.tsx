@@ -6,6 +6,7 @@ import { applyChatListFilter, filterChats, type ChatListFilter } from '../utils/
 import type { Chat, Channel } from '../services/api';
 import { isRenderableMessage, type ChatMessageView } from '../utils/chatMessages';
 import { copyToClipboard } from '../utils/clipboard';
+import { beingSent } from '../utils/messagePages';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useToastActions } from '../hooks/useToast';
 import { useDeniedPermissions, useRole } from '../hooks/useRole';
@@ -173,7 +174,7 @@ export function Chats() {
   } = useChatScrollPosition(
     activeChat ? `${selectedSessionId}:${activeChat.id}` : null,
     hasRenderableMessages,
-    threadQuery.isFetching || historyPending,
+    threadQuery.isFetching || historyPending || messages.some(beingSent),
   );
 
   const {

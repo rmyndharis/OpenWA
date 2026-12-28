@@ -70,6 +70,8 @@ let refusal: object | null = null;
 let held = false;
 /** How many messages the gateway has stored. */
 let storedCount = 10;
+/** What the account sent after them, newest first. */
+let sent: ChatMessage[] = [];
 /** The older pages asked for and not answered yet, for a test that answers them itself. */
 let olderPages: Array<() => void> | null = null;
 let rtl: typeof import('@testing-library/react');
@@ -136,7 +138,7 @@ before(async () => {
     if (path.includes('/messages?')) {
       const query = new URL(path, 'http://localhost').searchParams;
       const offset = Number(query.get('offset') ?? '0');
-      const rows = Array.from({ length: storedCount }, (_, n) => storedRow(storedCount - 1 - n));
+      const rows = [...sent, ...Array.from({ length: storedCount }, (_, n) => storedRow(storedCount - 1 - n))];
       const page = json({ messages: rows.slice(offset, offset + Number(query.get('limit'))), total: rows.length });
       return offset > 0 && olderPages
         ? new Promise(resolve => olderPages?.push(() => resolve(page)))
@@ -172,6 +174,7 @@ afterEach(async () => {
   held = false;
   refusal = null;
   storedCount = 10;
+  sent = [];
   olderPages = null;
 });
 
@@ -268,6 +271,26 @@ for (const [what, first, again] of [
     assert.equal(thread.scrollTop, maxTop(thread), 'the next message was not followed');
   });
 }
+
+// WhatsApp's own copy took the place of a message the chat was read with while it was being sent, and more were sent
+// since. Their events can name the chat by its other id, so nothing tells this thread of them.
+test('a chat at its newest message stays there as what was sent after one still on its way is found', async () => {
+  const opened = Date.now();
+  const own = (n: number, waMessageId?: string): ChatMessage => ({
+    ...storedRow(n),
+    id: `own-${waMessageId ?? n}`,
+    waMessageId,
+    direction: 'outgoing',
+    status: waMessageId ? 'sent' : 'pending',
+    timestamp: undefined,
+    createdAt: new Date(opened + n).toISOString(),
+  });
+  sent = [own(0)];
+  const { thread } = await openAlice(41);
+  sent = [3, 2, 1].map(n => own(n, `wamid.own${n}`));
+  await rtl.waitFor(() => assert.equal(rowCount(thread), 43));
+  assert.equal(thread.scrollTop, maxTop(thread), 'what was sent is below the fold');
+});
 
 test('a reader who scrolls back to the top during a refresh gets the older messages and those the chat missed', async () => {
   const { fireEvent, waitFor } = rtl;
