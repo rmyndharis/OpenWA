@@ -15,7 +15,7 @@ import {
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Loader2, Plus, Send, Smile, X } from 'lucide-react';
+import { Loader2, Plus, Search, Send, Smile, X, Zap } from 'lucide-react';
 import { messageApi, type Chat, type MessageType } from '../../services/api';
 import { type ChatMessageView } from '../../utils/chatMessages';
 import { chatTitle } from '../../utils/formatPhone';
@@ -130,6 +130,12 @@ interface ChatComposerProps {
   draftsRef?: RefObject<Map<string, string>>;
   /** Shared per-thread retry key map so restored drafts keep their Idempotency-Key across room switches. */
   retryKeysRef?: RefObject<Map<string, PendingRetryKey>>;
+  /**
+   * The draft a template left in the field of each thread, trimmed. Owned by the page like the drafts, so that one with
+   * its placeholders still in it is held also when its chat is opened again.
+   */
+  insertedDrafts?: Record<string, string>;
+  setInsertedDrafts?: Dispatch<SetStateAction<Record<string, string>>>;
   /** Imperative handle allowing the page to restore a refused send's text when the active field is empty. */
   composerHandleRef?: RefObject<ChatComposerHandle | null>;
   attachment: StagedAttachment | null;
@@ -157,6 +163,8 @@ function ChatComposer({
   initialDraft,
   draftsRef,
   retryKeysRef,
+  insertedDrafts,
+  setInsertedDrafts,
   composerHandleRef,
   attachment,
   setAttachment,
@@ -170,6 +178,7 @@ function ChatComposer({
   const queryClient = useQueryClient();
   const localRetryKeysRef = useRef(new Map<string, PendingRetryKey>());
   const activeRetryKeysRef = retryKeysRef ?? localRetryKeysRef;
+  const [localInsertedDrafts, setLocalInsertedDrafts] = useState<Record<string, string>>({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   // Monotonic token invalidating an in-flight attachment FileReader: picking a second file (or
   // removing the attachment) before `onload` fires must win over the late-arriving bytes;
@@ -289,6 +298,8 @@ function ChatComposer({
   const textTooLong = !attachmentIsAudio && textLength > textMax;
 
   const [showEmojiPicker, setShowEmojiPicker] = useState<boolean>(false);
+  const [showCannedReplies, setShowCannedReplies] = useState<boolean>(false);
+  const [cannedReplySearch, setCannedReplySearch] = useState<string>('');
   // Highlight in the `/name` template picker (ArrowUp/Down). Reset whenever the draft changes.
   const [slashHighlight, setSlashHighlight] = useState(0);
   // The draft the picker is closed for: the one Escape or its close button dismissed it on, or the text an insert
@@ -296,8 +307,9 @@ function ChatComposer({
   // (`/start`) does not open the picker again and can be sent; any other draft opens it. A refused send gives the draft
   // back as it went out: closed, if it had been.
   const [slashClosedFor, setSlashClosedFor] = useState<string | null>(null);
-  // Where the first placeholder of the template just inserted is, to be selected once the field holds the text.
-  const [unfilled, setUnfilled] = useState<{ start: number; end: number } | null>(null);
+  // Where the first placeholder of the template just inserted is, to be selected once the field holds the text, and where
+  // that template ends. The placeholder is that end too where it has none.
+  const [unfilled, setUnfilled] = useState<{ start: number; end: number; after: number } | null>(null);
   // The picker belongs to the field: its keys are handled there, so it is offered only while the field has focus.
   const [fieldFocused, setFieldFocused] = useState(false);
   const slashListId = useId();
@@ -307,6 +319,7 @@ function ChatComposer({
   // templates:read has none to offer: it is sent no read and gets no picker, so a `/word` goes out as typed.
   const templatesDenied = useDeniedPermissions().includes('templates:read');
   const canUseTemplates = canWrite && !templatesDenied;
+  const cannedRepliesOpen = showCannedReplies && canUseTemplates;
   const templatesQuery = useTemplatesQuery(selectedSessionId, canUseTemplates && !!selectedSessionId);
   const templates = useMemo(() => templatesQuery.data ?? [], [templatesQuery.data]);
   const templatesLoading = templatesQuery.isLoading && templates.length === 0;
@@ -332,9 +345,18 @@ function ChatComposer({
     // The picker was closed for one draft: any other drops that, so the same word typed again later is offered.
     setSlashClosedFor(closed => (closed === messageInput ? closed : null));
   }, [messageInput]);
+  // Both lists offer the same templates: the one the button opened makes way for the one a `/word` opens.
+  useEffect(() => {
+    if (slashOpen) setShowCannedReplies(false);
+  }, [slashOpen]);
   // The session's templates as the field holds them, and every placeholder they write.
   const templateTexts = useMemo(() => templates.map(insertedText), [templates]);
   const templateTokens = useMemo(() => new Set(templateTexts.flatMap(placeholderTokens)), [templateTexts]);
+  // The templates the button lists: those whose name or text holds what its search field does.
+  const cannedReplies = useMemo(() => {
+    const wanted = cannedReplySearch.trim().toLowerCase();
+    return templates.filter((template, i) => `${template.name}\n${templateTexts[i]}`.toLowerCase().includes(wanted));
+  }, [templates, templateTexts, cannedReplySearch]);
   // A template's placeholder is still in the text that would go out, and the composer says so. Audio carries no
   // text. Read from the draft, not remembered from the insert, so the draft of a room closed and opened again, or
   // of a chat come back to, is treated the same.
@@ -345,34 +367,38 @@ function ChatComposer({
   // A template exactly as it was inserted is not sent: the Enter that follows an insert is a slip, not a decision.
   // Once the operator has edited it the text is theirs to send, with the notice still up while a placeholder is.
   // Compared as the send reads the draft, trimmed: whitespace around the template edits nothing of what goes out.
-  const templateUnfilled = placeholderLeft && templateTexts.includes(messageInput.trim());
+  // One that went into a typed draft is held too, until that draft is edited.
+  const asInserted = (insertedDrafts ?? localInsertedDrafts)[activeThreadKey] === messageInput.trim();
+  const templateUnfilled = placeholderLeft && (asInserted || templateTexts.includes(messageInput.trim()));
 
-  // Escape dismisses the emoji picker instead of closing the conversation behind it.
+  // Escape dismisses the panel a button opened, the emoji picker or the canned replies, instead of closing the
+  // conversation behind it.
   //
-  // On `document`, and in the capture phase, because neither alternative works: the picker is a div
+  // On `document`, and in the capture phase, because neither alternative works: the panel is a div
   // with no tabIndex, so an onKeyDown on it fires only when focus is already inside, and after the
   // toggle button is clicked focus is on the button, outside. Capture also puts this ahead of the
   // page's own Escape handler whatever order the two listeners were registered in, so the
-  // preventDefault below is what the page reads, and the room stays open without the picker having
+  // preventDefault below is what the page reads, and the room stays open without the panel having
   // to advertise a role it does not implement.
   //
-  // It still yields to a surface layered ABOVE it. The picker can stay open while the media viewer
-  // or a menu is opened over it, and taking the key there would dismiss the picker underneath
+  // It still yields to a surface layered ABOVE it. The panel can stay open while the media viewer
+  // or a menu is opened over it, and taking the key there would dismiss the panel underneath
   // instead of the thing the operator is looking at. Same test the page's own handler uses, so the
   // three agree on who owns Escape.
   useEffect(() => {
-    if (!showEmojiPicker) return;
+    if (!showEmojiPicker && !cannedRepliesOpen) return;
     const dismissOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || isComposingKey(event) || event.defaultPrevented) return;
       if (document.querySelector('[role="dialog"], [role="menu"]')) return;
       event.preventDefault();
       setShowEmojiPicker(false);
-      // A key pressed on an emoji button: the button leaves with the panel, and the focus goes to the field.
-      if (document.activeElement?.closest('.chats-emoji-picker')) textInputRef.current?.focus();
+      setShowCannedReplies(false);
+      // A key pressed inside the panel: what has the focus leaves with it, and the focus goes to the field.
+      if (document.activeElement?.closest('.chats-emoji-picker, .slash-template-picker')) textInputRef.current?.focus();
     };
     document.addEventListener('keydown', dismissOnEscape, true);
     return () => document.removeEventListener('keydown', dismissOnEscape, true);
-  }, [showEmojiPicker]);
+  }, [showEmojiPicker, cannedRepliesOpen]);
 
   // References
   const textInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -397,6 +423,7 @@ function ChatComposer({
   // against whichever chat is open by then. The attachment state itself lives in the page.
   useEffect(() => {
     setShowEmojiPicker(false);
+    setShowCannedReplies(false);
     return () => {
       attachmentReadSeq.current += 1;
     };
@@ -427,9 +454,15 @@ function ChatComposer({
     field?.setSelectionRange(field.value.length, field.value.length);
   }, [activeThreadKey]);
 
-  // Typing replaces the first placeholder of the template that was just inserted.
+  // Typing replaces the first placeholder of the template that was just inserted. The field takes the focus from the
+  // template that was pressed, not after a tap (see focusField), and before the placeholder is selected: a browser
+  // scrolls a long draft to the caret of a field that takes focus, but not to a selection.
   useLayoutEffect(() => {
-    if (unfilled) textInputRef.current?.setSelectionRange(unfilled.start, unfilled.end);
+    const field = textInputRef.current;
+    if (!unfilled || !field) return;
+    field.setSelectionRange(unfilled.end, unfilled.end);
+    if (pressRef.current !== 'touch') field.focus();
+    field.setSelectionRange(unfilled.start, unfilled.end);
   }, [unfilled]);
 
   // Popular emojis
@@ -510,13 +543,21 @@ function ChatComposer({
     focusField();
   };
 
+  // A template takes the place of a draft that is a `/word`, and goes in at the caret of any other. A placeholder that
+  // is still selected from the insert before is no choice of the operator's: the next template goes in after that one.
   const insertSlashTemplate = (template: SlashTemplate) => {
-    // The placeholder is selected by its offset in the text as the field holds it.
+    const field = textInputRef.current;
+    if (!field) return;
     const text = insertedText(template);
-    setMessageInput(text);
-    setSlashClosedFor(text);
-    setUnfilled(firstPlaceholder(text));
-    textInputRef.current?.focus();
+    let [from, to] = isSlashDraft(messageInput) ? [0, messageInput.length] : [field.selectionStart, field.selectionEnd];
+    if (asInserted && unfilled && from === unfilled.start && to === unfilled.end) from = to = unfilled.after;
+    const draft = messageInput.slice(0, from) + text + messageInput.slice(to);
+    setMessageInput(draft);
+    setSlashClosedFor(draft);
+    (setInsertedDrafts ?? setLocalInsertedDrafts)(drafts => ({ ...drafts, [activeThreadKey]: draft.trim() }));
+    // The placeholder is selected by its offset in the text as the field holds it.
+    const { start, end } = firstPlaceholder(text) ?? { start: text.length, end: text.length };
+    setUnfilled({ start: from + start, end: from + end, after: from + text.length });
   };
 
   // 7. Handle sending a message / media
@@ -537,6 +578,7 @@ function ChatComposer({
       // not resolve (`/start`, or a list that failed to load) is sent as typed.
       if (slashIndex >= 0) {
         insertSlashTemplate(slashMatches[slashIndex]);
+        textInputRef.current?.focus();
         return;
       }
     }
@@ -764,6 +806,15 @@ function ChatComposer({
       : slashMatches.length === 0
         ? t('chats.slash.empty')
         : '';
+  const cannedStatus = templatesLoading
+    ? t('common.loading')
+    : templatesFailed
+      ? t('chats.slash.loadError')
+      : templates.length === 0
+        ? t('templates.empty.title')
+        : cannedReplies.length === 0
+          ? t('chats.slash.empty')
+          : '';
 
   return (
     <>
@@ -840,6 +891,55 @@ function ChatComposer({
         </div>
       )}
 
+      {cannedRepliesOpen && (
+        <div className="composer-banner slash-template-picker" role="group" aria-label={t('chats.slash.title')}>
+          <div className="slash-template-head">
+            <div className="chat-search-input">
+              <Search size={18} />
+              <input
+                type="text"
+                placeholder={t('common.search')}
+                aria-label={t('common.search')}
+                value={cannedReplySearch}
+                onChange={e => setCannedReplySearch(e.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn-banner-close"
+              {...press}
+              onClick={() => {
+                setShowCannedReplies(false);
+                focusField();
+              }}
+              aria-label={t('chats.slash.close')}
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <span className={cannedStatus ? 'slash-template-empty' : undefined} role="status">
+            {cannedStatus}
+          </span>
+          <div className="slash-template-list">
+            {cannedReplies.map(template => (
+              <button
+                key={template.id}
+                type="button"
+                className="slash-template-item"
+                {...press}
+                onClick={() => {
+                  insertSlashTemplate(template);
+                  setShowCannedReplies(false);
+                }}
+              >
+                <span className="slash-template-name">{template.name}</span>
+                <span className="slash-template-preview">{renderTemplateText(template)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* `/name` shortcuts: the highlighted template is inserted, then sent like any other message. A press in the
           panel leaves focus in the field, which the panel closes without. */}
       {slashOpen && (
@@ -903,7 +1003,7 @@ function ChatComposer({
             <Plus size={24} />
           </button>
 
-          {/* The text field and the emoji toggle share one pill, as in WhatsApp. */}
+          {/* The text field and the toggles of the two panels share one pill, as in WhatsApp. */}
           <div className="message-input-pill">
             <textarea
               rows={1}
@@ -933,9 +1033,29 @@ function ChatComposer({
               className="message-text-input"
               autoComplete="off"
             />
+            {canUseTemplates && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEmojiPicker(false);
+                  setCannedReplySearch('');
+                  setShowCannedReplies(!showCannedReplies);
+                }}
+                disabled={sending}
+                className={`btn-input-accessory inside btn-canned-replies ${showCannedReplies ? 'active' : ''}`}
+                title={t('chats.slash.title')}
+                aria-label={t('chats.slash.title')}
+                aria-expanded={showCannedReplies}
+              >
+                <Zap size={20} />
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setShowEmojiPicker(!showEmojiPicker)}
+              onClick={() => {
+                setShowCannedReplies(false);
+                setShowEmojiPicker(!showEmojiPicker);
+              }}
               disabled={!canWrite || sending}
               className={`btn-input-accessory inside ${showEmojiPicker ? 'active' : ''}`}
               title={t('chats.emojiTitle')}
