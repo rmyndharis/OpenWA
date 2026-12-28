@@ -319,31 +319,6 @@ export function useChatScrollPosition(
     [writeScrollTop],
   );
 
-  // The container changes size under a thread that does not: the composer below it grows a line with its draft, a
-  // banner opens above the composer, the room gets narrower and its text wraps anew. scrollTop stays where it was,
-  // so the newest message of a thread at its bottom would end under the composer. A thread pinned there is put back
-  // at its bottom when its box is not the one last seen; the first look at a container only records it. A reader
-  // further back keeps their offset from the top, and an older page is held by a row's place in the content, which
-  // a write of scrollTop does not move.
-  const followBox = useCallback(
-    (el: HTMLDivElement) => {
-      const box = boxRef.current;
-      const resized = box?.el === el && (box.width !== el.clientWidth || box.height !== el.clientHeight);
-      boxRef.current = { el, width: el.clientWidth, height: el.clientHeight };
-      if (resized && pinnedRef.current && loadedRef.current) pinToBottom(el);
-    },
-    [pinToBottom],
-  );
-
-  // jsdom and old browsers have no ResizeObserver: there the scroll listener below is the only caller.
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(() => followBox(el));
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [activeChatId, followBox]);
-
   // A pin that follows the thread (a live message, a decoded image) forgets the chat's remembered offset too: the
   // reader is at the bottom again, and the offset from before the thread grew would bring them back above it. For
   // the same reason a saved spot still waiting for media is no longer theirs to be put back on.
@@ -381,6 +356,31 @@ export function useChatScrollPosition(
     },
     [followBottom, rememberPosition, writeScrollTop],
   );
+
+  // The container changes size under a thread that does not: the composer below it grows a line with its draft, a
+  // banner opens above the composer, the room gets narrower and its text wraps anew. scrollTop stays where it was,
+  // so the newest message of a thread at its bottom would end under the composer, and a message the thread is kept on
+  // would leave the view, only to come back with the next image. Both are put back when the box is not the one last seen;
+  // the first look at a container only records it. Any other reader further back keeps their offset from the top, and an
+  // older page is held by a row's place in the content, which a write of scrollTop does not move.
+  const followBox = useCallback(
+    (el: HTMLDivElement) => {
+      const box = boxRef.current;
+      const resized = box?.el === el && (box.width !== el.clientWidth || box.height !== el.clientHeight);
+      boxRef.current = { el, width: el.clientWidth, height: el.clientHeight };
+      if (resized && loadedRef.current) keepPlace(el);
+    },
+    [keepPlace],
+  );
+
+  // jsdom and old browsers have no ResizeObserver: there the scroll listener below is the only caller.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => followBox(el));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeChatId, followBox]);
 
   // Holds the reader through the media that grew or whose load arrived since this last ran (see settleMedia): sorted by
   // document order, each element is read, re-seeded and corrected for before the next, so every one is classified

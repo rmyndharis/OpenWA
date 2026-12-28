@@ -1155,10 +1155,10 @@ test('a decode after an older page landed does not apply the saved spot from bef
 // scrollTop.
 
 type Row = { id: string; h: number; img?: number; anchor?: false; imgFirst?: true; wa?: string };
-type Thread = { rows: Row[]; top: number };
+type Thread = { rows: Row[]; top: number; client?: number };
 
 const rowsHeight = (t: Thread) => t.rows.reduce((sum, r) => sum + r.h + (r.img ?? 0), 0);
-const rowsMax = (t: Thread) => Math.max(0, rowsHeight(t) - CLIENT_HEIGHT);
+const rowsMax = (t: Thread) => Math.max(0, rowsHeight(t) - (t.client ?? CLIENT_HEIGHT));
 const textRows = (prefix: string, n: number, h = 100): Row[] =>
   Array.from({ length: n }, (_, i) => ({ id: `${prefix}${i}`, h }));
 
@@ -1168,7 +1168,7 @@ function installRows(t: Thread): () => void {
   const rectSaved = window.Element.prototype.getBoundingClientRect;
   Object.defineProperties(proto, {
     scrollHeight: { configurable: true, get: () => rowsHeight(t) },
-    clientHeight: { configurable: true, get: () => CLIENT_HEIGHT },
+    clientHeight: { configurable: true, get: () => t.client ?? CLIENT_HEIGHT },
     scrollTop: {
       configurable: true,
       get: () => Math.min(t.top, rowsMax(t)),
@@ -3157,6 +3157,86 @@ for (const [next, top] of [
         rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
       }
       assert.equal(el.scrollTop, top);
+    } finally {
+      restore();
+    }
+  });
+}
+
+// In a narrower room the text above takes more lines. Put back only by the next image, which can be one far below that
+// comes in with a new message, the thread would leave the message first and jump back to it later.
+for (const reopened of [false, true]) {
+  test(`${reopened ? 'a chat opened again stays at the message its reader left' : 'a thread stays on the message the page went to'} when its room gets narrower`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const t: Thread = { rows: textRows('a', 46), top: 0 };
+    const restore = installRows(t);
+    try {
+      const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      fireEvent.scroll(el);
+      if (reopened) {
+        readerScrollsTo(el, 1850);
+        comeBack(t, rerender, t.rows);
+      } else {
+        pageGoesTo(t, 'a20');
+        fireEvent.scroll(el);
+      }
+      assert.equal(el.scrollTop, 1850);
+
+      const kept = reopened ? 18 * 130 + 50 : 20 * 130 - 150;
+      t.rows = t.rows.map(r => ({ ...r, h: 130 }));
+      Object.defineProperty(el, 'clientWidth', { configurable: true, value: 300 });
+      fireEvent.scroll(el);
+      assert.equal(el.scrollTop, kept);
+
+      hook().onMessageAppended('incoming');
+      t.rows = [...t.rows, { id: 'new', h: 40, img: 0 }];
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      t.rows = t.rows.map(r => (r.id === 'new' ? { ...r, img: 300 } : r));
+      hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+      await nextFrame();
+      assert.equal(el.scrollTop, kept);
+
+      // Where they scroll is their own, whatever size the room gets.
+      fireEvent.scroll(el);
+      readerScrollsTo(el, 1000);
+      Object.defineProperty(el, 'clientWidth', { configurable: true, value: 500 });
+      fireEvent.scroll(el);
+      assert.equal(el.scrollTop, 1000);
+    } finally {
+      restore();
+    }
+  });
+}
+
+for (const what of ['the composer grows', 'the room gets narrower']) {
+  test(`a thread at its bottom keeps the message the page went to in view when ${what}`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const rowsOfA = (img: number, h = 100): Row[] =>
+      textRows('a', 46).map(r => (r.id === 'a45' ? { ...r, h, img } : r));
+    const t: Thread = { rows: rowsOfA(0), top: 0 };
+    const restore = installRows(t);
+    try {
+      const { container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      fireEvent.scroll(el);
+      pageGoesTo(t, 'a44');
+      fireEvent.scroll(el);
+      t.rows = rowsOfA(180);
+      hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+      await nextFrame();
+      assert.equal(el.scrollTop, 4380);
+      fireEvent.scroll(el);
+      if (what === 'the composer grows') {
+        t.client = CLIENT_HEIGHT - 60;
+      } else {
+        t.rows = rowsOfA(180, 220);
+        Object.defineProperty(el, 'clientWidth', { configurable: true, value: 300 });
+      }
+      fireEvent.scroll(el);
+      assert.equal(el.scrollTop, 4400);
     } finally {
       restore();
     }
