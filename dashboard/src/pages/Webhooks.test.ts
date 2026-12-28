@@ -384,13 +384,13 @@ for (const [url, hint] of [
   });
 }
 
-async function openEditModal(): Promise<HTMLButtonElement> {
+async function openEditModal(url = 'https://example.test/hook'): Promise<HTMLButtonElement> {
   webhooksStatus = 200;
   webhookList = [
     {
       id: 'w1',
       sessionId: 'sess-1',
-      url: 'https://example.test/hook',
+      url,
       events: ['message.received'],
       active: true,
       secret: 'stray-secret-from-a-payload',
@@ -403,12 +403,18 @@ async function openEditModal(): Promise<HTMLButtonElement> {
   return rtl.screen.getByRole<HTMLButtonElement>('button', { name: 'Save Changes' });
 }
 
-for (const url of ['http://n8n_main:5678/webhook/x', 'https://hooks.example.com/a b', 'https://example.test/?x=>']) {
+const URL_HINT = 'Use a full http:// or https:// address, like https://example.com/webhook.';
+for (const url of [
+  'example.com/hook',
+  'http://n8n_main:5678/webhook/x',
+  'https://hooks.example.com/a b',
+  'https://example.test/?x=>',
+]) {
   test(`Save holds a URL the gateway refuses (${url})`, async () => {
     const save = await openEditModal();
     rtl.fireEvent.change(rtl.screen.getByLabelText('URL'), { target: { value: url } });
     assert.equal(save.disabled, true);
-    rtl.screen.getByText('Use a full http:// or https:// address, like https://example.com/webhook.');
+    rtl.screen.getByText(URL_HINT);
   });
 }
 
@@ -435,16 +441,18 @@ test('Save stays disabled with a hint while no event is selected', async () => {
   assert.equal(updateCalls, 0);
 });
 
-// A URL stored before the gateway required a scheme is sent back on every save and refused with a bare "Bad Request",
-// so the edit says what is wrong with it instead of failing each time.
-test('Save holds a stored URL the gateway now refuses, and says why', async () => {
-  const { screen, fireEvent } = rtl;
-  const save = await openEditModal();
-  fireEvent.change(screen.getByLabelText('URL'), { target: { value: 'example.com/hook' } });
-  assert.equal(save.disabled, true, 'Save was offered for a URL the gateway refuses');
-  screen.getByText('Use a full http:// or https:// address, like https://example.com/webhook.');
-  fireEvent.change(screen.getByLabelText('URL'), { target: { value: 'https://example.com/hook' } });
+// A URL stored before the gateway required a scheme is refused when it is sent back, so it is checked and sent once it is
+// changed: such a webhook can still be switched off.
+test('a webhook whose stored URL the gateway now refuses can be switched off', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const save = await openEditModal('example.com/hook');
+  assert.equal(screen.queryAllByText(URL_HINT).length, 0);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Status' }));
   assert.equal(save.disabled, false);
+  fireEvent.click(save);
+  await waitFor(() => assert.equal(updateCalls, 1));
+  assert.equal(updateBody!.active, false);
+  assert.equal('url' in updateBody!, false, 'the stored URL is sent back');
 });
 
 test('Save stays disabled while the URL is empty', async () => {

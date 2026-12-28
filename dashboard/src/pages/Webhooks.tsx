@@ -232,9 +232,11 @@ export function Webhooks() {
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ sessionId: string; id: string; url: string } | null>(null);
-  // Filters the editor did not touch are neither checked nor sent: a webhook can be stored with some this form would
-  // refuse, and it still has to be possible to switch it off.
-  const [editWebhook, setEditWebhook] = useState<(Webhook & { filtersChanged?: boolean }) | null>(null);
+  // A URL and filters the editor did not touch are neither checked nor sent: a webhook can be stored with some this
+  // form would refuse, and it still has to be possible to switch it off.
+  const [editWebhook, setEditWebhook] = useState<(Webhook & { urlChanged?: boolean; filtersChanged?: boolean }) | null>(
+    null,
+  );
   const [newWebhook, setNewWebhook] = useState<{
     url: string;
     events: string[];
@@ -275,7 +277,7 @@ export function Webhooks() {
     (editAuth.removeSecret ? null : secretError(editAuth.secret)) ??
     (editAuth.replaceHeaders && !editHeaders.ok ? editHeaders.error : null);
   // The gateway takes an http(s) URL of at most 2048 code points (webhook.dto.ts). A production gateway answers anything
-  // else with a bare "Bad Request" that names no field, and a URL stored before the scheme was required fails each edit.
+  // else with a bare "Bad Request" that names no field.
   const urlError = (url: string): string | null => {
     if (!url.trim()) return null;
     if (/[\s<>]/.test(url) || !isHttpMediaUrl(url) || new URL(url).hostname.includes('_')) {
@@ -285,7 +287,7 @@ export function Webhooks() {
     return count > 2048 ? t('common.fieldTooLong', { max: 2048, count }) : null;
   };
   const newUrlError = urlError(newWebhook.url);
-  const editUrlError = editWebhook ? urlError(editWebhook.url) : null;
+  const editUrlError = editWebhook?.urlChanged ? urlError(editWebhook.url) : null;
   const canCreate =
     !createMutation.isPending &&
     !!newWebhook.url.trim() &&
@@ -406,7 +408,7 @@ export function Webhooks() {
         sessionId: editWebhook.sessionId,
         id: editWebhook.id,
         data: {
-          url: editWebhook.url,
+          ...(editWebhook.urlChanged && { url: editWebhook.url }),
           events: editWebhook.events,
           active: editWebhook.active,
           // Clear message-filters if the edit removed all message events (the filter UI is hidden then).
@@ -626,7 +628,7 @@ export function Webhooks() {
             id="wh-3"
             type="url"
             value={editWebhook.url}
-            onChange={e => setEditWebhook({ ...editWebhook, url: e.target.value })}
+            onChange={e => setEditWebhook({ ...editWebhook, url: e.target.value, urlChanged: true })}
           />
           {editUrlError && (
             <span className="hint error" role="status">
