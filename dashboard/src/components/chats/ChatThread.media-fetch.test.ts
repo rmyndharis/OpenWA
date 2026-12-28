@@ -43,7 +43,9 @@ const CHAT: Chat = {
   pinned: false,
   muted: false,
 };
-const PATH = `/api/sessions/s1/messages/${encodeURIComponent(CHAT.id)}/wamid.old/media`;
+const GROUP: Chat = { ...CHAT, id: '120363000000000000@g.us', name: 'Team', isGroup: true, kind: 'group' };
+const pathIn = (chat: Chat) => `/api/sessions/s1/messages/${encodeURIComponent(chat.id)}/wamid.old/media`;
+const PATH = pathIn(CHAT);
 
 /** A message known from the chat history alone: the list has neither the type nor the name of its file. */
 const fromHistory = (type: ChatMessageView['type']): ChatMessageView => ({
@@ -72,8 +74,8 @@ type Answer = () => Response | Promise<Response>;
 
 let calls: string[];
 let saved: string[];
-/** Closes the chat of renderThread and opens it again. */
-let reopen: () => void;
+/** Opens another chat in the page of renderThread, or closes the one that is open. */
+let open: (chat: Chat | null) => void;
 const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
 const originals = { fetch: globalThis.fetch, create: URL.createObjectURL, revoke: URL.revokeObjectURL };
 
@@ -114,21 +116,21 @@ const noop = () => {};
 const containerRef = createRef<HTMLDivElement>();
 
 /** The thread on its page, which has its messages in the cache and keeps what the presses came to. */
-function Page({ open }: { open: boolean }) {
+function Page({ chat }: { chat: Chat | null }) {
   const { data: messages } = useQuery({
-    queryKey: messageCache.messagesQueryKey('s1', CHAT.id),
+    queryKey: messageCache.messagesQueryKey('s1', chat?.id ?? ''),
     enabled: false,
     select: messageCache.flattenMessagePages,
   });
   const { handleStoreMedia, mediaFetchOf, noteMediaFetch } = useChatMessageActions({
     selectedSessionId: 's1',
-    activeChatId: open ? CHAT.id : undefined,
+    activeChatId: chat?.id,
     selectedSessionPhone: null,
   });
-  if (!open || !messages) return null;
+  if (!chat || !messages) return null;
   return createElement(ChatThread, {
     sessionId: 's1',
-    activeChat: CHAT,
+    activeChat: chat,
     messages,
     loadingMessages: false,
     messagesError: false,
@@ -156,23 +158,27 @@ function renderThread(
   window.sessionStorage.setItem('openwa_user_role', role);
   window.sessionStorage.setItem('openwa_api_key_id', 'key-a');
   const db = [stored].flat();
-  queryClient.setQueryData(messageCache.messagesQueryKey('s1', CHAT.id), {
-    pages: [{ db, history: [], fetched: db.length }],
-    pageParams: [0],
-  });
-  const page = (open: boolean) =>
+  for (const chat of [CHAT, GROUP]) {
+    queryClient.setQueryData(messageCache.messagesQueryKey('s1', chat.id), {
+      pages: [{ db, history: [], fetched: db.length }],
+      pageParams: [0],
+    });
+  }
+  const page = (chat: Chat | null) =>
     createElement(
       QueryClientProvider,
       { client: queryClient },
-      createElement(ToastProvider, null, createElement(RoleProvider, null, createElement(Page, { open }))),
+      createElement(ToastProvider, null, createElement(RoleProvider, null, createElement(Page, { chat }))),
     );
-  const { container, rerender } = rtl.render(page(true));
-  reopen = () => {
-    rerender(page(false));
-    assert.ok(!container.querySelector('.room-messages'));
-    rerender(page(true));
-  };
+  const { container, rerender } = rtl.render(page(CHAT));
+  open = chat => rerender(page(chat));
   return container;
+}
+
+function reopen(container: HTMLElement): void {
+  open(null);
+  assert.ok(!container.querySelector('.room-messages'));
+  open(CHAT);
 }
 
 const marker = (container: HTMLElement) => container.querySelector('button.message-media-omitted') as HTMLButtonElement;
@@ -324,7 +330,7 @@ test('a chat closed and opened again while a document is fetched is still fetchi
   const container = renderThread(fromHistory('document'));
   rtl.fireEvent.click(marker(container));
   await waitFor(() => assert.equal(calls.length, 2));
-  reopen();
+  reopen(container);
   assert.ok(inert(container), 'the card can be pressed while its file is fetched');
   assert.equal(marker(container).getAttribute('aria-busy'), 'true');
   assert.equal(marker(container).querySelector('.chat-document-action')?.textContent, 'Loading...');
@@ -341,9 +347,22 @@ test('a refusal still stands when the chat is closed and opened again', async ()
   const container = renderThread(fromHistory('image'));
   rtl.fireEvent.click(marker(container));
   await waitFor(() => assert.ok(inert(container) && !marker(container).querySelector('.animate-spin')));
-  reopen();
+  reopen(container);
   assert.equal(marker(container).textContent, '📎 WhatsApp no longer has this file');
   assert.ok(inert(container));
+});
+
+// A message id on Baileys names neither the chat nor the author.
+test('a picture shows the file of its own chat when another chat has a message with the same id', async () => {
+  serve(file, file, file);
+  const container = renderThread(fromHistory('image'));
+  for (const chat of [CHAT, GROUP]) {
+    open(chat);
+    rtl.fireEvent.click(marker(container));
+    await waitFor(() => assert.ok(container.querySelector('img.chat-image-media'), 'the picture did not show'));
+  }
+  open(CHAT);
+  await waitFor(() => assert.deepEqual(calls, [`GET ${PATH}`, `GET ${pathIn(GROUP)}`, `GET ${PATH}`]));
 });
 
 const LATER = "Couldn't fetch the file. Tap to retry.";

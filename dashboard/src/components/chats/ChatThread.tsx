@@ -338,7 +338,7 @@ function ChatThread({
 
   const storeMedia = canWrite ? onStoreMedia : undefined;
   // What the last press read, for the preview that takes the button's place: it is read once, not twice.
-  const [lastRead, setLastRead] = useState<{ messageId: string; blob: Blob } | null>(null);
+  const [lastRead, setLastRead] = useState<{ chatId: string; messageId: string; blob: Blob } | null>(null);
   const downloadMedia = useCallback(
     async (message: ChatMessageView, previews: boolean) => {
       const messageId = message.waMessageId;
@@ -370,7 +370,7 @@ function ChatThread({
         });
         if (!sameKey()) return;
         if (previews) {
-          setLastRead(blob && { messageId, blob });
+          setLastRead(blob && { chatId: activeChat.id, messageId, blob });
         } else if (blob) {
           objectUrl = URL.createObjectURL(blob);
           const link = document.createElement('a');
@@ -917,7 +917,7 @@ function ChatThread({
                     key={`${sessionId}:${activeChat.id}:${waMessageId}:${found}`}
                     kind={previewKind}
                     load={async signal =>
-                      lastRead?.messageId === waMessageId
+                      lastRead?.chatId === activeChat.id && lastRead.messageId === waMessageId
                         ? lastRead.blob
                         : sessionApi.getMessageMediaBlob(sessionId, activeChat.id, waMessageId, signal)
                     }
