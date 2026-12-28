@@ -125,11 +125,11 @@ function ArchivedMediaPreview({
     };
   }, [state.phase]);
 
-  // An audio player has a fixed box that does not wait for decode, so the thread grows the moment the
-  // player replaces the placeholder, before any media event could say so. Report it, so a thread pinned
-  // to the bottom stays pinned (image and video report their own load).
+  // A placeholder can take the place of a button of one line, and an audio player has a fixed box that does
+  // not wait for decode: the thread grows the moment they come, before any media event could say so. Report
+  // it, so a thread pinned to the bottom stays pinned (image and video report their own load).
   useEffect(() => {
-    if (state.phase === 'ready' && kind === 'audio') onMediaLoadRef.current?.();
+    if (state.phase === 'waiting' || (state.phase === 'ready' && kind === 'audio')) onMediaLoadRef.current?.();
   }, [state.phase, kind]);
 
   if (state.phase === 'failed') return <>{fallback}</>;

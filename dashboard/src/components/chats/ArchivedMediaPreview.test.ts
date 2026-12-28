@@ -271,18 +271,22 @@ test('an archived video placeholder reserves the box a video element has before 
   assert.equal(reserved('video'), `150px + ${underPlayer()}rem`);
 });
 
-test('an archived audio player reports its arrival so a bottom-pinned thread stays pinned', async () => {
+test('an archived audio player and the placeholder before it report their arrival, so a pinned thread stays pinned', async () => {
   let reports = 0;
+  let bytes!: (blob: Blob) => void;
   const { container } = rtl.render(
     createElement(ArchivedMediaPreview, {
       kind: 'audio',
       fallback,
-      load: async () => new Blob(['x']),
+      load: () => new Promise<Blob>(resolve => (bytes = resolve)),
       onMediaLoad: () => void (reports += 1),
     }),
   );
+  await rtl.waitFor(() => assert.ok(bytes, 'the fetch did not start'));
+  assert.equal(reports, 1, 'the thread is told of the placeholder, which can take the place of a button');
+  bytes(new Blob(['x']));
   await rtl.waitFor(() => assert.ok(container.querySelector('audio.chat-audio-media'), 'audio did not render'));
-  await rtl.waitFor(() => assert.equal(reports, 1, 'the thread is told once that the placeholder became a player'));
+  await rtl.waitFor(() => assert.equal(reports, 2, 'the thread is told once that the placeholder became a player'));
 });
 
 test('previews mounted together start their fetches apart, so a burst stays under the gateway throttle', async () => {
