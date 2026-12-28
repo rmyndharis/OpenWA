@@ -642,8 +642,9 @@ export class MessageAckRevokeProjector {
       }
       throw unreadRowError(verdict);
     }
-    // Again once the row is read: a payload of a moved message carries the chat a handler filed it under.
-    if (!slot.outboxSettled || verdict?.moved) {
+    // Again once the row is read: a payload of a moved message carries the chat a handler filed it under, and only the
+    // row tells of deliveries under another id of the message.
+    if (!slot.outboxSettled || verdict?.moved || (verdict?.storedId ?? waMessageId) !== waMessageId) {
       await this.revokeCopies(sessionId, waMessageId, slot, verdict);
       slot.outboxSettled = true;
     }

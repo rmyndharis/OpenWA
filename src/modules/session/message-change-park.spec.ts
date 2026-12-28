@@ -1614,6 +1614,24 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       },
     );
 
+    // A gateway that stopped between the two would send the deleted text once it is back.
+    it('empties the delivery from before the chat moved ahead of the row that could not be read at first', async () => {
+      await storeRow(older, CHAT, true);
+      outage = 'reads';
+      await deleteByLid();
+      const rows = ds.getRepository(Message);
+      const update = rows.update.bind(rows);
+      const deliveries: unknown[] = [];
+      jest.spyOn(rows, 'update').mockImplementation(async (...args) => {
+        deliveries.push(...(await outboxOf(older)));
+        return update(...args);
+      });
+      await recover();
+
+      expect(await rowOf(older)).toMatchObject({ type: 'revoked', body: '' });
+      expect(deliveries[0]).toEqual({ state: 'pending', body: '' });
+    });
+
     it.each(landings)(
       'changes the delivery under either id when %s %s and the message is not stored',
       async (_what, _how, change, body, atFirst) => {
