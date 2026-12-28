@@ -162,7 +162,8 @@ mounted for any admin key.
 /number-checker    → Number Checker (single and bulk check of whether numbers are on WhatsApp) [operator]
 /webhooks          → Webhooks (per-session webhook endpoints)
 /templates         → Message Templates
-/message-tester    → Message Tester (ad-hoc send-* + check-number)
+/message-tester    → Message Tester (ad-hoc send-* + check-number; the bulk mode sends one message to up
+                     to 100 recipients, can start from a saved template, and lists the result of each)
 /logs              → Activity / Audit Logs            [admin only]
 /api-keys          → API Keys Management              [admin, unscoped key only]
 /infrastructure    → Infrastructure status & config   [admin, unscoped key only]
@@ -438,13 +439,13 @@ mounted for any admin key.
 ### Bespoke components
 
 The UI is built from a small set of project-specific components under `dashboard/src/components/`,
-most with a colocated CSS file. Seven top-level components ship none: `ErrorBoundary` styles inline
+most with a colocated CSS file. Eight top-level components ship none: `ErrorBoundary` styles inline
 via `style={{...}}`, `GithubIcon` carries no styling beyond `fill="currentColor"`, `Modal` reuses the
-global `.modal-*` rules from `index.css`, `GroupPicker` and `SessionScopePicker` are styled by the
-one page that uses each (`pages/MessageTester.css`, `pages/ApiKeys.css`), and `RoleProvider` and
-`NumberCheckProvider` render no DOM. Under `chats/` only `RoomSearch` ships its own stylesheet: the
-other components take their classes from `pages/Chats.css`, and `MediaLightbox` adds the
-`yet-another-react-lightbox` vendor CSS. There is no design-system package to pull from.
+global `.modal-*` rules from `index.css`, `GroupPicker`, `BatchPanel` and `SessionScopePicker` are
+styled by the one page that uses each (`pages/MessageTester.css`, `pages/ApiKeys.css`), and
+`RoleProvider` and `NumberCheckProvider` render no DOM. Under `chats/` only `RoomSearch` ships its
+own stylesheet: the other components take their classes from `pages/Chats.css`, and `MediaLightbox`
+adds the `yet-another-react-lightbox` vendor CSS. There is no design-system package to pull from.
 
 | Component                    | File                                 | Responsibility                                                                                                                         |
 | ---------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -460,6 +461,7 @@ other components take their classes from `pages/Chats.css`, and `MediaLightbox` 
 | `ErrorBoundary`              | `components/ErrorBoundary.tsx`       | Top-level React error boundary wrapping the whole app                                                                                  |
 | `GithubIcon`                 | `components/GithubIcon.tsx`          | Inline brand SVG                                                                                                                       |
 | `GroupPicker`                | `components/GroupPicker.tsx`         | Searchable multi-select of a session's groups, used by the Message Tester's multi-group send                                           |
+| `BatchPanel`                 | `components/BatchPanel.tsx`          | One bulk batch of the Message Tester: its progress, the result of each recipient, the cancel and the copy of the failed ones           |
 | `SessionScopePicker`         | `components/SessionScopePicker.tsx`  | Per-key session scope checklist on the API Keys page                                                                                   |
 | `RoleProvider`               | `components/RoleProvider.tsx`        | Context holding the logged-in key's role, read with `useRole` (`canWrite` gates write actions)                                         |
 | `NumberCheckProvider`        | `components/NumberCheckProvider.tsx` | Holds the Number Checker's bulk run and its rows above the routes, so leaving the page does not stop a run; read with `useNumberCheck` |
@@ -513,11 +515,13 @@ history and drops the duplicates between the two, so its length is not an offset
 agree with. Reaching the top requests the next page. Both rules are pure functions with tests:
 `utils/messagePages.ts` for the cursor, `shouldFetchOlderMessages` in `utils/scrollDecision.ts` for
 when to ask. Older messages that land above the reader leave the reading position where it is,
-whether they come with such a page, with a refresh or with a history that was late.
+whether they come with such a page, with a refresh or with a history that was late. The position is
+that of a message, so a chat opened again shows the one its reader left. One whose messages are all
+gone, as after a clear, opens at its newest message.
 
 What the thread was read too early for is asked for on its own every five seconds, without reading
 its pages again: the history that WhatsApp Web refuses while it reloads its page, and the outcome of
-a message that was still being sent.
+a message that was still being sent. A channel asks for its posts as often while the page reloads.
 
 Pages live under `dashboard/src/pages/`, each as a `*.tsx` + `*.css` pair (e.g. `Sessions.tsx` +
 `Sessions.css`). Pages are lazy-loaded in `App.tsx` via `React.lazy` + `Suspense`.

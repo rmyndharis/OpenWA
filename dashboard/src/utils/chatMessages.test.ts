@@ -260,6 +260,35 @@ test('mergeOrAppend: incoming media WITH a payload replaces the existing marker'
   assert.equal(after[0].metadata?.media?.data, 'FRESH');
 });
 
+// A picture that only the gateway's archive holds is drawn from there, which takes the mark and the path.
+const inArchive = msg({
+  id: 'm-1',
+  type: 'image',
+  mediaPath: 'g/m-1.png',
+  metadata: { media: { mimetype: 'image/png', omitted: true, archived: true } },
+});
+for (const [what, metadata] of [
+  ['without its file', undefined],
+  ['that says no more than that it has a file', { media: { mimetype: 'image/png', omitted: true } }],
+] satisfies Array<[string, ChatMessageView['metadata']]>) {
+  test(`mergeOrAppend: a picture from the archive stays one when its event comes ${what}`, () => {
+    const [after] = mergeOrAppend([inArchive], msg({ id: 'm-1', type: 'image', metadata }));
+    assert.equal(after.mediaPath, 'g/m-1.png');
+    assert.equal(after.metadata?.media?.archived, true);
+  });
+}
+
+test('mergeOrAppend: a picture from the archive is drawn from the file its event brings', () => {
+  const metadata = { media: { mimetype: 'image/png', data: 'FRESH' } };
+  const [after] = mergeOrAppend([inArchive], msg({ id: 'm-1', type: 'image', metadata }));
+  assert.equal(after.metadata?.media?.data, 'FRESH');
+});
+
+test('mergeOrAppend: a picture whose copy the archive no longer has is not drawn from there', () => {
+  const [after] = mergeOrAppend([inArchive], { ...inArchive, mediaPath: null });
+  assert.equal(after.mediaPath, null);
+});
+
 test('mergeOrAppend: an echo with undefined leaves keeps the existing quote/call fields', () => {
   // The WS mapper builds metadata as `{media, quotedMessage, call}` with undefined leaves — those
   // must not erase fields the existing copy has (a wholesale spread would overwrite with undefined).

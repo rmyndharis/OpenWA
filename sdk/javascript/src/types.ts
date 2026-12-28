@@ -873,8 +873,12 @@ export interface BatchMessageResult {
   status: BatchMessageStatus;
   messageId?: string;
   sentAt?: string;
-  /** With `SEND_PACING_LIMITED`, `reason` is the rule that refused and `retryAfterSeconds` the wait from then on. */
-  error?: { code: string; message: string; reason?: string; retryAfterSeconds?: number };
+  /**
+   * With `SEND_PACING_LIMITED`, `reason` is the rule that refused and `retryAfterSeconds` the wait from then on.
+   * With `SEND_FAILED`, `outcomeUnknown: true` says that the message may have gone out all the same: check the
+   * chat before sending to this recipient again.
+   */
+  error?: { code: string; message: string; reason?: string; retryAfterSeconds?: number; outcomeUnknown?: boolean };
 }
 
 /** Lifecycle of one recipient's send inside a batch — the `status` of {@link BatchMessageResult}. */

@@ -1879,6 +1879,8 @@ A result's `chatId` is the entry's `chatId` in the form a send first files it un
 
 A failed result carries `error.code`: `SEND_FAILED` when the engine refused or failed the send (a recipient WhatsApp does not know included), `SEND_BLOCKED` when the media URL was refused by the SSRF guard, and `SEND_PACING_LIMITED` when send pacing refused the send. With `SEND_PACING_LIMITED` the error also carries `reason`, the rule that refused, and `retryAfterSeconds`, counted from when that message was refused (see [Send pacing](#send-pacing-opt-in-429-send_pacing_limited)); a result stored by an earlier version has neither.
 
+With `SEND_FAILED`, `error.outcomeUnknown` is `true` when the message may have reached the recipient all the same: the engine was asked to send it and gave no clear answer, such as a timeout, a lost connection or a reload of its WhatsApp Web page. Check the chat before sending to that recipient again. `progress.failed` counts the result like any other failure. The field is never `false`: every other failure goes without it, a recipient WhatsApp cannot resolve and a chat it refused before the message was written included, and so does a result stored by an earlier version.
+
 **Errors:** `401` missing/invalid API key · `404` batch not found for this session
 
 ### Send pacing (opt-in, `429 SEND_PACING_LIMITED`)
@@ -2817,7 +2819,7 @@ Cancel a running (pending/processing) bulk batch. No request body.
 
 **Response** `200`
 
-`200` via `@HttpCode`. On cancel, the remaining pending count is moved to `cancelled`. The counters are those of the last saved checkpoint: a recipient whose send is running when the batch is cancelled may still be delivered, and then counts as sent in `GET /api/sessions/:sessionId/messages/batch/:batchId`.
+`200` via `@HttpCode`. On cancel, the remaining pending count is moved to `cancelled`. The counters are those of the last saved checkpoint: a recipient whose send is running when the batch is cancelled may still be delivered, and then counts as sent in `GET /api/sessions/:sessionId/messages/batch/:batchId`. That route answers `completedAt: null` until that send has its result, so once it names a time nobody without a result was sent the message. It stays `null` when that result was never stored, as when the gateway stopped first: the first recipient without one may then have the message.
 
 ```json
 {

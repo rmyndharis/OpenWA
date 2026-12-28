@@ -105,6 +105,7 @@ type OpenAPIBatchMessageErrorDto struct {
 	Message           string  `json:"message"`
 	Reason            *string `json:"reason,omitempty"`
 	RetryAfterSeconds *int64  `json:"retryAfterSeconds,omitempty"`
+	OutcomeUnknown    *bool   `json:"outcomeUnknown,omitempty"`
 }
 
 type OpenAPIBatchMessageResultDto struct {

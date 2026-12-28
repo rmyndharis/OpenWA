@@ -688,7 +688,8 @@ export interface BatchMessageResult {
   chatId: string;
   status: 'pending' | 'sent' | 'failed' | 'cancelled';
   messageId?: string;
-  error?: { code: string; message: string; reason?: string; retryAfterSeconds?: number };
+  /** `outcomeUnknown` marks a failure after which the message may have reached the recipient all the same. */
+  error?: { code: string; message: string; reason?: string; retryAfterSeconds?: number; outcomeUnknown?: boolean };
   sentAt?: string;
 }
 

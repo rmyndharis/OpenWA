@@ -67,7 +67,7 @@ export function ChannelRoomPane({
         ) : messages.length === 0 ? (
           <div className="messages-empty">
             <MessageSquare size={32} />
-            <span>{t('chats.noMessagesInChat')}</span>
+            <span>{t('chats.noMessageYet')}</span>
           </div>
         ) : (
           messages.map(m => (

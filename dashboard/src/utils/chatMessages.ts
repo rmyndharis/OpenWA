@@ -419,6 +419,8 @@ export function isRenderableMessage(msg: ChatMessageView): boolean {
 export interface ChatMessageView extends Omit<ChatMessage, 'status'> {
   /** Absent on a row known only from the engine history, which carries no delivery state. */
   status?: ChatMessage['status'];
+  /** Shown without its file, as the read of that was refused: it is asked for again (see askAboutSends). */
+  awaitsFile?: boolean;
   metadata?: {
     media?: MessageMedia;
     quotedMessage?: { id: string; body: string };
@@ -584,6 +586,8 @@ function mergeMessageMetadata(
     if (!incoming.media) return existing.media;
     if (!existing.media) return incoming.media;
     if (existing.media.data && !incoming.media.data) return existing.media;
+    // Nor may it take the mark of a file that the gateway's archive holds.
+    if (existing.media.archived && !incoming.media.archived && !incoming.media.data) return existing.media;
     return incoming.media;
   })();
   const merged: NonNullable<ChatMessageView['metadata']> = {};
@@ -627,6 +631,9 @@ export function mergeOrAppend(list: ChatMessageView[], incoming: ChatMessageView
     ...incoming,
     // An echo that lacks the stable sender id must not erase the one already cached.
     author: incoming.author ?? existing.author,
+    // Nor the path of its file in the archive, which only a stored row names: null there says the copy is gone.
+    mediaPath: incoming.mediaPath === undefined ? existing.mediaPath : incoming.mediaPath,
+    awaitsFile: incoming.awaitsFile ?? existing.awaitsFile,
     status: mergeDeliveryStatus(existing.status, incoming.status) ?? incoming.status,
     metadata: mergeMessageMetadata(existing.metadata, incoming.metadata),
   };

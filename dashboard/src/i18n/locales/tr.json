@@ -1094,8 +1094,14 @@
     "bulkRecipientsPlaceholder": "+905XXXXXXXXX",
     "bulkRecipientsHint": "Her satıra bir telefon numarası veya sohbet ID'si (maks 100)",
     "bulkRecipientsCount": "Alıcılar: {{count}}",
+    "bulkLinesLeftOut": "{{count}} satır atlandı",
+    "bulkLinesLeftOut_other": "{{count}} satır atlandı",
+    "bulkTemplate": "Kayıtlı bir şablon ekle",
+    "bulkTemplateChoose": "Bir şablon seçin",
     "bulkDelay": "Mesajlar Arası Gecikme (ms)",
     "bulkDelayHint": "1000–60000 ms (varsayılan 3000)",
+    "bulkRandomizeDelay": "Her gecikmeye rastgele 0 ile 2 saniye arası süre ekle",
+    "bulkStopOnError": "İlk başarısız mesajda dur",
     "bulkMediaKind": "Gönderme biçimi",
     "bulkMediaHint": "Dosya eklendiğinde mesaj, dosyanın açıklaması olur. Seçilen dosya isteğin içinde gönderilir; bu yüzden çok sayıda alıcıya büyük dosya göndermek için herkese açık bir medya URL'si kullanın.",
     "bulkMediaTooLarge": "Bu dosya {{count}} alıcıya doğrudan gönderilemeyecek kadar büyük: bu alıcı sayısında dosya en fazla {{size}} olabilir. Bunun yerine herkese açık bir medya URL'si kullanın veya daha az alıcıya gönderin.",
@@ -1130,12 +1136,18 @@
         "processing": "İşleniyor",
         "completed": "Tamamlandı",
         "cancelled": "İptal Edildi",
-        "failed": "Başarısız"
+        "failed": "Başarısız",
+        "sent": "Gönderildi",
+        "notSent": "Gönderilmedi"
       },
       "progress": "{{total}} içerisinden {{sent}} gönderildi · {{failed}} başarısız · {{pending}} beklemede",
+      "progressEnded": "{{total}} içerisinden {{sent}} gönderildi · {{failed}} başarısız · {{notSent}} gönderilmedi",
       "cancel": "Toplu İşlemi İptal Et",
       "cancelling": "İptal ediliyor...",
-      "progressUnavailable": "Canlı ilerleme takibi için messages:read izni gereklidir."
+      "progressUnavailable": "Canlı ilerleme takibi için messages:read izni gereklidir.",
+      "results": "Alıcı başına sonuçlar",
+      "recipient": "Alıcı",
+      "copyFailedRecipients": "Başarısız alıcıları kopyala"
     },
     "uncertainLabel": "Sonuç Belirsiz",
     "sendUncertain": "Sonuç belirsiz. Tekrar göndermeden önce sohbeti kontrol edin."
