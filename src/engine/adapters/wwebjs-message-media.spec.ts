@@ -75,18 +75,18 @@ function wire(lidMappingStore?: Partial<LidMappingStore>) {
 
 /**
  * The modules of WhatsApp Web that the download reads in the page, and a page that runs it. `served`: what the server
- * has, by path. `inMemory`: what the page still holds, by hash.
+ * has, by path, or how a download from there fails. `inMemory`: what the page still holds, by hash.
  */
 function inPage(
   w: ReturnType<typeof wire>,
   messages: Record<string, object>,
-  served: Record<string, string>,
+  served: Record<string, string | Error>,
   inMemory: Record<string, Blob> = {},
 ): void {
-  const downloadAndMaybeDecrypt = ({ directPath }: { directPath: string }) =>
-    directPath in served
-      ? Promise.resolve(Uint8Array.from(Buffer.from(served[directPath])).buffer)
-      : Promise.reject(Object.assign(new Error('gone'), { status: 404 }));
+  const downloadAndMaybeDecrypt = ({ directPath }: { directPath: string }) => {
+    const file = served[directPath] ?? Object.assign(new Error('gone'), { status: 404 });
+    return file instanceof Error ? Promise.reject(file) : Promise.resolve(Uint8Array.from(Buffer.from(file)).buffer);
+  };
   const modules: Record<string, unknown> = {
     WAWebCollections: { Msg: { get: (id: string) => messages[id], getMessagesById: () => Promise.resolve({}) } },
     WAWebDownloadManager: { downloadManager: { downloadAndMaybeDecrypt } },
@@ -420,6 +420,15 @@ describe('downloading the file of a message found on whatsapp-web.js', () => {
       w.hold(IN, { _data: { mimetype: 'image/jpeg', size: 1 } });
       const over = await w.adapter.findMessageMedia(CHAT, IN);
       expect(await failureOf(over.download())).toBeInstanceOf(PayloadTooLargeException);
+    });
+
+    it('is not asked for after a failure that says nothing of its address', async () => {
+      const { download, ...w } = await found();
+      const message = resolved(m => (m.directPath = '/again'));
+      inPage(w, { [IN]: message }, { '/expired': new Error('Failed to fetch'), '/again': 'ABC' });
+
+      expect(await failureOf(download())).toBeInstanceOf(EngineTransportError);
+      expect(message.downloadMedia).not.toHaveBeenCalled();
     });
 
     it('is not asked for when it belongs to a message that just arrived', async () => {

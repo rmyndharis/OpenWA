@@ -1118,8 +1118,8 @@ curl -X POST -H "X-API-Key: $API_KEY" \
 | `422`                          | The setting named in `setting` refuses the file: downloads are off, or the message is past `MESSAGE_RETENTION_DAYS` or `CHAT_MEDIA_ARCHIVE_TTL_DAYS`, or a disappearing one |
 | `409` or `503`                 | The session is not ready, the download failed, or the phone has not uploaded an expired file again yet: keep the phone online and ask again                                 |
 
-While the phone is offline, Baileys asks it for two expired files at most. The `503` of the next one says that the phone
-has not answered earlier requests: bring it online, then ask again.
+While the phone is offline, Baileys sends it two requests for an expired file at most, also when both are for the same
+file. The `503` of the next request says that the phone has not answered earlier ones: bring it online, then ask again.
 
 With `MESSAGE_INLINE_MEDIA=archive`, a file that `CHAT_MEDIA_ARCHIVE_TTL_DAYS` removed is not fetched again, as the next
 cleanup would delete it once more. The answer is `422` until that setting is raised above the age of the message, or set

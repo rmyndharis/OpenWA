@@ -47,7 +47,7 @@ import type { BaileysEventsHost } from './baileys-event-types';
  */
 const MAX_UNANSWERED_REUPLOADS = 5;
 
-/** How many of those may be for files somebody asked for. The rest is left to the messages that arrive. */
+/** How many of those may be requests for a file, be it the same one. The rest is left to the messages that arrive. */
 const MAX_UNANSWERED_REQUESTED_REUPLOADS = 2;
 
 const BAILEYS_MEDIA_TYPES = new Set([
@@ -454,8 +454,8 @@ export class BaileysInboundMedia {
             const full = unanswered.all >= MAX_UNANSWERED_REUPLOADS;
             if (requested && (full || unanswered.requested >= MAX_UNANSWERED_REQUESTED_REUPLOADS)) {
               throw new EngineTransportError(
-                `The phone has not answered earlier requests to upload a file again, so it was not asked for the file ` +
-                  `of message ${msg.key.id}; ask again once it is online`,
+                `The phone has not answered earlier requests to upload a file again, so this request did not ask it ` +
+                  `for the file of message ${msg.key.id}; ask again once it is online`,
               );
             }
             if (full) {

@@ -178,6 +178,16 @@ describe('fetching the file of one message', () => {
       await expect(to.fetch('AAAA', group.chatId)).resolves.toMatchObject({ fetched: true });
     });
 
+    // Such as the chat with oneself, once the account has learned its own lid.
+    it('is found by the chat its row has when the engine names that chat otherwise by now', async () => {
+      const to = mediaFetch(ds);
+      const lid = '777@lid';
+      await to.store({ waMessageId: 'AAAA', chatId: lid, from: lid });
+      to.findMessageMedia.mockResolvedValue({ message: described({ id: 'AAAA' }), download: to.download });
+
+      await expect(to.fetch('AAAA', lid)).resolves.toMatchObject({ fetched: true });
+    });
+
     // The id of whatsapp-web.js says who wrote it, and WhatsApp names an older author by a lid by now.
     it('is found when WhatsApp names its author by a lid the gateway has no number for', async () => {
       const to = mediaFetch(ds);

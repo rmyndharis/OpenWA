@@ -200,6 +200,15 @@ describe('downloading the file of a message found on Baileys', () => {
     expect(error.getResponse()).toMatchObject({ statusCode: 404, code: 'MEDIA_GONE' });
   });
 
+  it('asks the phone each time while it answers, though it has no copy', async () => {
+    const { download, downloadMediaMessage, updateMediaMessage } = await found();
+    downloadMediaMessage.mockRejectedValue(hostAnswered(410));
+    updateMediaMessage.mockRejectedValue(hostAnswered(404));
+
+    for (let i = 0; i < 6; i++) expect(await failureOf(download())).toBeInstanceOf(MessageMediaGoneError);
+    expect(updateMediaMessage).toHaveBeenCalledTimes(6);
+  });
+
   it.each([
     ['the phone could not upload it', hostAnswered(418)],
     ['its server fails', hostAnswered(500)],
