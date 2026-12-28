@@ -66,6 +66,7 @@ import {
   EngineNotSentError,
   markNothingSent,
   markOutcomeUnknown,
+  markRefusedByWhatsApp,
   provesNothingSent,
 } from '../../common/errors/engine-not-sent.error';
 import {
@@ -444,8 +445,8 @@ const REVOKE_WINDOW_SECONDS = 2.5 * 24 * 60 * 60;
  * Baileys refuses a write on a socket that is not open with `Boom('Connection Closed', 428)` before
  * encoding anything, and a query still pending when the WebSocket closes rejects with the bare close
  * code. Either way nothing reached WhatsApp, so it is EngineNotSentError, which a retry may repeat.
- * Every other failure is returned untouched: a write the socket itself failed may have left.
- *
+ * Every other failure keeps its answer: a write the socket itself failed may have left. One with a code, such as the
+ * 403 or 404 to the lookup of a group the account has left, is WhatsApp's no to the send (markRefusedByWhatsApp).
  *
  * So is a query WhatsApp never answered (isUnansweredQuery): every query a send makes is one of those awaited before
  * the stanza is written, so the lookup of the recipient's devices, keys or group members failed and nothing went out.
@@ -461,7 +462,7 @@ export function mapSendRefusal(error: unknown): unknown {
   if (typeof error === 'number' || (boom?.isBoom === true && boom.output?.statusCode === CONNECTION_CLOSED)) {
     return new EngineNotSentError('The WhatsApp connection closed before the message was sent');
   }
-  return error;
+  return code === undefined ? error : markRefusedByWhatsApp(error);
 }
 
 /**

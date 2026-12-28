@@ -292,7 +292,7 @@ import { EngineThrottledError } from '../../common/errors/engine-throttled.error
 import { LidNotMappedError } from '../../common/errors/lid-not-mapped.error';
 import { countsTowardSendBreaker, sentNothing } from '../../modules/message/send-pacing.service';
 import { markEngineSendFailure } from '../../common/errors/engine-send-failure';
-import { EngineNotSentError, provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { EngineNotSentError, provesNothingSent, wasRefusedByWhatsApp } from '../../common/errors/engine-not-sent.error';
 import { sendFailureProvesNothingSent } from '../../modules/message/idempotency/run-idempotent-send';
 import { loadRemoteMediaBuffer } from '../../common/media/load-remote-media';
 import { describeAudio, describeVideo } from './baileys-audio-probe';
@@ -3151,13 +3151,24 @@ describe('BaileysAdapter messaging', () => {
     const rejection = adapter.sendTextMessage('628111@s.whatsapp.net', 'hello');
     await expect(rejection).rejects.toBe(timedOut);
     await expect(rejection).rejects.not.toBeInstanceOf(EngineTransportError);
+    expect(wasRefusedByWhatsApp(timedOut)).toBe(false);
   });
 
-  it('leaves any other WhatsApp refusal code to propagate untouched', async () => {
+  // Such as the lookup of a group the account has left. The error itself propagates, so the answer stays what it was,
+  // the breaker goes on counting it, and the admission and the Idempotency-Key stay held.
+  it.each<[string, (adapter: BaileysAdapter) => Promise<unknown>]>([
+    ['a person', adapter => adapter.sendTextMessage('628111@s.whatsapp.net', 'hello')],
+    ['a group', adapter => adapter.sendTextMessage('120363000000000001@g.us', 'hello')],
+    ['a status', adapter => adapter.postTextStatus('hello', { recipients: ['628111@c.us'] })],
+  ])('leaves any other WhatsApp refusal of a send to %s untouched, and says that it was one', async (_to, send) => {
     const adapter = await readyAdapter();
     const refusal = new Boom('forbidden', { data: 403 });
     fakeSock.sendMessage.mockRejectedValue(refusal);
-    await expect(adapter.sendTextMessage('628111@s.whatsapp.net', 'hello')).rejects.toBe(refusal);
+    const error: unknown = await send(adapter).catch((e: unknown) => e);
+    expect(error).toBe(refusal);
+    expect(countsTowardSendBreaker(error)).toBe(true);
+    expect(sentNothing(error)).toBe(false);
+    expect(wasRefusedByWhatsApp(error)).toBe(true);
   });
 
   /** An adapter for a session started behind a proxy, which every fetch it makes must leave through. */

@@ -18,6 +18,9 @@ import type {
 } from './../src/engine/interfaces/whatsapp-engine.interface';
 import { markNothingSent } from './../src/common/errors/engine-not-sent.error';
 import { EngineNotSupportedError } from './../src/common/errors/engine-not-supported.error';
+import { mapSendRefusal } from './../src/engine/adapters/baileys-messaging';
+import { SendPacingService } from './../src/modules/message/send-pacing.service';
+import { Boom } from '@hapi/boom';
 
 /**
  * The send-* endpoints had no runtime exercise at all: the OpenAPI snapshot pins their route shape
@@ -55,6 +58,7 @@ describe('Message send endpoints (e2e)', () => {
     sendPollMessage: jest.fn().mockResolvedValue(result),
     replyToMessage: jest.fn().mockResolvedValue(result),
     forwardMessage: jest.fn().mockResolvedValue(result),
+    postTextStatus: jest.fn().mockResolvedValue({ statusId: 'wamid.e2e-status' }),
     sendAlbumMessage: jest.fn(async (_chatId: string, media: unknown[], progress: AlbumProgress) => {
       for (const index of media.keys()) {
         await progress.beforeTile(index, 'wamid.e2e-album');
@@ -419,6 +423,35 @@ describe('Message send endpoints (e2e)', () => {
         error: { code: 'SEND_FAILED', message: 'engine refused', outcomeUnknown: true },
       }),
     );
+  });
+
+  // Baileys: WhatsApp answers the lookup of a group the account has left with a 403, before the message is written.
+  it('a group WhatsApp refuses is a plain failure of a batch, and a send or a status post keeps its answer', async () => {
+    const breaker = jest.spyOn(app.get(SendPacingService), 'recordSendFailure');
+    const refused = mapSendRefusal(new Boom('forbidden', { data: 403 }));
+    engine.sendTextMessage.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused).mockRejectedValueOnce(refused);
+    engine.postTextStatus.mockRejectedValueOnce(refused);
+    const plain500 = { statusCode: 500, message: 'Internal server error' };
+
+    const keyed = () =>
+      post('send-text', { chatId: '120363000000000001@g.us', text: 'hi' }).set('Idempotency-Key', 'e2e-refused');
+    expect((await keyed().expect(500)).body).toEqual(plain500);
+    expect((await keyed().expect(409)).body).toMatchObject({ code: 'IDEMPOTENCY_OUTCOME_UNKNOWN' });
+    expect((await post('send-text', { chatId: '628123@c.us', text: 'hi' }).expect(500)).body).toEqual(plain500);
+    const status = await request(app.getHttpServer())
+      .post(`/api/sessions/${sessionId}/status/send-text`)
+      .set('X-API-Key', operatorKey)
+      .send({ text: 'hi' })
+      .expect(500);
+    expect(status.body).toEqual(plain500);
+    expect(breaker).toHaveBeenCalledTimes(3);
+
+    const batch = await post('send-bulk', {
+      messages: [{ chatId: '120363000000000001@g.us', type: 'text', content: { text: 'hi' } }],
+    }).expect(202);
+    const { results } = await waitForBatch((batch.body as { batchId: string }).batchId);
+    expect(results[0].error).toEqual({ code: 'SEND_FAILED', message: 'forbidden' });
+    expect(breaker).toHaveBeenCalledTimes(4);
   });
 
   it('send-bulk rejects a delay under the 1s floor', async () => {

@@ -36,6 +36,8 @@ import { EngineThrottledError } from '../../common/errors/engine-throttled.error
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
+import { mapSendRefusal } from '../../engine/adapters/baileys-messaging';
+import { Boom } from '@hapi/boom';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import * as offThreadReads from '../../database/off-thread-reads';
 
@@ -1509,6 +1511,19 @@ describe('BulkMessageService.processBatch', () => {
     // single-send path (message.service failSend). A success never happened, so no reset.
     expect(pacing.recordSendFailure).toHaveBeenCalledWith('s1');
     expect(pacing.recordSendSuccess).not.toHaveBeenCalled();
+  });
+
+  // The breaker watches for just that. Nothing went out, but the admission stays held as it does for a single send.
+  it('a chat WhatsApp refused feeds the breaker and keeps its admission', async () => {
+    const release = jest.fn();
+    pacing.assertSendAllowed.mockResolvedValueOnce(release);
+    repo.findOne.mockResolvedValue(makeBatch(1));
+    engine.sendTextMessage.mockRejectedValueOnce(mapSendRefusal(new Boom('forbidden', { data: 403 })));
+
+    await runProcessBatch();
+
+    expect(pacing.recordSendFailure).toHaveBeenCalledWith('s1');
+    expect(release.mock.calls).toEqual([[true]]);
   });
 
   it('a pacing 429 fails the item WITHOUT a message:failed hook or a breaker increment (policy, not delivery)', async () => {
@@ -3415,6 +3430,9 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
     hookManager.execute.mockRejectedValueOnce(new Error('plugin crashed'));
     engine.sendTextMessage
       .mockRejectedValueOnce(new EngineRefusedError('This group takes messages from its admins only'))
+      // How Baileys answers for a group the account has left, and for one that is gone.
+      .mockRejectedValueOnce(mapSendRefusal(new Boom('forbidden', { data: 403 })))
+      .mockRejectedValueOnce(mapSendRefusal(new Boom('item-not-found', { data: 404 })))
       // How whatsapp-web.js answers for a number that is not on WhatsApp.
       .mockRejectedValueOnce(markOutcomeUnknown(new RecipientUnreachableError('c@c.us', 'No such recipient')))
       .mockRejectedValueOnce(new EngineTransportError('Transport died during sendMessage'))
@@ -3425,9 +3443,9 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
         batchId: 'norm-unknown',
         sessionId: 's1',
         status: BatchStatus.PENDING,
-        messages: [...'abcde'].map(name => ({ chatId: `${name}@c.us`, type: 'text', content: { text: 'x' } })),
+        messages: [...'abcdefg'].map(name => ({ chatId: `${name}@c.us`, type: 'text', content: { text: 'x' } })),
         options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: false },
-        progress: { total: 5, sent: 0, failed: 0, pending: 5, cancelled: 0 },
+        progress: { total: 7, sent: 0, failed: 0, pending: 7, cancelled: 0 },
         results: [],
         currentIndex: 0,
       }),
@@ -3439,6 +3457,8 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
     expect(results.map(result => result.error)).toEqual([
       { code: 'SEND_FAILED', message: 'plugin crashed' }, // before the engine was asked
       { code: 'SEND_FAILED', message: 'This group takes messages from its admins only' },
+      { code: 'SEND_FAILED', message: 'forbidden' },
+      { code: 'SEND_FAILED', message: 'item-not-found' },
       { code: 'SEND_FAILED', message: 'No such recipient' },
       { code: 'SEND_FAILED', message: 'Transport died during sendMessage', outcomeUnknown: true },
       { code: 'SEND_FAILED', message: 'The page reloaded during the send', outcomeUnknown: true },
