@@ -4076,11 +4076,11 @@ test('two media downloads in flight do not clobber each other', async () => {
       assert.equal(createdUrls.length, 1, "A's blob should have been handed to the download link");
     });
 
-    // B is still fetching, so its button must still be disabled. With a shared slot A's completion
+    // B is still fetching, so its button must still be inert. With a shared slot A's completion
     // cleared it here and B became clickable again mid-download.
     assert.equal(
-      buttonFor(OMITTED_MEDIA_MESSAGE_2.waMessageId as string).disabled,
-      true,
+      buttonFor(OMITTED_MEDIA_MESSAGE_2.waMessageId as string).getAttribute('aria-disabled'),
+      'true',
       "B's download was still open — A settling must not re-enable it",
     );
   } finally {
