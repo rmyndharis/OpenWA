@@ -20,7 +20,7 @@ let useChatMessages: typeof useChatMessagesFn;
 let loadMoreOfThread: typeof loadMoreFn;
 let upsertCachedMessage: typeof upsertFn;
 const clients: QueryClient[] = [];
-const stored: Array<{ offset: number; limit: number; media: boolean }> = [];
+const stored: Array<{ chat: string; offset: number; limit: number; media: boolean }> = [];
 let storedStatus = 200;
 /** The stored read with this offset is never answered. */
 let unanswered: number | undefined;
@@ -98,7 +98,8 @@ before(async () => {
     if (url.pathname.endsWith('/messages')) {
       const offset = Number(url.searchParams.get('offset') ?? '0');
       const limit = Number(url.searchParams.get('limit'));
-      stored.push({ offset, limit, media: url.searchParams.get('inlineMedia') !== 'false' });
+      const chat = url.searchParams.get('chatId') ?? '';
+      stored.push({ chat, offset, limit, media: url.searchParams.get('inlineMedia') !== 'false' });
       if (offset === unanswered) return new Promise(() => undefined);
       if (storedStatus !== 200) return Promise.resolve(json({ message: 'refused' }, storedStatus));
       // Newest first and at most 100 rows, as the gateway answers. The first page is full, so an older one exists.
@@ -224,6 +225,38 @@ for (const [what, status, left, reads] of [
     );
     assert.equal(client.getQueryState(KEY)?.isInvalidated, status !== 200);
     if (!left) assert.deepEqual(onItsWay(result.current.data), status === 200 ? [['GAP', 'sent']] : []);
+  });
+}
+
+// The page view that asked for it was left on another chat, or on none, and what it asks for now is that chat's.
+for (const [where, leftFor] of [
+  ['on another chat', 'c2@c.us'],
+  ['with its chat closed', null],
+] as const) {
+  test(`an older page asked for from a page view left ${where} is not asked for again from there`, async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 60_000 } } });
+    clients.push(client);
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const view = rtl.renderHook(({ chat }: { chat: string | null }) => useChatMessages('s1', chat), {
+      wrapper,
+      initialProps: { chat: KEY[2] as string | null },
+    });
+    await rtl.waitFor(() => assert.ok(view.result.current.data));
+    unanswered = 100;
+    void loadMoreOfThread(client, KEY, view.result.current);
+    view.rerender({ chat: leftFor });
+    await moment();
+    view.unmount();
+    const { result } = rtl.renderHook(() => useChatMessages('s1', KEY[2]), { wrapper });
+    assert.equal(result.current.data?.length, 100);
+
+    stored.length = 0;
+    await rtl.act(() => client.invalidateQueries({ queryKey: KEY }));
+    await moment();
+    assert.deepEqual(
+      stored.map(read => [read.chat, read.offset]),
+      [[KEY[2], 0]],
+    );
   });
 }
 

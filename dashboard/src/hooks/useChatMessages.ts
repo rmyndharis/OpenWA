@@ -89,10 +89,12 @@ export async function loadMoreOfThread(
   const state = queryClient.getQueryState(key);
   const refreshing = state?.isInvalidated && state.fetchStatus !== 'idle';
   await query.fetchNextPage();
-  // A refresh that starts meanwhile cancels the page in turn, and is what has landed then.
+  // A refresh that starts meanwhile cancels the page in turn, and is what has landed then. Only a view that still shows
+  // this thread asks again: left for another chat, it would ask for that chat's pages, and never see one land here.
   const after = queryClient.getQueryState(key);
   const cancelled = after?.status === 'success' && after.fetchStatus === 'idle' && !after.fetchMeta?.fetchMore;
-  if (cancelled && queryClient.getQueryCache().find({ queryKey: key })?.isActive()) {
+  const views = queryClient.getQueryCache().find({ queryKey: key })?.observers ?? [];
+  if (cancelled && views.some(view => 'fetchNextPage' in view && view.fetchNextPage === query.fetchNextPage)) {
     await loadMoreOfThread(queryClient, key, query);
   } else if (refreshing) {
     await queryClient.invalidateQueries({ queryKey: key });
