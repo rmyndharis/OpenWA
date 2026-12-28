@@ -15,6 +15,8 @@ import {
   boundPollText,
   buildEditedMessage,
   buildIncomingMessageBase,
+  hasAiMark,
+  isMarkOfOwnAgent,
   mapContactFields,
   mapWwebjsMessageType,
   PICTURE_BODY_TYPES,
@@ -391,6 +393,7 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
         }
       }
       addLocationAndCall(msg, incomingMessage);
+      if (hasAiMark(msg)) await addOwnAiFlag(host, client, incomingMessage);
       // Nor is a quote looked up for an own status post.
       if (msg.hasQuotedMsg && !incomingMessage.isStatusBroadcast) {
         await addQuote(host, msg, incomingMessage);
@@ -648,6 +651,16 @@ async function addQuote(host: WwebjsEngineHost, msg: Message, message: IncomingM
     }
   } catch (error) {
     host.logger.error('Error getting quoted message', String(error));
+  }
+}
+
+/** Flags a marked own message the account's AI agent wrote. Never rejects: without its recipient it stays unflagged. */
+async function addOwnAiFlag(host: WwebjsEngineHost, client: Client, message: IncomingMessage): Promise<void> {
+  try {
+    const recipient = await lookupWithin(host, message.id, 'recipient', client.getContactById(message.to));
+    if (recipient && isMarkOfOwnAgent(recipient)) message.isAiGenerated = true;
+  } catch (error) {
+    host.logger.error('Error getting the recipient of an own message marked as AI', String(error));
   }
 }
 

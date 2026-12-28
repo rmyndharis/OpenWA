@@ -266,6 +266,7 @@ type OpenAPIChatHistoryMessageDto struct {
 	MentionedIDs      *[]string                           `json:"mentionedIds,omitempty"`
 	IsForwarded       *bool                               `json:"isForwarded,omitempty"`
 	ForwardingScore   *float64                            `json:"forwardingScore,omitempty"`
+	IsAiGenerated     *bool                               `json:"isAiGenerated,omitempty"`
 	Call              *OpenAPIChatHistoryCallDto          `json:"call,omitempty"`
 	IsLIDSender       *bool                               `json:"isLidSender,omitempty"`
 	SenderPhone       OpenAPINullable[string]             `json:"senderPhone,omitempty"`

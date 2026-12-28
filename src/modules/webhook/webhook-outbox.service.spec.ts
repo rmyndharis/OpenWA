@@ -1016,13 +1016,14 @@ describe('WebhookOutboxService copies of queued deliveries, by message', () => {
 });
 
 describe('redactedMessagePayload', () => {
-  it('drops the ad attribution with the rest of the content of a message deleted through the API', () => {
+  it('drops the ad attribution and the AI flag with the content of a message deleted through the API', () => {
     const redacted = redactedMessagePayload({
       id: 'M',
       chatId: '628111@c.us',
       type: 'text',
       body: "Hi, I'd like more information",
       adReferral: { sourceType: 'ad', sourceId: '120000000000000001', ctwaClid: 'ExampleClickId' },
+      isAiGenerated: true,
     });
 
     expect(redacted).toEqual({ id: 'M', chatId: '628111@c.us', type: 'revoked', body: '' });

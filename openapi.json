@@ -23518,6 +23518,11 @@
             "description": "How many times the message has been forwarded. Set with `isForwarded`.",
             "example": 1
           },
+          "isAiGenerated": {
+            "type": "boolean",
+            "description": "True when WhatsApp marks the message as written by the AI agent of a WhatsApp Business account. Absent otherwise, which does not say that a person wrote it.",
+            "example": true
+          },
           "call": {
             "description": "Set for `call` messages.",
             "allOf": [

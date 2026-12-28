@@ -343,6 +343,7 @@ export interface ChatHistoryMessageDto {
   mentionedIds?: string[];
   isForwarded?: boolean;
   forwardingScore?: number;
+  isAiGenerated?: boolean;
   call?: ChatHistoryCallDto;
   isLidSender?: boolean;
   senderPhone?: string | null;

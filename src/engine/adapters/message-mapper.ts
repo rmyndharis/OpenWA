@@ -118,6 +118,8 @@ export interface RawMessageFields {
   /** Raw wwebjs payload; `notifyName` carries the sender's push name without an extra lookup. */
   _data?: {
     notifyName?: string;
+    /** WhatsApp's mark of automation: `biz_1p` for a business's AI agent, `biz_3p` for another company's bot. */
+    bizBotType?: string | null;
     ephemeralDuration?: number;
     /** What ties the message to another one, and that one's id: `HD_IMAGE_DUAL_UPLOAD`, `MEDIA_ALBUM`, ... */
     associationType?: string;
@@ -194,6 +196,11 @@ export function wwebjsBody(
   return msg.body ?? '';
 }
 
+/** Whether WhatsApp marks a message as written by the AI agent of a business. It labels no `biz_3p` message. */
+export function hasAiMark(msg: Pick<RawMessageFields, 'type' | '_data'>): boolean {
+  return msg._data?.bizBotType === 'biz_1p' && msg.type !== 'revoked';
+}
+
 /**
  * Build the synchronous base of an IncomingMessage from a raw wwebjs message.
  * Async enrichment (media, quoted message, saved-contact name) is layered on by
@@ -251,6 +258,9 @@ export function buildIncomingMessageBase(msg: RawMessageFields): IncomingMessage
       incoming.forwardingScore = msg.forwardingScore;
     }
   }
+
+  // The mark of an own message is not enough, see isMarkOfOwnAgent.
+  if (!msg.fromMe && hasAiMark(msg)) incoming.isAiGenerated = true;
 
   // Flag senders identified by a WhatsApp privacy id (`@lid`) so engine-neutral code can opt to
   // resolve a phone number without matching the engine-specific JID scheme itself (#263).
@@ -352,6 +362,19 @@ export interface RawContactFields {
   verifiedLevel?: number;
   isBlocked?: boolean;
   labels?: string[];
+  /** Only on the contact of a business whose profile the page gave. */
+  businessProfile?: { automatedType?: string };
+}
+
+/**
+ * Whether the mark of an own message ({@link hasAiMark}) names the account's own AI agent, by the contact it was sent
+ * to: WhatsApp Web puts the mark also on what it sends itself to a business that runs the agent. A business whose
+ * profile is missing may be one, so its messages stay unflagged.
+ */
+export function isMarkOfOwnAgent(recipient: RawContactFields): boolean {
+  if (!recipient.isBusiness && !recipient.isEnterprise) return true;
+  const automatedType = recipient.businessProfile?.automatedType;
+  return automatedType !== undefined && automatedType !== '1p_partial';
 }
 
 /**

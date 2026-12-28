@@ -1539,6 +1539,8 @@ export interface BaileysIncomingFields {
   /** Forwarded flag and count from `contextInfo`; surfaced as `isForwarded` / `forwardingScore`. */
   isForwarded?: boolean;
   forwardingScore?: number;
+  /** `is1PBizBotMessage` of the record, which scripts/patch-baileys-ai-mark.js sets on a live message too. */
+  isAiGenerated?: boolean | null;
   /** Click-to-WhatsApp ad attribution; see {@link extractBaileysAdReferral}. */
   adReferral?: AdReferral;
   /** Styling of an extended-text (status) message: proto `backgroundArgb` (fixed32 ARGB). */
@@ -1736,6 +1738,8 @@ export function buildIncomingMessageFromBaileys(
   if (fields.hdCopyOf) incoming.hdCopyOf = fields.hdCopyOf;
 
   if (fields.adReferral) incoming.adReferral = fields.adReferral;
+
+  if (fields.isAiGenerated) incoming.isAiGenerated = true;
 
   if (fields.location) {
     incoming.location = fields.location;

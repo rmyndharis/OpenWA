@@ -46,7 +46,24 @@ public record ChatHistoryMessage(
      */
     Long forwardingScore,
     /** On a copy sent beside a photo or video (in HD, for instance): the id of the message it copies. */
-    String hdCopyOf) {
+    String hdCopyOf,
+    /** True when WhatsApp marks the message as written by a business's AI agent; {@code null} otherwise. */
+    Boolean isAiGenerated) {
+
+    /** Construct a history message without the AI agent marker. */
+    public ChatHistoryMessage(
+        String id, String from, String to, String chatId, String body, MessageType type,
+        long timestamp, boolean fromMe, boolean isGroup, Boolean isStatusBroadcast,
+        ChatKind kind, Integer ephemeralDuration, String author, List<String> mentionedIds,
+        Call call, Boolean isLidSender, String senderPhone, Contact contact,
+        String backgroundColor, Integer font, Media media, QuotedMessage quotedMessage,
+        Location location, Order order, Product product, Poll poll, Boolean isForwarded,
+        Long forwardingScore, String hdCopyOf) {
+        this(id, from, to, chatId, body, type, timestamp, fromMe, isGroup, isStatusBroadcast,
+            kind, ephemeralDuration, author, mentionedIds, call, isLidSender, senderPhone,
+            contact, backgroundColor, font, media, quotedMessage, location, order, product, poll,
+            isForwarded, forwardingScore, hdCopyOf, null);
+    }
 
     /** Construct a history message that is no copy of another. */
     public ChatHistoryMessage(

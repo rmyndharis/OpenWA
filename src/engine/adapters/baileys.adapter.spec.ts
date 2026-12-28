@@ -3756,6 +3756,49 @@ describe('BaileysAdapter inbound fan-out', () => {
     expect(stored.adReferral).toEqual(referral);
   });
 
+  it('flags what the AI agent of a business wrote, received and own, live and from history', async () => {
+    const onMessage = jest.fn();
+    const onMessageCreate = jest.fn();
+    const onHistoryMessages = jest.fn();
+    const adapter = newAdapter();
+    await adapter.initialize({ onMessage, onMessageCreate, onHistoryMessages });
+    baileys.getContentType.mockReturnValue('conversation');
+    const message = (id: string, fromMe: boolean, mark?: boolean) => ({
+      key: { remoteJid: '628111@s.whatsapp.net', fromMe, id },
+      message: { conversation: 'We open at nine.' },
+      messageTimestamp: 1700000000,
+      ...(mark === undefined ? {} : { is1PBizBotMessage: mark }),
+    });
+    const flags = (messages: IncomingMessage[]) => messages.map(m => [m.id, m.isAiGenerated]);
+
+    fakeSock.fire('messages.upsert', {
+      type: 'notify',
+      messages: [message('AI', false, true), message('PERSON', false), message('OWN_AI', true, true)],
+    });
+    await waitUntil(() => onMessage.mock.calls.length > 1 && onMessageCreate.mock.calls.length > 0, 2000);
+    fakeSock.fire('messaging-history.set', {
+      contacts: [],
+      chats: [],
+      messages: [message('AI_H', false, true), message('PERSON_H', false, false), message('OWN_AI_H', true, true)],
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+
+    const received = (onMessage.mock.calls as Array<[IncomingMessage]>).map(([m]) => m);
+    expect(flags(received)).toEqual([
+      ['AI', true],
+      ['PERSON', undefined],
+    ]);
+    expect(received[1]).not.toHaveProperty('isAiGenerated');
+    expect(flags((onMessageCreate.mock.calls as Array<[IncomingMessage]>).map(([m]) => m))).toEqual([['OWN_AI', true]]);
+    const [stored] = onHistoryMessages.mock.calls[0] as [IncomingMessage[]];
+    expect(flags(stored)).toEqual([
+      ['AI_H', true],
+      ['PERSON_H', undefined],
+      ['OWN_AI_H', true],
+    ]);
+  });
+
   describe('commerce messages map the same way on the live and history paths', () => {
     // An order in a disappearing chat, a shared product card, and a share of the whole catalog (the
     // `catalog` arm of productMessage, with no product id).

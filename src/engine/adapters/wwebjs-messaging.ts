@@ -42,7 +42,7 @@ import {
   ingestMediaBudgetBytes,
   isMediaDownloadEnabled,
 } from './inbound-media-cap';
-import { buildIncomingMessageBase, mapContactFields, wwebjsBody } from './message-mapper';
+import { buildIncomingMessageBase, hasAiMark, isMarkOfOwnAgent, mapContactFields, wwebjsBody } from './message-mapper';
 import { buildVCard } from './vcard';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
@@ -1718,6 +1718,7 @@ export class WwebjsMessaging {
       // As on the live path: the copy of a status is no status of its own.
       !(chatId === 'status@broadcast' && buildIncomingMessageBase(msg).hdCopyOf);
     let chatWid: string | undefined;
+    let ownAgent = false;
     const messages = await this.withPage('getChatHistory', async () => {
       const chat = await openChat(this.host, 'getChatHistory', chatId);
       // Unknown chat: getChatById resolves undefined rather than throwing. A chat this account cannot
@@ -1736,10 +1737,21 @@ export class WwebjsMessaging {
       );
       // The library orders by time only what it cuts to the limit. A chat read to its start comes in the order of the
       // page, where a call can stand years after its time.
-      return entries
+      const page = entries
         .filter(msg => isListed(msg, this.host.logger))
         .sort((a, b) => a.timestamp - b.timestamp)
         .slice(-safeLimit);
+      // The own messages of a chat have one recipient, asked for only when one of them has the mark.
+      const marked = page.find(msg => msg.fromMe && hasAiMark(msg));
+      if (marked) {
+        try {
+          ownAgent = isMarkOfOwnAgent(await this.client().getContactById(marked.to));
+        } catch (error) {
+          if (error instanceof EngineNotReadyError || endsPageRead(this.host, error, since)) throw error;
+          this.host.logger.warn(`Failed to read the recipient of messages marked as AI: ${String(error)}`);
+        }
+      }
+      return page;
     });
     const results: IncomingMessage[] = [];
     // The chat can be asked for by phone number and held by WhatsApp Web under the lid: say which, for the
@@ -1789,6 +1801,7 @@ export class WwebjsMessaging {
       out.isGroup = chatId.endsWith('@g.us');
       out.isStatusBroadcast = chatId === 'status@broadcast';
       out.kind = chatKind(chatId);
+      if (ownAgent && msg.fromMe && hasAiMark(msg)) out.isAiGenerated = true;
       // buildIncomingMessageBase only fills `contact` from the raw payload's synchronous
       // notifyName, which is frequently absent on a history-fetched message object (unlike a
       // freshly delivered one). Without this, a group participant not in the account's own
