@@ -14,7 +14,11 @@ describe('whatsapp-web.js deleteMessage resolves the id the deleted message is k
   const KEY = '3EB0AABBCCDDEEFF';
   const FULL = `true_${CHAT}_${KEY}`;
 
-  function messagingWith(id: Record<string, unknown>, sides = { fromMe: true, from: SELF, to: CHAT }) {
+  function messagingWith(
+    id: Record<string, unknown>,
+    sides = { fromMe: true, from: SELF, to: CHAT },
+    phoneOfLid: string | null = null,
+  ) {
     const del = jest.fn().mockResolvedValue(undefined);
     const chat = {
       id: { _serialized: id.remote ?? CHAT },
@@ -29,7 +33,7 @@ describe('whatsapp-web.js deleteMessage resolves the id the deleted message is k
       isPageTransportError: () => false,
       reportIfPageTransportError: jest.fn(),
       logger: { debug: jest.fn(), warn: jest.fn(), error: jest.fn() },
-      config: {},
+      config: { lidMappingStore: { findPhoneForLid: () => Promise.resolve(phoneOfLid) } },
     } as unknown as WwebjsEngineHost;
     return { messaging: new WwebjsMessaging(host), del };
   }
@@ -78,6 +82,36 @@ describe('whatsapp-web.js deleteMessage resolves the id the deleted message is k
 
     await expect(messaging.deleteMessage(asked, FULL, true)).resolves.toMatchObject({ id });
     expect(del).toHaveBeenCalledWith(true);
+  });
+
+  /**
+   * The copies of one broadcast list message can share a key, so the id of one contact's copy, asked for in the chat of
+   * another, must not find the copy there. A message from before the move has the number of its contact at its end. For
+   * one that names the lid there too, the number reported for the lid tells.
+   */
+  describe('told apart from the copy another contact has', () => {
+    const lid = '99887766@lid';
+    const id = `true_${lid}_${KEY}`;
+    const sentTo = (to: string, reported: string | null) =>
+      messagingWith({ _serialized: id, id: KEY, remote: lid }, { fromMe: true, from: SELF, to }, reported);
+
+    it.each([
+      ['the number at its end', CHAT, null],
+      ['that number, also once the lid has another', CHAT, '628777'],
+      ['the number reported for the lid', lid, '628111'],
+    ])('by %s', async (_what, to, reported) => {
+      const { messaging, del } = sentTo(to, reported);
+
+      for (const copy of [`true_111222333@lid_${KEY}`, `true_628999@c.us_${KEY}`]) {
+        for (const asked of [CHAT, lid]) {
+          await expect(messaging.deleteMessage(asked, copy, true)).rejects.toThrow(MessageNotFoundError);
+        }
+      }
+      expect(del).not.toHaveBeenCalled();
+
+      await expect(messaging.deleteMessage(lid, FULL, true)).resolves.toMatchObject({ id });
+      expect(del).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('finds no message by the id of another message, of another direction or of a group', async () => {

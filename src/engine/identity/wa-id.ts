@@ -312,7 +312,7 @@ export const SERIALIZED_MESSAGE_ID = /^(true|false)_([^_@]+@[^_@]+)_([^_]+(?:_[^
  * A whatsapp-web.js message id with its chat written as `chat`, for the one case where the same message goes
  * by two ids: a person's chat named by phone number in one and by lid in the other. Anything else comes back
  * unchanged: an id that is not a full serialized one, an id that names a group, a channel or a broadcast, and
- * any id when `chat` does not name a person or would not leave a serialized id behind.
+ * any id when `chat` does not name a person, names one of the same kind or would not leave a serialized id behind.
  */
 export function messageIdInChat(messageId: string, chat: string): string {
   const parts = SERIALIZED_MESSAGE_ID.exec(messageId);
@@ -320,14 +320,16 @@ export function messageIdInChat(messageId: string, chat: string): string {
   if (!parts || !isIndividualWid(parts[2]) || !isIndividualWid(person)) {
     return messageId;
   }
+  // Two lids, or two phone numbers, are two people.
+  if (parseWaId(parts[2]).kind === parseWaId(person).kind) return messageId;
   const renamed = `${parts[1]}_${person}_${parts[3]}`;
   return SERIALIZED_MESSAGE_ID.test(renamed) ? renamed : messageId;
 }
 
 /**
  * The chat a whatsapp-web.js message was in before WhatsApp moved it from the phone number to the lid: the number its
- * end still names while its id names the lid, so its row can be under the id with that number. Undefined for any other
- * message.
+ * end still names while its id names the lid, so its row can be under the id with that number. Undefined where both
+ * name one chat, or not one person's.
  */
 export function earlierChatOf(messageId: string, from?: string, to?: string): string | undefined {
   const end = toNeutralJid((messageId.startsWith('true_') ? to : from) ?? '');

@@ -205,6 +205,20 @@ describe('WwebjsMessaging.getMessageReceipts', () => {
       });
     });
 
+    // The copies of one broadcast list message can share a key.
+    it.each([
+      ['the lid', lid],
+      ['the phone number', phone],
+    ])('are not found by the id of the copy another contact has, asked for by %s', async (_name, asked) => {
+      const { id, message } = sentTo(lid);
+      const { messaging } = makeMessaging({ [id]: message }, opened());
+
+      for (const copy of ['true_11223344556677@lid_BEFORE', 'true_628999999999@c.us_BEFORE']) {
+        await expect(messaging.getMessageReceipts(asked, copy)).rejects.toBeInstanceOf(MessageNotFoundError);
+      }
+      expect(message.getInfo).not.toHaveBeenCalled();
+    });
+
     it('stay a 404 in a chat that neither its key nor its end names', async () => {
       const { id, message } = sentTo('11223344556677@lid');
       const { messaging } = makeMessaging({ [id]: message }, opened());

@@ -332,6 +332,7 @@ describe('wa-id', () => {
         ['true_120363111222@newsletter_3EB0AA', '120363111222@newsletter', ME],
         ['3EB0AA', PHONE, ME],
         ['true_148000111@lid_3EB0AA', ME, undefined],
+        ['true_628999@c.us_3EB0AA', ME, PHONE],
       ]) {
         expect(earlierChatOf(id!, from, to)).toBeUndefined();
       }
@@ -339,6 +340,16 @@ describe('wa-id', () => {
   });
 
   describe('messageIdInChat', () => {
+    it('leaves an id as it is for the chat of another person, whose name is of the same kind', () => {
+      for (const [id, chat] of [
+        ['true_148000111@lid_3EB0AA', '148000222@lid'],
+        ['true_628111222@c.us_3EB0AA', '628111333@c.us'],
+        ['false_628111222@c.us_3EB0AA', '628111333@s.whatsapp.net'],
+      ]) {
+        expect(messageIdInChat(id, chat)).toBe(id);
+      }
+    });
+
     it("rewrites a person's chat to the form given, whichever way round", () => {
       expect(messageIdInChat('false_628111222@c.us_3EB0AA', '148000111@lid')).toBe('false_148000111@lid_3EB0AA');
       expect(messageIdInChat('true_148000111@lid_3EB0AA', '628111222@c.us')).toBe('true_628111222@c.us_3EB0AA');

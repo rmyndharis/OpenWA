@@ -1805,7 +1805,22 @@ export class WwebjsMessaging {
     }
     const currentId = opened ? messageIdInChat(messageId, opened) : messageId;
     if (currentId === messageId) return {};
-    return { message: (await this.client().getMessageById(currentId)) ?? undefined, opened };
+    const moved = await this.client().getMessageById(currentId);
+    return moved && (await this.isOfNumberIn(moved, messageId)) ? { message: moved, opened } : {};
+  }
+
+  /**
+   * Whether a message found by the id it goes by since its chat moved to the lid is the one `messageId` names by a phone
+   * number. The copies of one broadcast list message can share a key, so that number can be another contact's. A message
+   * from before the move has its own at its end; for any other the number reported for the lid tells, when there is one.
+   */
+  private async isOfNumberIn(message: Message, messageId: string): Promise<boolean> {
+    const end = (message.fromMe ? message.to : message.from) ?? '';
+    const number =
+      parseWaId(end).kind === 'user'
+        ? userPart(end)
+        : await this.host.config.lidMappingStore?.findPhoneForLid?.(chatOf(message));
+    return !number || number === userPart(SERIALIZED_MESSAGE_ID.exec(messageId)?.[2] ?? '');
   }
 
   /** The file of a message {@link findMessageMedia} found, or why there is none. `since` is where the lookup started. */
@@ -2226,6 +2241,8 @@ export class WwebjsMessaging {
       const messages = await chat.fetchMessages({ limit });
       const message = messages.find(m => [messageId, currentId].includes(m.id._serialized) || m.id.id === messageId);
       if (message) {
+        const moved = currentId !== messageId && message.id._serialized === currentId;
+        if (moved && !(await this.isOfNumberIn(message, messageId))) break;
         ensureReady();
         return message;
       }
