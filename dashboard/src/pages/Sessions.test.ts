@@ -2668,6 +2668,25 @@ test('a toggle whose write got no answer shows what the gateway stored', async (
   });
 });
 
+test('a proxy save without an answer shows the proxy that the gateway stored', async () => {
+  resetFetchCalls();
+  unanswered = () =>
+    (sessionProxy = { enabled: true, proxyType: 'http', proxyHost: 'proxy.internal:8080', hasCredentials: false });
+  renderSessions();
+
+  const card = (await rtl.screen.findByText('new-device')).closest('.session-card') as HTMLElement;
+  rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Proxy' }));
+  const dialog = rtl.within(await rtl.screen.findByRole('dialog'));
+  await dialog.findByText('No proxy configured');
+  rtl.fireEvent.click(dialog.getByRole('checkbox'));
+  rtl.fireEvent.change(dialog.getByLabelText('Proxy URL'), { target: { value: 'http://proxy.internal:8080' } });
+  rtl.fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+
+  await dialog.findByText('proxy.internal:8080 (http)');
+  // What was typed stays, to be saved again where it was not stored.
+  assert.equal(dialog.getByLabelText<HTMLInputElement>('Proxy URL').value, 'http://proxy.internal:8080');
+});
+
 // Close stays enabled while a toggle is saving, so another session's modal can be open by the time the
 // answer lands. That answer, or the revert of a failed one, belongs to the session it was sent for.
 test('a toggle answer that lands after its modal closed does not change another session', async () => {

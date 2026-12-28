@@ -759,6 +759,13 @@ export function Sessions() {
       if (proxyVisit.current === visit) setProxySession(null);
     } catch (err) {
       toast.error(t('sessions.proxy.saveError'), err instanceof Error ? err.message : t('common.unknownError'));
+      // It may have been stored all the same. Not waited for: Save would stay locked for as long as this read takes.
+      sessionApi.getProxy(id).then(
+        stored => {
+          if (proxyVisit.current === visit) setProxyInfo(stored);
+        },
+        () => undefined,
+      );
     } finally {
       if (proxySavingVisitRef.current === visit) proxySavingVisitRef.current = null;
       if (proxyVisit.current === visit) setProxySaving(false);
