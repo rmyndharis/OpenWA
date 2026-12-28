@@ -683,8 +683,9 @@ export function MessageTester() {
           if (status === 400 && message.includes(batchId)) {
             acceptedBatchId = batchId;
           } else {
-            // A refused retry says nothing about the first attempt, so its ID stays until an answer names the batch.
-            const unsettled = reusedBatch !== null || isUncertainSendOutcome(err);
+            // A refused retry says nothing about the first attempt, so its ID stays until an answer names the batch. The
+            // batch that filled the last place can be this one: the browser repeats a request that lost its connection.
+            const unsettled = reusedBatch !== null || isUncertainSendOutcome(err) || status === 429;
             if (isCurrent() && unsettled && !(status === 503 && message.includes(batchId))) {
               retryBatchRef.current = { ...sentForm, batchId };
             }
