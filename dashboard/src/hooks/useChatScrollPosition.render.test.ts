@@ -1501,6 +1501,7 @@ for (const scenario of [
   { name: 'when the page lands before its frame', order: ['request', 'decode', 'land', 'frame'] },
   { name: 'when the reader scrolls before its frame', order: ['request', 'decode', 'scroll', 'frame', 'land'] },
   { name: 'when a commit comes before its frame', order: ['request', 'decode', 'commit', 'frame', 'land'] },
+  { name: 'when a commit comes before its load', order: ['request', 'grow', 'commit', 'decode', 'frame', 'land'] },
   { name: 'when the image is in the row the reader is on', order: ['request', 'decode', 'frame', 'land'], inRow: true },
   { name: 'when no message row is in view', order: ['request', 'decode', 'frame', 'land'], noAnchors: true },
 ]) {
@@ -1526,6 +1527,8 @@ for (const scenario of [
           hook().onOlderMessagesRequested();
           fetching = true;
           rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching }));
+        } else if (step === 'grow') {
+          t.rows[imageRow] = { ...t.rows[imageRow], img: 30 };
         } else if (step === 'decode') {
           t.rows[imageRow] = { ...t.rows[imageRow], img: 30 };
           hook().onMediaLoad({ currentTarget: container.querySelector(`img[data-img="a${imageRow}"]`) });
@@ -1796,8 +1799,40 @@ test('a reader further back is held as an older page lands with the history stil
   }
 });
 
-// A refresh reads as many pages as the thread had: what arrived in the gap takes the place of its oldest rows.
-test('a refresh that takes rows from the top of the thread holds the reader on their row', async () => {
+// A refresh reads as many pages as the thread had: what arrived in the gap takes the place of its oldest rows. A message
+// that came live has another id than its stored row, so after a while the refresh can draw every one of them anew.
+for (const anew of [false, true]) {
+  test(`a refresh that takes rows from the top of the thread holds the reader on their row${anew ? ', also when it draws all of them anew' : ''}`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const t: Thread = { rows: textRows('a', 46).map(r => ({ ...r, wa: `W${r.id}` })), top: 0 };
+    const restore = installRows(t);
+    try {
+      const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      fireEvent.scroll(el);
+      readerScrollsTo(el, 2050);
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+      t.rows = [...t.rows.slice(5).map(r => (anew ? { ...r, id: `stored-${r.id}` } : r)), ...textRows('n', 5)];
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+      assert.equal(el.scrollTop, 2050 - 500);
+      fireEvent.scroll(el); // the correction's own event
+
+      const rowsOfA = t.rows;
+      t.rows = textRows('b', 46);
+      rerender(createElement(RowsProbe, { chatId: 'B', rows: t.rows })); // the reader opens B without scrolling
+      fireEvent.scroll(el);
+      t.rows = rowsOfA;
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows })); // and comes back
+      assert.equal(el.scrollTop, 2050 - 500, 'A reopened at the spot from before the refresh');
+    } finally {
+      restore();
+    }
+  });
+}
+
+// More arrived in the gap than the thread had: no message they saw is left, and what came below them moved nothing.
+test('a refresh that leaves none of the messages of the thread does not move the view', async () => {
   const { render, screen, fireEvent, cleanup } = rtl;
   cleanup();
   const t: Thread = { rows: textRows('a', 46), top: 0 };
@@ -1806,20 +1841,30 @@ test('a refresh that takes rows from the top of the thread holds the reader on t
     const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
     const el = screen.getByTestId('thread');
     fireEvent.scroll(el);
-    readerScrollsTo(el, 2050);
+    readerScrollsTo(el, 1000);
     rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
-    t.rows = [...t.rows.slice(5), ...textRows('n', 5)];
+    t.rows = textRows('n', 60);
     rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
-    assert.equal(el.scrollTop, 2050 - 500);
-    fireEvent.scroll(el); // the correction's own event
+    assert.equal(el.scrollTop, 1000);
+  } finally {
+    restore();
+  }
+});
 
-    const rowsOfA = t.rows;
-    t.rows = textRows('b', 46);
-    rerender(createElement(RowsProbe, { chatId: 'B', rows: t.rows })); // the reader opens B without scrolling
+// The history puts its messages between the stored ones, so how much lands above the reader depends on where they are.
+test('a reader who scrolls while the history is still to come is held where they are when it lands', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46), top: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+    const el = screen.getByTestId('thread');
     fireEvent.scroll(el);
-    t.rows = rowsOfA;
-    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows })); // and comes back
-    assert.equal(el.scrollTop, 2050 - 500, 'A reopened at the spot from before the refresh');
+    readerScrollsTo(el, 550);
+    t.rows = [...textRows('h', 5), ...t.rows.slice(0, 15), ...textRows('g', 5), ...t.rows.slice(15)];
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+    assert.equal(el.scrollTop, 550 + 500);
   } finally {
     restore();
   }
@@ -2219,25 +2264,30 @@ for (const [what, images, at, left] of [
 
 // The message they left is in the history, which is refused for now: they see the first one after it, and an older page
 // lands first.
-test('older rows that land without the message of a saved spot hold the reader on what they see', async () => {
-  const { render, screen, fireEvent, cleanup } = rtl;
-  cleanup();
-  const t: Thread = { rows: [...textRows('h', 10), ...textRows('a', 46)], top: 0 };
-  const restore = installRows(t);
-  try {
-    const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
-    const el = screen.getByTestId('thread');
-    fireEvent.scroll(el);
-    readerScrollsTo(el, 550); // on h5
-    comeBack(t, rerender, textRows('a', 46));
-    assert.equal(el.scrollTop, 0);
-    t.rows = [...textRows('p', 10), ...t.rows];
-    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
-    assert.equal(el.scrollTop, 1000);
-  } finally {
-    restore();
-  }
-});
+for (const [what, lands, top] of [
+  ['without the message of a saved spot hold the reader on what they see', 'p', 1000],
+  ['with the message of a saved spot put the reader back on it', 'h', 550],
+] as const) {
+  test(`older rows that land ${what}`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const t: Thread = { rows: [...textRows('h', 10), ...textRows('a', 46)], top: 0 };
+    const restore = installRows(t);
+    try {
+      const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      fireEvent.scroll(el);
+      readerScrollsTo(el, 550); // on h5
+      comeBack(t, rerender, textRows('a', 46));
+      assert.equal(el.scrollTop, 0);
+      t.rows = [...textRows(lands, 10), ...t.rows];
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+      assert.equal(el.scrollTop, top);
+    } finally {
+      restore();
+    }
+  });
+}
 
 test('a saved spot whose message goes after an older page landed is held by the next one, not a page above', async () => {
   const { render, screen, fireEvent, cleanup } = rtl;
