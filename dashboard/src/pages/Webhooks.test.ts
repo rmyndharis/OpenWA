@@ -447,6 +447,11 @@ test('a webhook whose stored URL the gateway now refuses can be switched off', a
   const { screen, fireEvent, waitFor } = rtl;
   const save = await openEditModal('example.com/hook');
   assert.equal(screen.queryAllByText(URL_HINT).length, 0);
+  // Nor is it once it is back to what is stored.
+  for (const url of ['example.com/hooks', 'example.com/hook']) {
+    fireEvent.change(screen.getByLabelText('URL'), { target: { value: url } });
+    assert.equal(save.disabled, url === 'example.com/hooks');
+  }
   fireEvent.click(screen.getByRole('checkbox', { name: 'Status' }));
   assert.equal(save.disabled, false);
   fireEvent.click(save);
@@ -722,6 +727,10 @@ test('a webhook stored with filters the form would refuse can still be switched 
     const save = await openEdit();
     const what = JSON.stringify(condition).slice(0, 60);
     assert.equal(screen.queryAllByText(FILTERS_HINT).length, 0, `${what} is reported before anything changed`);
+    // A condition added and taken away again leaves them as they are stored.
+    fireEvent.click(screen.getByRole('button', { name: 'Add condition' }));
+    assert.equal(save.disabled, true);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove condition' })[1]);
     fireEvent.click(screen.getByRole('checkbox', { name: 'Status' }));
     assert.equal(save.disabled, false, `${what} holds the switch`);
     fireEvent.click(save);

@@ -232,11 +232,12 @@ export function Webhooks() {
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ sessionId: string; id: string; url: string } | null>(null);
-  // A URL and filters the editor did not touch are neither checked nor sent: a webhook can be stored with some this
+  const [editWebhook, setEditWebhook] = useState<(Webhook & { stored: Webhook }) | null>(null);
+  // A URL and filters that are as they are stored are neither checked nor sent: a webhook can be stored with some this
   // form would refuse, and it still has to be possible to switch it off.
-  const [editWebhook, setEditWebhook] = useState<(Webhook & { urlChanged?: boolean; filtersChanged?: boolean }) | null>(
-    null,
-  );
+  const editUrlChanged = !!editWebhook && editWebhook.url !== editWebhook.stored.url;
+  const editFiltersChanged =
+    !!editWebhook && JSON.stringify(editWebhook.filters ?? null) !== JSON.stringify(editWebhook.stored.filters ?? null);
   const [newWebhook, setNewWebhook] = useState<{
     url: string;
     events: string[];
@@ -287,7 +288,7 @@ export function Webhooks() {
     return count > 2048 ? t('common.fieldTooLong', { max: 2048, count }) : null;
   };
   const newUrlError = urlError(newWebhook.url);
-  const editUrlError = editWebhook?.urlChanged ? urlError(editWebhook.url) : null;
+  const editUrlError = editWebhook && editUrlChanged ? urlError(editWebhook.url) : null;
   const canCreate =
     !createMutation.isPending &&
     !!newWebhook.url.trim() &&
@@ -297,7 +298,8 @@ export function Webhooks() {
     !filtersInvalid(newWebhook.events, newWebhook.filters) &&
     filterTextsLeft === 0 &&
     !newAuthError;
-  const editFiltersInvalid = !!editWebhook?.filtersChanged && filtersInvalid(editWebhook.events, editWebhook.filters);
+  const editFiltersInvalid =
+    !!editWebhook && editFiltersChanged && filtersInvalid(editWebhook.events, editWebhook.filters);
   const canSave =
     !!editWebhook &&
     !updateMutation.isPending &&
@@ -395,7 +397,7 @@ export function Webhooks() {
   };
 
   const openEdit = (webhook: Webhook) => {
-    setEditWebhook({ ...webhook });
+    setEditWebhook({ ...webhook, stored: webhook });
     setEditAuth(emptyEditAuth);
     setShowEditModal(true);
   };
@@ -408,13 +410,13 @@ export function Webhooks() {
         sessionId: editWebhook.sessionId,
         id: editWebhook.id,
         data: {
-          ...(editWebhook.urlChanged && { url: editWebhook.url }),
+          ...(editUrlChanged && { url: editWebhook.url }),
           events: editWebhook.events,
           active: editWebhook.active,
           // Clear message-filters if the edit removed all message events (the filter UI is hidden then).
           ...(!supportsFilters(editWebhook.events)
             ? { filters: null }
-            : editWebhook.filtersChanged && { filters: editWebhook.filters ?? null }),
+            : editFiltersChanged && { filters: editWebhook.filters ?? null }),
           // Only an explicit action touches the stored credentials: '' removes the secret, and
           // `headers` replaces the whole stored map ({} clears it).
           ...(editAuth.removeSecret ? { secret: '' } : editAuth.secret ? { secret: editAuth.secret } : {}),
@@ -628,7 +630,7 @@ export function Webhooks() {
             id="wh-3"
             type="url"
             value={editWebhook.url}
-            onChange={e => setEditWebhook({ ...editWebhook, url: e.target.value, urlChanged: true })}
+            onChange={e => setEditWebhook({ ...editWebhook, url: e.target.value })}
           />
           {editUrlError && (
             <span className="hint error" role="status">
@@ -661,7 +663,7 @@ export function Webhooks() {
           {supportsFilters(editWebhook.events) && (
             <FilterBuilder
               filters={editWebhook.filters}
-              onChange={filters => setEditWebhook(prev => (prev ? { ...prev, filters, filtersChanged: true } : prev))}
+              onChange={filters => setEditWebhook(prev => (prev ? { ...prev, filters } : prev))}
               chats={chats}
               setTextsLeft={setFilterTextsLeft}
             />
