@@ -913,7 +913,7 @@ not recognise: see "Session stuck at `action_required`" above.
 - On whatsapp-web.js, a session that is not linked yet never shows a QR code, and the start fails with
   `auth timeout` (the login-route patch is missing)
 
-**Cause:** OpenWA applies seventeen exact source transforms to its engine libraries at install time
+**Cause:** OpenWA applies eighteen exact source transforms to its engine libraries at install time
 (docs/29 §29.3). The Docker image runs them without `--best-effort`, so a source shape a patcher
 cannot recognise fails the image build. Source installs run the Puppeteer compatibility transform
 without best-effort too, because browser teardown depends on it. The other transforms use
@@ -940,9 +940,10 @@ the tree carries the patch in another shape than the one it writes: an interrupt
 version of the patch left it that way, and reinstalling `@whiskeysockets/baileys`
 (`rm -rf node_modules/@whiskeysockets/baileys && npm ci`) is the fix.
 
-> A patch that never applied is not fatal on its own, with one exception: without
+> A patch that never applied is not fatal on its own, with two exceptions. Without
 > `patch-baileys-status-ack.js`, an account that WhatsApp sends contact statuses to as `<status>`
-> stanzas can drop its connection about every 50 minutes. Every other patch
+> stanzas can drop its connection about every 50 minutes. Without `patch-baileys-history-size.js`, a small
+> file from a device of one account can fill the memory of the gateway and end every session. Every other patch
 > affects only the capability it repairs and the rest of the gateway runs normally, which is why this
 > is easy to misread as a bug in one route.
 
