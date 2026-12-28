@@ -326,19 +326,6 @@ describe('fetching the file of one message', () => {
     });
   });
 
-  it('keeps nothing in memory of a session deleted while WhatsApp looked', async () => {
-    const to = mediaFetch(ds);
-    to.findMessageMedia.mockImplementation(() => {
-      to.engines.delete(SESSION);
-      to.projector.forgetSession(SESSION);
-      return Promise.resolve({ message: described(), download: to.download });
-    });
-
-    await expect(to.fetch()).rejects.toBeInstanceOf(EngineNotReadyError);
-    const { storedOnRequest } = to.projector as unknown as { storedOnRequest: Map<string, unknown> };
-    expect([...storedOnRequest.keys()]).toEqual([]);
-  });
-
   describe('what the operator set', () => {
     const refusal = (setting: string) => ({ status: 422, response: { code: 'REFUSED_BY_SETTING', setting } });
 
@@ -704,6 +691,16 @@ describe('fetching the file of one message', () => {
       goOn();
       await Promise.all([delivery, done]);
     };
+    /** Have the database fail the next read of whether a request wrote the row. */
+    const failNoteRead = (to: MediaFetch) => {
+      const findOne = to.messages.findOne.bind(to.messages);
+      let failed = false;
+      jest.spyOn(to.messages, 'findOne').mockImplementation(options => {
+        if (failed || !('engineRef' in options.where!)) return findOne(options);
+        failed = true;
+        return Promise.reject(new Error('disk I/O error'));
+      });
+    };
 
     it.each([
       ['received', false],
@@ -914,6 +911,53 @@ describe('fetching the file of one message', () => {
       expect(await to.row()).toMatchObject({ type: 'revoked', body: '', metadata: null });
       expect(new Set(seen().map(({ metadata }) => metadata))).toEqual(new Set([null]));
       expect(announced(to)).toEqual(['message.received']);
+      await arrive(to, delivered({ type: 'revoked', body: '' }));
+      await settled(to);
+      expect(announced(to)).toEqual(['message.received']);
+    });
+
+    it('is announced when its row is removed while it waits for its turn', async () => {
+      const to = mediaFetch(ds);
+      await to.fetch();
+      await waiting(to, delivered(), () => to.messages.delete({ waMessageId: ID }));
+
+      expect(announced(to)).toEqual(['message.received']);
+    });
+
+    it('is a repeat once an earlier delivery of it, refused by the database, has taken the row', async () => {
+      const to = mediaFetch(ds);
+      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+      jest.spyOn(to.messages, 'insert').mockRejectedValueOnce(new Error('database or disk is full'));
+      await arrive(to, delivered());
+      await to.fetch();
+      const findOne = jest.spyOn(to.messages, 'findOne');
+      const noteReads = () => findOne.mock.calls.filter(([options]) => 'engineRef' in options.where!).length;
+      let goOn!: () => void;
+      to.projector.enqueueMessageMutation(SESSION, ID, () => new Promise(resolve => (goOn = resolve)));
+      const kept = to.projector.retryParkedChanges();
+      await waitUntil(() => noteReads() === 1);
+      const again = arrive(to, delivered());
+      await waitUntil(() => noteReads() === 2);
+      goOn();
+      await Promise.all([kept, again]);
+
+      expect(announced(to)).toEqual(['message.received']);
+      expect(await to.row()).toMatchObject({ chatName: 'Ana' });
+    });
+
+    it('is kept no longer once its row proves stored, when it has no id', async () => {
+      const to = mediaFetch(ds);
+      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+      const insert = to.messages.insert.bind(to.messages);
+      const inserts = jest.spyOn(to.messages, 'insert').mockImplementationOnce(async row => {
+        await insert(row);
+        throw new Error('disk I/O error');
+      });
+      await arrive(to, delivered({ id: '' }));
+      await to.projector.retryParkedChanges();
+      await to.projector.retryParkedChanges();
+
+      expect(inserts).toHaveBeenCalledTimes(2);
     });
 
     it('is announced by the next engine when the one it came from stopped before it was stored', async () => {
@@ -932,6 +976,40 @@ describe('fetching the file of one message', () => {
       await arrive(to, delivered());
       expect(announced(to)).toEqual(['message.received']);
       expect(await to.row()).toMatchObject({ chatName: 'Ana' });
+    });
+
+    it.each([
+      ['received', false],
+      ['sent from the phone', true],
+    ])('takes the row over once the gateway has started again (%s)', async (_which, fromMe) => {
+      const before = mediaFetch(ds);
+      const ends = fromMe ? { fromMe, from: SELF, to: CHAT } : {};
+      before.findMessageMedia.mockResolvedValue({ message: described(ends), download: before.download });
+      await before.fetch();
+
+      const to = mediaFetch(ds);
+      const seen = persisted(to);
+      const event = fromMe ? 'message.sent' : 'message.received';
+      redact(to);
+      await arrive(to, delivered(ends));
+      expect(announced(to)).toEqual([event]);
+      expect(await to.row()).toMatchObject({ body: 'redacted', chatName: fromMe ? null : 'Ana' });
+
+      // The next delivery is a repeat, of which only an own message is announced again.
+      await arrive(to, delivered(ends));
+      expect(announced(to)).toEqual(fromMe ? [event, event] : [event]);
+      expect(seen()).toHaveLength(1);
+    });
+
+    it('shows nothing of the note on its row', async () => {
+      const to = mediaFetch(ds);
+      const seen = persisted(to);
+      await to.fetch();
+      const listed = await to.service.getMessages(SESSION, { chatId: CHAT });
+      await arrive(to, delivered());
+
+      expect([listed.messages.length, seen().length, to.dispatch.mock.calls.length]).toEqual([1, 1, 1]);
+      expect(JSON.stringify([listed, seen(), to.dispatch.mock.calls])).not.toContain('engineRef');
     });
 
     it.each([
@@ -1026,6 +1104,39 @@ describe('fetching the file of one message', () => {
       expect(await to.row()).toMatchObject({ body: 'redacted', chatName: 'Ana' });
       expect(seen()).toEqual([expect.objectContaining({ body: 'redacted' })]);
       expect(announced(to)).toEqual(['message.received']);
+    });
+
+    it('takes the row over although the first read of the note on it fails', async () => {
+      const to = mediaFetch(ds);
+      await to.fetch();
+      failNoteRead(to);
+      await arrive(to, delivered());
+
+      expect(announced(to)).toEqual(['message.received']);
+      expect(await to.row()).toMatchObject({ chatName: 'Ana' });
+    });
+
+    it('is not announced again when it is a repeat and nothing can be read', async () => {
+      const to = mediaFetch(ds);
+      await arrive(to, delivered());
+      jest.spyOn(to.messages, 'findOne').mockRejectedValue(new Error('disk I/O error'));
+      await arrive(to, delivered());
+
+      expect(announced(to)).toEqual(['message.received']);
+    });
+
+    it('is kept, refused by the database before, until the note on the row can be read', async () => {
+      const to = mediaFetch(ds);
+      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+      jest.spyOn(to.messages, 'insert').mockRejectedValueOnce(new Error('database or disk is full'));
+      await arrive(to, delivered());
+      await to.fetch();
+      failNoteRead(to);
+
+      await to.projector.retryParkedChanges();
+      expect(await to.row()).toMatchObject({ chatName: null });
+      await to.projector.retryParkedChanges();
+      expect(await to.row()).toMatchObject({ chatName: 'Ana' });
     });
 
     it('is announced with the edit its row took, though the database refuses it that row', async () => {

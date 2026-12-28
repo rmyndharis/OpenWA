@@ -13,7 +13,13 @@ import * as exportSnapshot from './export-snapshot';
 import type { ExportSnapshot } from './export-snapshot';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Webhook } from '../webhook/entities/webhook.entity';
-import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
+import {
+  Message,
+  MessageDirection,
+  MessageStatus,
+  REQUESTED_ROW,
+  isRequestedRow,
+} from '../message/entities/message.entity';
 import { MessageBatch, BatchStatus } from '../message/entities/message-batch.entity';
 import { MessageBatchResult } from '../message/entities/message-batch-result.entity';
 import { Template } from '../template/entities/template.entity';
@@ -2331,6 +2337,25 @@ describe('InfraDataController.import/export preserves every data-DB table', () =
       { waMessageId: 'WA-KEPT', engineRef: null },
       { waMessageId: 'WA-MOVED', engineRef },
     ]);
+  });
+
+  // The live delivery of a message whose file was asked for first is still to be written onto the row of that request.
+  it('restores the note on a row that was written for a request on a backup→restore', async () => {
+    await seedSession('s1');
+    const msgRepo = ds.getRepository(Message);
+    const ends = { sessionId: 's1', chatId: '628111@c.us', from: '628111@c.us', to: 'me@c.us' };
+    await msgRepo.insert([
+      { ...ends, waMessageId: 'WA-ASKED', engineRef: () => REQUESTED_ROW },
+      { ...ends, waMessageId: 'WA-KEPT' },
+    ]);
+
+    const dump = await controller.exportData().then(readExport);
+    await msgRepo.clear();
+    const res = await controller.importData({ tables: dump.tables });
+
+    expect(res.warnings).toEqual([]);
+    expect(await msgRepo.count()).toBe(2);
+    expect(await msgRepo.findBy({ engineRef: isRequestedRow() })).toMatchObject([{ waMessageId: 'WA-ASKED' }]);
   });
 
   // An API send's row still to be merged onto the echo row that took its id names that id in a column no default read

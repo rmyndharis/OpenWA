@@ -42,7 +42,7 @@ import {
   IWhatsAppEngine,
   MessageResult,
 } from '../../engine/interfaces/whatsapp-engine.interface';
-import { Message, MessageDirection, MessageEngineRef, MessageStatus } from './entities/message.entity';
+import { Message, MessageDirection, MessageEngineRef, MessageStatus, isRequestedRow } from './entities/message.entity';
 import { HookManager, applySendingGate } from '../../core/hooks';
 import { SendPacingService, SettleAdmission, countsTowardSendBreaker } from './send-pacing.service';
 import type { AlbumProgress } from '../../engine/interfaces/whatsapp-engine.interface';
@@ -1783,7 +1783,7 @@ export class MessageSendService {
         return claimed?.affected ? await this.messageRepository.findOne({ where: { id: twin.id } }) : undefined;
       }
       // Ahead of the merge: a row that a request for the file of this message wrote is this send's from here on.
-      this.messageProjector?.releaseRequestedRow?.(sessionId, echoOf);
+      await this.messageRepository.update({ ...where, engineRef: isRequestedRow() }, { engineRef: null });
       const metadata = twin.metadata;
       if (echo.type !== 'revoked' && metadata && !isUrlPointerMetadata(metadata)) {
         // Null: the echo row was revoked or removed since it was read, which the next sweep tells apart.

@@ -33,7 +33,7 @@ export const PERSIST_RETRY_DELAY_MS = 300;
  */
 export const LAST_ACTIVE_WRITE_WINDOW_MS = 30_000;
 
-/** How many message ids a session remembers for one purpose (see markedEdited and storedOnRequest). */
+/** How many message ids a session remembers for one purpose (see markedEdited). */
 export const MESSAGE_IDS_KEPT_PER_SESSION = 500;
 
 /** Bounds of the changes kept while the database refuses them: per message id, and for how long one with content stays. */

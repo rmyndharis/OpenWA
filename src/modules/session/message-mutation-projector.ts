@@ -89,8 +89,9 @@ const addressedRefSql = (postgres: boolean): { addressed: string; chat: string }
  * (or the chat an API caller named), the side and author the change implies where the rule judges them, each chat and
  * author in every spelling the rule takes as the same entity ({@link storedSpellings}: dialects, spellings of one
  * number, and the lid and phone reported as a pair), and no engine ref, since a row a hook moved is judged by its
- * engine ref, which only a read applies. The row of an API send delivered to another chat than its caller addressed
- * matches by either chat, as a read judges it. A row of another chat, side or author under the id matches none of it.
+ * engine ref, which only a read applies (the note REQUESTED_ROW names no chat and is none). The row of an API
+ * send delivered to another chat than its caller addressed matches by either chat, as a read judges it. A row of
+ * another chat, side or author under the id matches none of it.
  */
 async function claimedRow(
   sessionId: string,
@@ -117,12 +118,12 @@ async function claimedRow(
         waMessageId,
         chatId: Raw(
           alias =>
-            `((${alias} IN (:...claimedChats) AND ("engineRef" IS NULL OR ${addressed})) ` +
+            `((${alias} IN (:...claimedChats) AND (${chat} IS NULL OR ${addressed})) ` +
             `OR (${addressed} AND ${chat} IN (:...claimedChats)))`,
           { claimedChats: [...chats] },
         ),
       }
-    : { sessionId, waMessageId, engineRef: Raw(alias => `(${alias} IS NULL OR ${addressed})`) };
+    : { sessionId, waMessageId, engineRef: Raw(() => `(${chat} IS NULL OR ${addressed})`) };
   if ((authorOnly && source.fromMe !== undefined) || memberRevoke) {
     where.direction = source.fromMe ? MessageDirection.OUTGOING : MessageDirection.INCOMING;
   }

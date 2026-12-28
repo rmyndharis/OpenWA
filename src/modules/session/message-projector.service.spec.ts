@@ -685,6 +685,11 @@ describe('MessageProjector (inbound projection)', () => {
     lidResolver = { resolveSenderPhone: jest.fn().mockResolvedValue(null) };
     chatMediaArchive = { archive: jest.fn().mockResolvedValue(null) };
     automationRules = { evaluateInbound: jest.fn().mockResolvedValue(undefined) };
+    // A row a test puts under the id is no row that a request for a file wrote, which a repeat asks for by `engineRef`.
+    const rows = Object.assign(Object.create(messageRepository) as typeof messageRepository, {
+      findOne: (options: { where: object }): unknown =>
+        'engineRef' in options.where ? Promise.resolve(null) : messageRepository.findOne(options),
+    });
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -692,7 +697,7 @@ describe('MessageProjector (inbound projection)', () => {
         // Real EngineRegistry, not a mock: the liveness fences under test are exactly its
         // identity semantics. Mirrors session.service.spec.ts.
         EngineRegistry,
-        { provide: getRepositoryToken(Message, 'data'), useValue: messageRepository },
+        { provide: getRepositoryToken(Message, 'data'), useValue: rows },
         { provide: getRepositoryToken(Session, 'data'), useValue: sessionRepository },
         { provide: EventsGateway, useValue: eventsGateway },
         { provide: WebhookService, useValue: webhookService },
