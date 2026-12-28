@@ -1044,6 +1044,7 @@ function ChatThread({
               >
                 <div
                   className="message-bubble-container"
+                  data-fetched={mediaFetchOf?.(msg.waMessageId ?? '')?.found ? '' : undefined}
                   {...(hasActions(msg)
                     ? {
                         'data-roving-message': '',

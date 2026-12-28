@@ -1820,23 +1820,32 @@ test('the actions menu opens clear of the media button, the document card and th
   const rule = /\}\s*([^{}]*\.message-actions-menu)\s*\{\s*top:\s*auto;\s*bottom:\s*0;\s*\}/.exec(chatsCss);
   assert.ok(rule, 'no rule opens the menu in the bottom corner');
   const omitted = { mimetype: '', omitted: true };
-  const cases: Array<[ChatMessageView['type'], MessageMedia | undefined, boolean]> = [
+  const fetchOriginal = globalThis.fetch;
+  globalThis.fetch = () => new Promise(() => {});
+  const cases: Array<[ChatMessageView['type'], MessageMedia | undefined, boolean, number?]> = [
     ['image', omitted, true],
+    // A press has brought it, and the pointer rests where the button was.
+    ['image', omitted, true, 1],
     ['document', omitted, true],
     ['document', { mimetype: 'application/pdf', data: 'eA==' }, true],
     ['voice', { mimetype: 'audio/ogg', data: 'eA==' }, true],
     ['image', { mimetype: 'image/jpeg', data: 'eA==' }, false],
     ['text', undefined, false],
   ];
-  for (const [type, media, below] of cases) {
-    const { container } = renderThread('operator', [{ ...PROMPT, type, metadata: { media } }]);
-    assert.ok(container.querySelector('.message-actions-menu'));
-    assert.equal(
-      container.querySelector(rule[1].replaceAll('.chats-page ', '')) !== null,
-      below,
-      `${type}, ${media?.omitted ? 'left out' : 'held'}`,
-    );
-    rtl.cleanup();
+  try {
+    for (const [type, media, below, found = 0] of cases) {
+      const message = { ...PROMPT, type, metadata: { media } };
+      const { container } = renderThread('operator', [message], CHAT, { mediaFetchOf: () => ({ found }) });
+      assert.ok(container.querySelector('.message-actions-menu'));
+      assert.equal(
+        container.querySelector(rule[1].replaceAll('.chats-page ', '')) !== null,
+        below,
+        `${type}, ${found ? 'brought by a press' : media?.omitted ? 'left out' : 'held'}`,
+      );
+      rtl.cleanup();
+    }
+  } finally {
+    globalThis.fetch = fetchOriginal;
   }
 });
 
