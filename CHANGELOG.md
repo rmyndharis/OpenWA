@@ -251,6 +251,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update `brace-expansion` to 5.1.6 and 2.1.8, and `minimatch` to 11.0.28, closing a high-severity advisory
   (GHSA-6jwq-xf8q-xcwh) and four moderate ones (GHSA-69rp-mmxg-f33g, GHSA-x3pc-7mcg-p4r2, GHSA-p9q2-3w37-w9wr,
   GHSA-5r2g-5pfx-4x5m).
+- Baileys: a part of the chat history is refused once it unpacks to more than 256 MB. It was unpacked without a
+  limit, so a small one could fill the gateway's memory and take every session down (GHSA-9xf3-r85r-v86j,
+  GHSA-mxpf-29q3-gxf6).
 
 ## [0.42.0] - 2026-12-25
 
