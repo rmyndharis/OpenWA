@@ -11,12 +11,10 @@ export interface StoredMessageRef {
   engineRef?: MessageEngineRef | null;
 }
 
-/** The ref a change is judged by: the engine's, never what a hook filed the row under. */
-const judged = (row: StoredMessageRef): StoredMessageRef => row.engineRef ?? row;
-
 /**
  * Every ref a change is judged by, foreign only when each says so: the row's own columns, or the engine's ref of a row
- * a hook moved, and both on the row of an API send delivered to another chat than the one its caller addressed.
+ * a hook moved, never what the hook filed it under, and both on the row of an API send delivered to another chat than
+ * the one its caller addressed.
  */
 const judgedRefs = (row: StoredMessageRef): StoredMessageRef[] =>
   row.engineRef ? (row.engineRef.addressed ? [row.engineRef, row] : [row.engineRef]) : [row];
@@ -33,7 +31,8 @@ export interface MutationSource {
   admin?: boolean;
   /**
    * For a delete or edit through the API, the chat its caller named when `chatId` is the one the engine reported:
-   * the engine found the message there too, so a row stored under either chat may take the change.
+   * the engine found the message there too, so a row stored under either chat may take the change. So may one stored
+   * before WhatsApp moved the chat to the lid, for a live change whose message still names the number at its end.
    */
   callerChatId?: string;
   /**
@@ -162,6 +161,20 @@ export function provablyDifferent(
 }
 
 /**
+ * Whether two ids differ only as a lid and a phone number with no reported pairing do: {@link provablyDifferent} keeps
+ * them apart, though they may name one contact.
+ */
+export async function unpaired(
+  a?: string | null,
+  b?: string | null,
+  resolveLid?: (jid: string) => Promise<string | null>,
+): Promise<boolean> {
+  const lid = [a, b].find(jid => jid && entityOf(jid)?.kind === 'lid');
+  const phone = [a, b].find(jid => jid && entityOf(jid)?.kind === 'user');
+  return Boolean(lid && phone && !(await resolveLid?.(lid)));
+}
+
+/**
  * Why a change must not touch the stored row it names, or null when it may.
  *
  * Baileys applies no validation to an edit, a revoke or a reaction: it hands over whatever a participant
@@ -182,24 +195,20 @@ export function provablyDifferent(
  *    another member wrote. A lid and a phone number with no reported pairing prove nothing here.
  *
  * A row a message hook filed under another chat, direction or author is judged by its `engineRef`, so the hook
- * neither keeps a change from reaching it nor lets one naming the chat it chose through. On a row without an
- * `engineRef` a change that names a `callerChatId` or a `filedAs` is foreign only when that proves it so as well;
- * on a row with one, the chat a hook filed the row under is never accepted. The row of an API send delivered to
- * another chat than its caller addressed (`engineRef.addressed`) is judged by both: its columns are the caller's.
+ * neither keeps a change from reaching it nor lets one naming the chat it chose through. The row of an API send
+ * delivered to another chat than its caller addressed (`engineRef.addressed`) is judged by both: its columns are the
+ * caller's. A change that names a `callerChatId` is foreign only when that chat proves it so as well, and on a row
+ * without an `engineRef` the same holds for a `filedAs`.
  */
 export function mutationTargetsForeignRow(
   row: StoredMessageRef,
   source: MutationSource,
   resolveLid?: (jid: string) => string | null,
 ): 'chat' | 'direction' | 'author' | null {
-  const reason = foreignReason(judged(row), source, resolveLid);
-  if (!reason || (row.engineRef && !row.engineRef.addressed)) return reason;
-  if (row.engineRef && !foreignReason(row, source, resolveLid)) return null;
-  if (source.callerChatId && !foreignReason(row, { ...source, chatId: source.callerChatId }, resolveLid)) return null;
-  if (!row.engineRef && source.filedAs && !foreignReason(row, { ...source, ...source.filedAs }, resolveLid)) {
-    return null;
-  }
-  return reason;
+  const named = source.callerChatId ? [source, { ...source, chatId: source.callerChatId }] : [source];
+  if (!row.engineRef && source.filedAs) named.push({ ...source, ...source.filedAs });
+  const reasons = judgedRefs(row).flatMap(ref => named.map(change => foreignReason(ref, change, resolveLid)));
+  return reasons.includes(null) ? null : reasons[0];
 }
 
 function foreignReason(

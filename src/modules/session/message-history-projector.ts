@@ -16,7 +16,8 @@ import { captureSessionWrites } from '../../common/utils/session-write-scope';
 
 /**
  * Persist pre-connection history without live dispatch. Stored revocations also notify plugin indexes
- * and return cleared identities for the engine's previews. Re-syncs de-duplicate by `waMessageId`.
+ * and return cleared identities for the engine's previews. Re-syncs de-duplicate by `waMessageId`. `rowId` is the key of
+ * the row when `messages` is one message.
  */
 export async function persistHistoryMessages(
   messageRepository: Repository<Message>,
@@ -27,6 +28,7 @@ export async function persistHistoryMessages(
   isLive: () => boolean,
   notifyRevoked?: (row: Message) => void,
   resolveLid?: (jid: string) => Promise<string | null>,
+  rowId?: string,
 ): Promise<IncomingMessage[]> {
   const cleared: IncomingMessage[] = [];
   const storeEphemeralMessages = resolveFeatureFlags(configService).storeEphemeralMessages;
@@ -98,6 +100,7 @@ export async function persistHistoryMessages(
         const m = byId.get(x)!;
         const metadata = buildMessageMetadata(m, true);
         const row = messageRepository.create({
+          id: rowId,
           sessionId: id,
           waMessageId: m.id,
           chatId: m.chatId,

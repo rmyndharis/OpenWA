@@ -1,6 +1,7 @@
 import type { Client } from 'whatsapp-web.js';
 import { WwebjsMessaging } from './wwebjs-messaging';
 import { createLogger } from '../../common/services/logger.service';
+import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
 import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
 import { type WwebjsEngineHost } from './wwebjs-host';
 
@@ -21,22 +22,27 @@ const logger = createLogger('wwebjs-quoted-send.spec');
 
 const QUOTED = 'true_628111@c.us_3EB0ABCD';
 
-function makeMessaging(): { messaging: WwebjsMessaging; client: { sendMessage: jest.Mock } } {
+function makeMessaging() {
   const client = {
     sendMessage: jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1 }),
+    // A page that holds no quoted message, unless a test gives it one.
+    getMessageById: jest.fn().mockResolvedValue(null),
+    getChatById: jest.fn((id: string) => Promise.resolve({ id: { _serialized: id } })),
   };
+  const getNumberId = jest.fn();
+  const reportIfPageTransportError = jest.fn();
   const host = {
     ensureReady: jest.fn(),
     ensureNotChannelRecipient: jest.fn(),
     getClient: () => client as unknown as Client,
     logger,
     config: {},
-    getNumberId: jest.fn(),
+    getNumberId,
     capInboundMediaFor: jest.fn(),
     isPageTransportError: () => false,
-    reportIfPageTransportError: jest.fn(),
+    reportIfPageTransportError,
   } as unknown as WwebjsEngineHost;
-  return { messaging: new WwebjsMessaging(host), client };
+  return { messaging: new WwebjsMessaging(host), client, getNumberId, reportIfPageTransportError };
 }
 
 const optionsOf = (client: { sendMessage: jest.Mock }): Record<string, unknown> => {
@@ -52,27 +58,24 @@ const IMAGE = {
   mimetype: 'image/png',
 };
 
+/** Every kind of send that takes a quote, to `chat`. */
+const QUOTING: Array<[kind: string, send: (m: WwebjsMessaging, chat?: string) => Promise<unknown>]> = [
+  ['image', (m, chat = CHAT) => m.sendImageMessage(chat, { ...IMAGE, quotedMessageId: QUOTED })],
+  ['document', (m, chat = CHAT) => m.sendDocumentMessage(chat, { ...IMAGE, quotedMessageId: QUOTED })],
+  ['sticker', (m, chat = CHAT) => m.sendStickerMessage(chat, { ...IMAGE, quotedMessageId: QUOTED })],
+  ['location', (m, chat = CHAT) => m.sendLocationMessage(chat, { latitude: 1, longitude: 2, quotedMessageId: QUOTED })],
+  [
+    'contact',
+    (m, chat = CHAT) => m.sendContactMessage(chat, { name: 'Alice', number: '628999', quotedMessageId: QUOTED }),
+  ],
+  ['poll', (m, chat = CHAT) => m.sendPollMessage(chat, { name: 'Q', options: ['a', 'b'], quotedMessageId: QUOTED })],
+  ['text', (m, chat = CHAT) => m.sendTextMessage(chat, 'hi', undefined, { quotedMessageId: QUOTED })],
+];
+
 describe('WwebjsMessaging — a quote rides along with every content kind', () => {
   // Each of these builds its own options object (or, for location and poll, had none at all before
   // this change), so covering only the shared media funnel would leave the others silently unquoted.
-  it.each([
-    ['image', (m: WwebjsMessaging) => m.sendImageMessage(CHAT, { ...IMAGE, quotedMessageId: QUOTED })],
-    ['document', (m: WwebjsMessaging) => m.sendDocumentMessage(CHAT, { ...IMAGE, quotedMessageId: QUOTED })],
-    ['sticker', (m: WwebjsMessaging) => m.sendStickerMessage(CHAT, { ...IMAGE, quotedMessageId: QUOTED })],
-    [
-      'location',
-      (m: WwebjsMessaging) => m.sendLocationMessage(CHAT, { latitude: 1, longitude: 2, quotedMessageId: QUOTED }),
-    ],
-    [
-      'contact',
-      (m: WwebjsMessaging) => m.sendContactMessage(CHAT, { name: 'Alice', number: '628999', quotedMessageId: QUOTED }),
-    ],
-    [
-      'poll',
-      (m: WwebjsMessaging) => m.sendPollMessage(CHAT, { name: 'Q', options: ['a', 'b'], quotedMessageId: QUOTED }),
-    ],
-    ['text', (m: WwebjsMessaging) => m.sendTextMessage(CHAT, 'hi', undefined, { quotedMessageId: QUOTED })],
-  ])('%s send forwards the quoted id with quote errors made visible', async (_kind, send) => {
+  it.each(QUOTING)('%s send forwards the quoted id with quote errors made visible', async (_kind, send) => {
     const { messaging, client } = makeMessaging();
 
     await send(messaging);
@@ -130,24 +133,7 @@ describe('WwebjsMessaging — a quote rides along with every content kind', () =
   describe('an id the page cannot resolve', () => {
     const pageError = (): Error => new Error('Evaluation failed: Error: Could not get the quoted message.');
 
-    it.each([
-      ['image', (m: WwebjsMessaging) => m.sendImageMessage(CHAT, { ...IMAGE, quotedMessageId: QUOTED })],
-      ['sticker', (m: WwebjsMessaging) => m.sendStickerMessage(CHAT, { ...IMAGE, quotedMessageId: QUOTED })],
-      [
-        'location',
-        (m: WwebjsMessaging) => m.sendLocationMessage(CHAT, { latitude: 1, longitude: 2, quotedMessageId: QUOTED }),
-      ],
-      [
-        'contact',
-        (m: WwebjsMessaging) =>
-          m.sendContactMessage(CHAT, { name: 'Alice', number: '628999', quotedMessageId: QUOTED }),
-      ],
-      [
-        'poll',
-        (m: WwebjsMessaging) => m.sendPollMessage(CHAT, { name: 'Q', options: ['a', 'b'], quotedMessageId: QUOTED }),
-      ],
-      ['text', (m: WwebjsMessaging) => m.sendTextMessage(CHAT, 'hi', undefined, { quotedMessageId: QUOTED })],
-    ])('is a 404 naming the id, not a bare 500, on a %s send', async (_kind, send) => {
+    it.each(QUOTING)('is a 404 naming the id, not a bare 500, on a %s send', async (_kind, send) => {
       const { messaging, client } = makeMessaging();
       client.sendMessage.mockRejectedValue(pageError());
 
@@ -207,6 +193,167 @@ describe('WwebjsMessaging — a quote rides along with every content kind', () =
         .catch((e: unknown) => e)) as Error;
       expect(err).not.toBeInstanceOf(MessageNotFoundError);
       expect(err.message).toContain('something else broke');
+    });
+  });
+
+  /**
+   * A row stored before WhatsApp moved the chat to the lid names it by the phone number, and that id is the one a client
+   * quotes. WhatsApp Web holds the message under the lid.
+   */
+  describe('a message stored before its chat moved to the lid', () => {
+    const LID = '99887766@lid';
+    const NOW = `true_${LID}_3EB0ABCD`;
+    const SELF = '628000@c.us';
+    const refused = new Error('Evaluation failed: Error: Could not get the quoted message.');
+
+    /** The page once the chat has moved: it takes a quote by the id with the lid alone. */
+    const moved = (to = CHAT) => {
+      const wired = makeMessaging();
+      const held = { id: { _serialized: NOW }, fromMe: true, from: SELF, to };
+      wired.client.getMessageById.mockImplementation((id: string) => Promise.resolve(id === NOW ? held : null));
+      wired.client.getChatById.mockImplementation((id: string) =>
+        Promise.resolve({ id: { _serialized: id === CHAT ? LID : id } }),
+      );
+      wired.client.sendMessage.mockImplementation((_to, _content, options?: { quotedMessageId?: string }) =>
+        options?.quotedMessageId === NOW
+          ? Promise.resolve({ id: { _serialized: 'M1' }, timestamp: 1 })
+          : Promise.reject(refused),
+      );
+      return wired;
+    };
+
+    it.each(QUOTING.flatMap(([kind, send]) => [CHAT, LID].map(to => [kind, to, send] as const)))(
+      'is quoted by the id it goes by now, in a %s send to %s',
+      async (_kind, to, send) => {
+        const { messaging, client } = moved();
+
+        await expect(send(messaging, to)).resolves.toMatchObject({ id: 'M1' });
+
+        // The page refuses a quote before it sends, so the first call sent nothing. The second differs in the id alone.
+        expect(client.sendMessage).toHaveBeenCalledTimes(2);
+        const [first, second] = client.sendMessage.mock.calls as unknown[][];
+        expect(first[2]).toMatchObject({ quotedMessageId: QUOTED, ignoreQuoteErrors: false });
+        expect(second).toEqual([first[0], first[1], { ...(first[2] as object), quotedMessageId: NOW }]);
+      },
+    );
+
+    // A send can quote a message of another chat, so the chat the id names is looked in as well.
+    it.each([
+      ['a group', '120363000000000001@g.us'],
+      ['the chat of another contact', '55443322@lid'],
+    ])('is quoted by that id in %s too', async (_where, to) => {
+      const { messaging, client } = moved();
+
+      await expect(messaging.sendTextMessage(to, 'hi', undefined, { quotedMessageId: QUOTED })).resolves.toMatchObject({
+        id: 'M1',
+      });
+
+      const calls = client.sendMessage.mock.calls as Array<[string, string, { quotedMessageId: string }]>;
+      expect(calls.map(([chat, , options]) => [chat, options.quotedMessageId])).toEqual([
+        [to, QUOTED],
+        [to, NOW],
+      ]);
+    });
+
+    // As for a contact who changed numbers since.
+    it('is found in the chat sent to when WhatsApp Web opens none for the number', async () => {
+      const { messaging, client } = moved();
+      client.getChatById.mockImplementation((id: string) =>
+        id === LID
+          ? Promise.resolve({ id: { _serialized: LID } })
+          : Promise.reject(new Error('Evaluation failed: Error: No LID for user')),
+      );
+
+      await expect(messaging.sendTextMessage(LID, 'hi', undefined, { quotedMessageId: QUOTED })).resolves.toMatchObject(
+        { id: 'M1' },
+      );
+      expect(client.sendMessage).toHaveBeenCalledTimes(2);
+    });
+
+    it('is quoted by that id also in the retry after "No LID for user"', async () => {
+      const { messaging, client, getNumberId } = moved();
+      getNumberId.mockResolvedValueOnce(undefined).mockResolvedValueOnce(LID);
+      client.sendMessage.mockRejectedValueOnce(new Error('Evaluation failed: Error: No LID for user'));
+
+      await expect(
+        messaging.sendTextMessage(CHAT, 'hi', undefined, { quotedMessageId: QUOTED }),
+      ).resolves.toMatchObject({ id: 'M1' });
+
+      const calls = client.sendMessage.mock.calls as Array<[string, string, { quotedMessageId: string }]>;
+      expect(calls.map(([to, , options]) => [to, options.quotedMessageId])).toEqual([
+        [CHAT, QUOTED],
+        [LID, QUOTED],
+        [LID, NOW],
+      ]);
+    });
+
+    it("is the 404 of one send for the id of another contact's copy, which can have the same key", async () => {
+      const { messaging, client } = moved('628999@c.us');
+
+      await expect(messaging.sendTextMessage(CHAT, 'hi', undefined, { quotedMessageId: QUOTED })).rejects.toThrow(
+        MessageNotFoundError,
+      );
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    // The page has refused the quote by then, and nothing went out, whatever the lookup answers.
+    it.each([
+      ['the chat', 'getChatById'],
+      ['the message', 'getMessageById'],
+    ] as const)('is the 404 of one send that sent nothing when %s cannot be read', async (_what, read) => {
+      const { messaging, client, reportIfPageTransportError } = moved();
+      const failure = new Error('Evaluation failed: Error: rate-overlimit 429');
+      client[read].mockRejectedValue(failure);
+
+      const error: unknown = await messaging
+        .sendTextMessage(CHAT, 'hi', undefined, { quotedMessageId: QUOTED })
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(MessageNotFoundError);
+      expect(provesNothingSent(error)).toBe(true);
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      expect(reportIfPageTransportError).toHaveBeenCalledWith(failure, 'sendMessage');
+    });
+
+    it('keeps the answer of the second attempt, which can have left the page', async () => {
+      const { messaging, client } = moved();
+      client.sendMessage
+        .mockRejectedValueOnce(refused)
+        .mockRejectedValueOnce(new Error('Evaluation failed: Error: something else broke'));
+
+      const error: unknown = await messaging
+        .sendTextMessage(CHAT, 'hi', undefined, { quotedMessageId: QUOTED })
+        .catch((e: unknown) => e);
+
+      expect(String(error)).toContain('something else broke');
+      expect(provesNothingSent(error)).toBe(false);
+      expect(client.sendMessage).toHaveBeenCalledTimes(2);
+    });
+
+    // Any other failure can come after the message went out.
+    it('is sent once when the page fails on something else', async () => {
+      const { messaging, client } = moved();
+      client.sendMessage.mockRejectedValue(new Error('Evaluation failed: Error: something else broke'));
+
+      await expect(messaging.sendTextMessage(CHAT, 'hi', undefined, { quotedMessageId: QUOTED })).rejects.toThrow(
+        'something else broke',
+      );
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['an id that names the lid', CHAT, `true_${LID}_3EB0GONE`],
+      ['a bare id', CHAT, '3EB0ABCD'],
+      ['a message of a group', '120363000000000001@g.us', 'false_120363000000000001@g.us_3EB0ABCD_628111@c.us'],
+    ])('is not looked for by %s', async (_what, to, quotedMessageId) => {
+      const { messaging, client } = moved();
+
+      await expect(messaging.sendTextMessage(to, 'hi', undefined, { quotedMessageId })).rejects.toThrow(
+        MessageNotFoundError,
+      );
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      expect(client.getMessageById).not.toHaveBeenCalled();
+      expect(client.getChatById).not.toHaveBeenCalled();
     });
   });
 });

@@ -2894,6 +2894,19 @@ describe('whatsapp-web.js inbound messages held for storage', () => {
     ]);
   });
 
+  it('names the channel in the arrival of a post the account made there on its phone', async () => {
+    const h = heldProjector();
+    const admitInbound = jest.fn(h.callbacks.admitInbound);
+    const { client } = build({ ...h.callbacks, admitInbound });
+    const channel = '120363000000000002@newsletter';
+    const post = ownEcho('post', '628123@c.us', undefined, 'hi');
+    // The page keeps such a post as one from the channel to the account.
+    client.emit('message_create', { ...post, id: { ...post.id, remote: channel }, from: channel });
+    await flush();
+
+    expect(admitInbound.mock.calls.map(([a]) => [a.id, a.chatId, a.fromMe])).toEqual([['post', channel, true]]);
+  });
+
   it('names the sender behind a group message in the arrival', async () => {
     const h = heldProjector();
     const admitInbound = jest.fn(h.callbacks.admitInbound);

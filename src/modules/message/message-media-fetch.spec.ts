@@ -1,9 +1,12 @@
 import 'reflect-metadata';
 import { Readable } from 'stream';
+import { ConfigService } from '@nestjs/config';
 import { DataSource, type Repository } from 'typeorm';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { MessageMediaGoneError } from '../../common/errors/message-media-gone.error';
 import { closeSessionWrites } from '../../common/utils/session-write-scope';
+import * as sharedConnection from '../../common/utils/shared-connection';
+import type { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import { LoggerService } from '../../common/services/logger.service';
 import {
   BYTES,
@@ -12,15 +15,23 @@ import {
   ID,
   SELF,
   SESSION,
+  announced,
+  arrive,
   daysAgo,
   described,
   edit,
   mediaFetch,
   react,
+  redact,
   revoke,
+  settled,
   type MediaFetch,
 } from '../../../test/helpers/message-media-fetch';
+import { waitUntil } from '../../../test/helpers/wait-until';
+import { Session } from '../session/entities/session.entity';
 import { Message, MessageDirection } from './entities/message.entity';
+import { MessageSendService } from './message-send.service';
+import { SendPacingService } from './send-pacing.service';
 
 const MEDIA = { mimetype: FILE.mimetype, sizeBytes: BYTES.length };
 const ARCHIVE = { 'chatMedia.archiveEnabled': true };
@@ -38,7 +49,7 @@ describe('fetching the file of one message', () => {
     ds = await new DataSource({
       type: 'better-sqlite3',
       database: ':memory:',
-      entities: [Message],
+      entities: [Message, Session],
       synchronize: true,
     }).initialize();
   });
@@ -135,6 +146,61 @@ describe('fetching the file of one message', () => {
       expect(to.findMessageMedia).not.toHaveBeenCalled();
     });
 
+    // Another member of a group can send a message under the id of this one, and Baileys keeps messages by id alone.
+    it.each([
+      ['is not found', undefined, { status: 404 }],
+      [
+        'gets no file, where its row cannot be read to tell,',
+        new Error('disk I/O error'),
+        { message: 'disk I/O error' },
+      ],
+    ])('%s while the engine holds a message of somebody else under its id', async (_what, failure, answer) => {
+      const to = mediaFetch(ds);
+      const group = { chatId: '120363001@g.us', from: '120363001@g.us' };
+      const held = (author: string) => ({
+        message: described({ ...group, id: 'AAAA', author, isGroup: true, kind: 'group' }),
+        download: to.download,
+      });
+      await to.store({ ...group, waMessageId: 'AAAA', author: CHAT });
+
+      const findOne = to.messages.findOne.bind(to.messages);
+      const reads = jest
+        .spyOn(to.messages, 'findOne')
+        .mockImplementation(options =>
+          failure && options.select?.author ? Promise.reject(failure) : findOne(options),
+        );
+
+      to.findMessageMedia.mockResolvedValue(held('628333@c.us'));
+      await expect(to.fetch('AAAA', group.chatId)).rejects.toMatchObject(answer);
+      expect(to.download).not.toHaveBeenCalled();
+
+      reads.mockRestore();
+      to.findMessageMedia.mockResolvedValue(held(CHAT));
+      await expect(to.fetch('AAAA', group.chatId)).resolves.toMatchObject({ fetched: true });
+    });
+
+    // Such as the chat with oneself, once the account has learned its own lid.
+    it('is found by the chat its row has when the engine names that chat otherwise by now', async () => {
+      const to = mediaFetch(ds);
+      const lid = '777@lid';
+      await to.store({ waMessageId: 'AAAA', chatId: lid, from: lid });
+      to.findMessageMedia.mockResolvedValue({ message: described({ id: 'AAAA' }), download: to.download });
+
+      await expect(to.fetch('AAAA', lid)).resolves.toMatchObject({ fetched: true });
+    });
+
+    // The id of whatsapp-web.js says who wrote it, and WhatsApp names an older author by a lid by now.
+    it('is found when WhatsApp names its author by a lid the gateway has no number for', async () => {
+      const to = mediaFetch(ds);
+      const group = { chatId: '120363001@g.us', from: '120363001@g.us' };
+      const id = `false_${group.chatId}_AAAA_${CHAT}`;
+      await to.store({ ...group, waMessageId: id, author: CHAT });
+      const message = described({ ...group, id, author: '777@lid', isGroup: true, kind: 'group' });
+      to.findMessageMedia.mockResolvedValue({ message, download: to.download });
+
+      await expect(to.fetch(id, group.chatId)).resolves.toMatchObject({ fetched: true });
+    });
+
     it('is left as it was when WhatsApp no longer has the file', async () => {
       const to = mediaFetch(ds);
       const { metadata } = await to.store();
@@ -150,7 +216,8 @@ describe('fetching the file of one message', () => {
       const to = mediaFetch(ds);
       const persisted = jest.fn().mockReturnValue({ continue: true });
       to.hooks.register('plugin', 'message:persisted', persisted);
-      const message = described({ timestamp: daysAgo(200).getTime() / 1000 });
+      const sentAt = daysAgo(200);
+      const message = described({ timestamp: sentAt.getTime() / 1000 });
       let before: Message | null = null;
       to.download.mockImplementation(async () => {
         before = await to.row();
@@ -168,7 +235,7 @@ describe('fetching the file of one message', () => {
         body: 'a caption',
         type: 'image',
         direction: MessageDirection.INCOMING,
-        createdAt: daysAgo(200),
+        createdAt: sentAt,
       });
       expect(await to.served()).toEqual(BYTES);
       expect(to.dispatch).not.toHaveBeenCalled();
@@ -257,6 +324,19 @@ describe('fetching the file of one message', () => {
         expect(await to.messages.count()).toBe(0);
       }
     });
+  });
+
+  it('keeps nothing in memory of a session deleted while WhatsApp looked', async () => {
+    const to = mediaFetch(ds);
+    to.findMessageMedia.mockImplementation(() => {
+      to.engines.delete(SESSION);
+      to.projector.forgetSession(SESSION);
+      return Promise.resolve({ message: described(), download: to.download });
+    });
+
+    await expect(to.fetch()).rejects.toBeInstanceOf(EngineNotReadyError);
+    const { storedOnRequest } = to.projector as unknown as { storedOnRequest: Map<string, unknown> };
+    expect([...storedOnRequest.keys()]).toEqual([]);
   });
 
   describe('what the operator set', () => {
@@ -496,11 +576,6 @@ describe('fetching the file of one message', () => {
       expect(to.files.size).toBe(1);
     });
 
-    const arrive = async (to: MediaFetch, message = described()): Promise<void> => {
-      await to.projector.handleInboundMessage(SESSION, to.engine, message)?.settled;
-    };
-    const announced = (to: MediaFetch): string[] => to.dispatch.mock.calls.map(([, event]: [string, string]) => event);
-
     it('answers the file its live delivery stored before the request could, without a download', async () => {
       const to = mediaFetch(ds);
       const message = described({ media: { mimetype: 'image/jpeg', data: FILE.data } });
@@ -530,6 +605,41 @@ describe('fetching the file of one message', () => {
       expect(await to.messages.count()).toBe(1);
     });
 
+    it.each<[string, (to: MediaFetch) => Promise<void>]>([
+      [
+        'the row of its delivery could not be read',
+        async to => {
+          await arrive(to);
+          jest.spyOn(to.messages, 'existsBy').mockRejectedValueOnce(new Error('disk I/O error'));
+          // Named by the lid, which nothing ties to the number yet, it is looked up as a message without a row.
+          await expect(to.fetch(ID, '777@lid')).rejects.toThrow('disk I/O error');
+        },
+      ],
+      [
+        'the database had refused the row of its delivery',
+        async to => {
+          await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+          jest.spyOn(to.messages, 'insert').mockRejectedValueOnce(new Error('disk is full'));
+          await arrive(to);
+          jest.spyOn(to.messages, 'createQueryBuilder').mockImplementationOnce(() => {
+            throw new Error('disk is full');
+          });
+          await expect(to.fetch()).rejects.toThrow('disk is full');
+          await to.projector.retryParkedChanges();
+        },
+      ],
+    ])('announces a message once when a request for it failed because %s', async (_why, fail) => {
+      const to = mediaFetch(ds);
+      to.findMessageMedia.mockImplementation(chatId =>
+        Promise.resolve({ message: described({ chatId, from: chatId }), download: to.download }),
+      );
+      await fail(to);
+      expect(await to.messages.count()).toBe(1);
+
+      await arrive(to);
+      expect(announced(to)).toEqual(['message.received']);
+    });
+
     it('announces the live delivery that finds the row written for the request, once', async () => {
       const to = mediaFetch(ds);
       let goOn!: () => void;
@@ -552,6 +662,501 @@ describe('fetching the file of one message', () => {
     });
   });
 
+  describe('a message whose live delivery comes after the request wrote its row', () => {
+    const LIVE = Buffer.from('from the live delivery');
+    /** The message as its delivery brings it, its file downloaded. */
+    const delivered = (over: Parameters<typeof described>[0] = {}) =>
+      described({
+        contact: { pushName: 'Ana' },
+        quotedMessage: { id: 'quoted', body: 'a secret' },
+        media: { mimetype: 'image/jpeg', data: LIVE.toString('base64') },
+        ...over,
+      });
+    const persisted = (to: MediaFetch) => {
+      const seen = jest.fn().mockResolvedValue({ continue: true });
+      to.hooks.register('plugin', 'message:persisted', seen);
+      return () => seen.mock.calls.map(([{ data }]: [{ data: { message: Message } }]) => data.message);
+    };
+    /** Deliver the message, and run `work` while a plugin holds it. */
+    const held = async (to: MediaFetch, message: IncomingMessage, work: () => Promise<unknown>) => {
+      let goOn!: () => void;
+      const running = new Promise<void>(resolve => (goOn = resolve));
+      to.hooks.register('slow', 'message:received', async () => {
+        await running;
+        return { continue: true };
+      });
+      const delivery = arrive(to, message);
+      await work();
+      goOn();
+      await delivery;
+      await settled(to);
+    };
+    /** Deliver the message, and run `work` once its insert lost to the row, while it waits for the message's turn. */
+    const waiting = async (to: MediaFetch, message: IncomingMessage, work: () => unknown) => {
+      let goOn!: () => void;
+      to.projector.enqueueMessageMutation(SESSION, ID, () => new Promise(resolve => (goOn = resolve)));
+      const insert = jest.spyOn(to.messages, 'insert');
+      const delivery = arrive(to, message);
+      await waitUntil(() => insert.mock.calls.length > 0);
+      await expect(insert.mock.results[0].value).rejects.toThrow('UNIQUE');
+      await new Promise(resolve => setImmediate(resolve));
+      const done = work();
+      goOn();
+      await Promise.all([delivery, done]);
+    };
+
+    it.each([
+      ['received', false],
+      ['sent from the phone', true],
+    ])('takes that row over as its own (%s)', async (_which, fromMe) => {
+      const to = mediaFetch(ds, { ...ARCHIVE, 'chatMedia.archiveOutbound': true });
+      const ends = fromMe ? { fromMe, from: SELF, to: CHAT } : {};
+      const seen = persisted(to);
+      redact(to);
+      to.findMessageMedia.mockResolvedValue({
+        message: described({ quotedMessage: { id: 'quoted', body: 'a secret' }, ...ends }),
+        download: to.download,
+      });
+      to.download.mockRejectedValue(new Error('not now'));
+
+      await expect(to.fetch()).rejects.toThrow('not now');
+      const { id, createdAt } = (await to.row())!;
+      await arrive(to, delivered(ends));
+
+      const row = (await to.row())!;
+      expect(row).toMatchObject({ id, createdAt, body: 'redacted', chatName: fromMe ? null : 'Ana' });
+      expect(row.metadata).not.toHaveProperty('quotedMessage');
+      expect(seen()).toEqual([expect.objectContaining({ id, createdAt, body: 'redacted' })]);
+      expect(to.dispatch).toHaveBeenCalledTimes(1);
+      expect(to.dispatch).toHaveBeenCalledWith(
+        SESSION,
+        fromMe ? 'message.sent' : 'message.received',
+        expect.objectContaining({ body: 'redacted' }),
+      );
+      expect(await to.served()).toEqual(LIVE);
+      expect([...to.files.values()]).toEqual([LIVE]);
+      expect(await to.messages.count()).toBe(1);
+    });
+
+    it.each<[string, Partial<IncomingMessage>, (message: IncomingMessage) => Partial<IncomingMessage>]>([
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      ['the text and the quote', {}, ({ quotedMessage, ...rest }) => ({ ...rest, body: 'redacted' })],
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      ['the file', {}, ({ media, ...rest }) => ({ ...rest, type: 'text' })],
+      [
+        'the name of a file left out',
+        { media: { mimetype: 'image/jpeg', omitted: true, sizeBytes: 5, filename: 'secret.jpg' } },
+        message => ({ ...message, media: { ...message.media!, filename: 'file.jpg' } }),
+      ],
+      [
+        'the chat, the side and the author',
+        {},
+        message => ({
+          ...message,
+          chatId: '628333@c.us',
+          from: '628444@c.us',
+          to: '628555@c.us',
+          author: '628666@c.us',
+          fromMe: !message.fromMe,
+        }),
+      ],
+    ])('is stored as without the request when a plugin changes %s', async (_what, over, change) => {
+      // A row of its own has another key and time, and a column it leaves empty is read back as null.
+      const bare = (row: Message) =>
+        Object.entries({ ...row, id: null, createdAt: null }).map(([column, value]) => [column, value ?? null]);
+      for (const ends of [{}, { fromMe: true, from: SELF, to: CHAT }]) {
+        const message = delivered({ ...ends, ...over });
+        const store = async (requested: boolean) => {
+          const to = mediaFetch(ds);
+          const seen = persisted(to);
+          for (const event of ['message:received', 'message:sent'] as const) {
+            to.hooks.register('plugin', event, ({ data }) =>
+              Promise.resolve({ continue: true, data: change(data as IncomingMessage) }),
+            );
+          }
+          const media = { ...message.media!, data: undefined, omitted: true };
+          to.findMessageMedia.mockResolvedValue({ message: { ...message, media }, download: to.download });
+          to.download.mockRejectedValue(new Error('not now'));
+          if (requested) await expect(to.fetch()).rejects.toThrow('not now');
+          await arrive(to, message);
+          await settled(to);
+          const columns = to.messages.metadata.columns.map(({ propertyName }) => [propertyName, true]);
+          const rows = await to.messages.find({ select: Object.fromEntries(columns) as never });
+          await to.messages.clear();
+          return { rows: rows.map(bare), seen: seen().map(bare), dispatched: to.dispatch.mock.calls };
+        };
+        expect(await store(true)).toEqual(await store(false));
+      }
+    });
+
+    it.each([
+      ['before its echo comes', false],
+      ['while its echo waits to be written onto it', true],
+    ])('keeps what an API send stored of itself, merged onto the row %s', async (_when, raced) => {
+      process.env.SIMULATE_TYPING = 'false';
+      const to = mediaFetch(ds);
+      const sessions = ds.getRepository(Session);
+      const sender = new MessageSendService(
+        to.messages,
+        { findOne: () => Promise.resolve({ id: SESSION }) } as never,
+        to.engines,
+        to.hooks,
+        {} as never,
+        new SendPacingService(to.messages, sessions, new ConfigService({})),
+        undefined,
+        undefined,
+        undefined,
+        to.projector,
+      );
+      await to.store({ waMessageId: 'QUOTED', body: 'what it answers' });
+      // The engine files it under the lid of the number the caller named, and is asked for its file before it answers.
+      const lid = '777@lid';
+      const ends = { fromMe: true, chatId: lid, from: SELF, to: lid };
+      to.findMessageMedia.mockResolvedValue({ message: described(ends), download: to.download });
+      let answer!: () => void;
+      const answered = new Promise<void>(resolve => (answer = resolve));
+      const sendImageMessage = jest.fn(async () => {
+        await to.fetch(ID, lid);
+        await answered;
+        return { id: ID, timestamp: 1_798_000_000, engineChatId: lid };
+      });
+      Object.assign(to.engine, { sendImageMessage });
+      const file = { base64: FILE.data, mimetype: 'image/jpeg' };
+      const sent = sender.sendImage(SESSION, { chatId: CHAT, quotedMessageId: 'QUOTED', ...file });
+      await waitUntil(async () => mediaOf(await to.row())?.data !== undefined);
+      const finish = async (): Promise<void> => {
+        answer();
+        await sent;
+      };
+      if (raced) {
+        // The delivery waits once ahead of its hooks, then ahead of the write.
+        const wait = jest.spyOn(sharedConnection, 'awaitNoOpenTransaction').mockResolvedValueOnce(true);
+        wait.mockImplementationOnce(() => finish().then(() => true));
+      } else await finish();
+      await arrive(to, delivered({ ...ends, quotedMessage: undefined }));
+
+      expect(await to.row()).toMatchObject({
+        chatId: CHAT,
+        to: CHAT,
+        metadata: { quotedMessage: { id: 'QUOTED', body: 'what it answers' } },
+      });
+      expect(announced(to)).toEqual(['message.sent']);
+      expect(await to.messages.count()).toBe(2);
+    });
+
+    it.each([
+      ['', {}, { data: FILE.data }],
+      [
+        ' the archive alone holds',
+        { ...ARCHIVE, 'chatMedia.inlineMode': 'archive' },
+        { omitted: true, archived: true },
+      ],
+    ])('leaves the row what came to it since: the file%s, a reaction and an edit', async (_where, settings, media) => {
+      const to = mediaFetch(ds, settings);
+      redact(to);
+      await to.fetch();
+      await react(to, 'heart');
+      await edit(to, 'a new caption');
+      await arrive(to, delivered({ media: { mimetype: 'image/jpeg', omitted: true, sizeBytes: 5 } }));
+
+      expect(await to.row()).toMatchObject({
+        body: 'a new caption',
+        chatName: 'Ana',
+        metadata: { edited: true, reactions: { [CHAT]: 'heart' }, media },
+      });
+      expect(await to.served()).toEqual(BYTES);
+      expect(announced(to)).toEqual(['message.reaction', 'message.edited', 'message.received']);
+    });
+
+    it('takes the changes made while its hooks ran', async () => {
+      const to = mediaFetch(ds);
+      redact(to);
+      await held(to, delivered(), async () => {
+        await to.fetch();
+        await edit(to, 'a new caption');
+      });
+
+      expect(await to.row()).toMatchObject({ body: 'a new caption', chatName: 'Ana', metadata: { edited: true } });
+      expect(to.dispatch).toHaveBeenLastCalledWith(
+        SESSION,
+        'message.received',
+        expect.objectContaining({ body: 'a new caption', edited: true }),
+      );
+    });
+
+    it('is not handed to plugins with what it said when it was deleted while it waited for its turn', async () => {
+      const to = mediaFetch(ds);
+      const seen = persisted(to);
+      await to.fetch();
+      await waiting(to, delivered(), () => revoke(to));
+
+      expect(await to.row()).toMatchObject({ type: 'revoked', body: '', metadata: null });
+      expect(seen().map(({ type }) => type)).toEqual(['revoked']);
+      expect(announced(to)).toEqual(['message.revoked']);
+    });
+
+    it('is not written onto the row once the deletion of its session began', async () => {
+      const to = mediaFetch(ds);
+      await to.fetch();
+      const row = await to.row();
+      await waiting(to, delivered(), () => closeSessionWrites(ds, SESSION));
+
+      expect(await to.row()).toEqual(row);
+    });
+
+    it('clears the row when it comes deleted, and hands plugins no file of it', async () => {
+      const to = mediaFetch(ds);
+      const seen = persisted(to);
+      await to.fetch();
+      await arrive(to, delivered({ type: 'revoked', body: '' }));
+      await settled(to);
+
+      expect(await to.row()).toMatchObject({ type: 'revoked', body: '', metadata: null });
+      expect(new Set(seen().map(({ metadata }) => metadata))).toEqual(new Set([null]));
+      expect(announced(to)).toEqual(['message.received']);
+    });
+
+    it('is announced by the next engine when the one it came from stopped before it was stored', async () => {
+      const to = mediaFetch(ds);
+      await to.fetch();
+      const next = { ...to.engine };
+      const insert = to.messages.insert.bind(to.messages);
+      jest.spyOn(to.messages, 'insert').mockImplementationOnce(row => {
+        to.engines.set(SESSION, next);
+        return insert(row);
+      });
+      await arrive(to, delivered());
+      expect(announced(to)).toEqual([]);
+
+      to.engine = next;
+      await arrive(to, delivered());
+      expect(announced(to)).toEqual(['message.received']);
+      expect(await to.row()).toMatchObject({ chatName: 'Ana' });
+    });
+
+    it.each([
+      ['number', '628333@c.us'],
+      ['lid', '777@lid'],
+    ])('is not mistaken for one of another chat, known by its %s, under the same id', async (_name, chatId) => {
+      const to = mediaFetch(ds);
+      to.lids.findPhoneForLid.mockResolvedValue('628333');
+      await to.fetch();
+      await arrive(to, delivered({ chatId, from: chatId, body: 'of another chat' }));
+      expect(announced(to)).toEqual([]);
+      expect(await to.row()).toMatchObject({ chatId: CHAT, body: 'a caption' });
+
+      await arrive(to, delivered());
+      await arrive(to, delivered());
+      expect(announced(to)).toEqual(['message.received']);
+      expect(await to.row()).toMatchObject({ chatName: 'Ana' });
+    });
+
+    it.each([
+      ['the lid', '777@lid', 'Ana'],
+      ['the number', CHAT, null],
+    ])('is announced, named by %s, after requests by both names of its chat', async (_name, chatId, chatName) => {
+      const to = mediaFetch(ds);
+      // Each lookup names the chat as the request did: that both names are one contact is not known yet.
+      to.findMessageMedia.mockImplementation(asked =>
+        Promise.resolve({ message: described({ chatId: asked, from: asked }), download: to.download }),
+      );
+      await held(to, delivered({ chatId, from: chatId }), async () => {
+        await expect(to.fetch(ID, '777@lid')).resolves.toMatchObject({ fetched: true });
+        await expect(to.fetch()).rejects.toMatchObject({ status: 404 });
+      });
+
+      expect(announced(to)).toEqual(['message.received']);
+      expect(await to.row()).toMatchObject({ chatId: '777@lid', chatName, body: 'a caption' });
+    });
+
+    it('is announced when the lookup named its author by a lid and the delivery by a number', async () => {
+      const to = mediaFetch(ds);
+      const group = { chatId: '120363001@g.us', from: '120363001@g.us', isGroup: true, kind: 'group' } as const;
+      to.findMessageMedia.mockResolvedValue({
+        message: described({ ...group, author: '777@lid' }),
+        download: to.download,
+      });
+      await to.fetch(ID, group.chatId);
+      await arrive(to, delivered({ ...group, author: CHAT }));
+
+      expect(announced(to)).toEqual(['message.received']);
+      expect(await to.row()).toMatchObject({ author: '777@lid', body: 'a caption' });
+    });
+
+    it('is written onto the row when the database had refused it before', async () => {
+      const to = mediaFetch(ds);
+      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+      const seen = persisted(to);
+      const filed = { chatId: '628333@c.us', body: 'redacted' };
+      to.hooks.register('plugin', 'message:received', ({ data }) =>
+        Promise.resolve({ continue: true, data: { ...(data as IncomingMessage), ...filed } }),
+      );
+      jest.spyOn(to.messages, 'insert').mockRejectedValueOnce(new Error('database or disk is full'));
+      await arrive(to, delivered());
+      expect(await to.row()).toBeNull();
+
+      await to.fetch();
+      expect(await to.row()).toMatchObject({ body: 'a caption' });
+      await to.projector.retryParkedChanges();
+
+      expect(await to.row()).toMatchObject({ ...filed, chatName: 'Ana' });
+      expect(seen()).toEqual([expect.objectContaining(filed)]);
+      expect(announced(to)).toEqual(['message.received']);
+    });
+
+    it('is written onto the row once the database can read that, and announced meanwhile', async () => {
+      const to = mediaFetch(ds);
+      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+      const seen = persisted(to);
+      redact(to);
+      await to.fetch();
+      const findOne = to.messages.findOne.bind(to.messages);
+      const reads = jest
+        .spyOn(to.messages, 'findOne')
+        .mockImplementation(options =>
+          options.select?.author ? Promise.reject(new Error('disk I/O error')) : findOne(options),
+        );
+      await arrive(to, delivered());
+      await to.projector.retryParkedChanges();
+      expect(announced(to)).toEqual(['message.received']);
+      expect(await to.row()).toMatchObject({ body: 'a caption' });
+
+      reads.mockRestore();
+      await to.projector.retryParkedChanges();
+      expect(await to.row()).toMatchObject({ body: 'redacted', chatName: 'Ana' });
+      expect(seen()).toEqual([expect.objectContaining({ body: 'redacted' })]);
+      expect(announced(to)).toEqual(['message.received']);
+    });
+
+    it.each<[string, (to: MediaFetch, message: IncomingMessage) => Promise<unknown>]>([
+      ['a repeat of it', (to, message) => arrive(to, message)],
+      ['a request, and is of another member', to => to.fetch(ID, '120363001@g.us')],
+    ])('leaves the row alone, refused by the database before, that is by now of %s', async (_whose, store) => {
+      const to = mediaFetch(ds);
+      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+      const seen = persisted(to);
+      const group = { chatId: '120363001@g.us', from: '120363001@g.us', isGroup: true, kind: 'group' } as const;
+      to.findMessageMedia.mockResolvedValue({
+        message: described({ ...group, author: '628333@c.us' }),
+        download: to.download,
+      });
+      const message = delivered({ ...group, author: CHAT });
+      jest.spyOn(to.messages, 'insert').mockRejectedValueOnce(new Error('database or disk is full'));
+      await arrive(to, message);
+      await store(to, message);
+      const [row, handed] = [await to.row(), seen().length];
+
+      await to.projector.retryParkedChanges();
+      expect(row).not.toBeNull();
+      expect(await to.row()).toEqual(row);
+      expect(seen()).toHaveLength(handed);
+    });
+
+    it('takes the text of a delivery that was edited on its way over an edit the lookup had', async () => {
+      const to = mediaFetch(ds);
+      to.findMessageMedia.mockResolvedValue({
+        message: described({ body: 'the first edit', edited: true }),
+        download: to.download,
+      });
+      await to.fetch();
+      await arrive(to, delivered({ body: 'the last edit', originalBody: 'a caption' }));
+
+      expect(await to.row()).toMatchObject({ body: 'the last edit', metadata: { edited: true } });
+    });
+
+    it.each([
+      ['made after the request', 'the first edit', true],
+      ['refused with the message', 'the last edit', false],
+    ])('keeps the last edit when the database had refused the message before (%s)', async (_which, refused, later) => {
+      const to = mediaFetch(ds);
+      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+      to.findMessageMedia.mockResolvedValue({
+        message: described({ body: 'the first edit', edited: true }),
+        download: to.download,
+      });
+      jest.spyOn(to.messages, 'insert').mockRejectedValueOnce(new Error('database or disk is full'));
+      await held(to, delivered(), () => edit(to, refused));
+      expect(await to.row()).toBeNull();
+
+      await to.fetch();
+      if (later) await edit(to, 'the last edit');
+      await to.projector.retryParkedChanges();
+      await settled(to);
+
+      expect(await to.row()).toMatchObject({ body: 'the last edit', chatName: 'Ana', metadata: { edited: true } });
+    });
+  });
+
+  describe('a change of a message without a row that comes while WhatsApp is asked for it', () => {
+    /** What the lookup answers was read before `work` runs. */
+    const during = (to: MediaFetch, work: () => unknown, message = described()) =>
+      to.findMessageMedia.mockImplementation(async () => {
+        work();
+        await new Promise(resolve => setImmediate(resolve));
+        return { message, download: to.download };
+      });
+
+    it.each([
+      ['whatsapp-web.js', undefined],
+      ['Baileys', { fromMe: false }],
+    ])('is an edit and its deletion: only that is announced, and nothing downloaded (%s)', async (_engine, actor) => {
+      const to = mediaFetch(ds);
+      during(to, () => {
+        void edit(to, 'a new caption');
+        void revoke(to, CHAT, actor);
+      });
+
+      await expect(to.fetch()).rejects.toMatchObject({ status: 404 });
+      expect(to.download).not.toHaveBeenCalled();
+      expect(await to.row()).toMatchObject({ type: 'revoked', body: '', metadata: null });
+      expect(announced(to)).toEqual(['message.revoked']);
+    });
+
+    it('is its deletion, named by the lid the lookup teaches the gateway', async () => {
+      const to = mediaFetch(ds);
+      const named = { chatId: '777@lid', from: '777@lid' };
+      during(
+        to,
+        () => {
+          void revoke(to, '777@lid', { fromMe: false });
+          to.lids.findLidsForPhone.mockResolvedValue(['777']);
+        },
+        described(named),
+      );
+
+      await expect(to.fetch()).rejects.toMatchObject({ status: 404 });
+      expect(await to.row()).toMatchObject({ type: 'revoked', body: '', metadata: null });
+      expect(announced(to)).toEqual(['message.revoked']);
+    });
+
+    it('is an edit and a reaction: the row takes both', async () => {
+      const to = mediaFetch(ds);
+      during(to, () => {
+        void edit(to, 'a new caption');
+        void react(to, 'heart');
+      });
+
+      await expect(to.fetch()).resolves.toMatchObject({ fetched: true });
+      expect(await to.row()).toMatchObject({
+        body: 'a new caption',
+        metadata: { edited: true, reactions: { [CHAT]: 'heart' }, media: { data: FILE.data } },
+      });
+      expect(announced(to)).toEqual(['message.edited', 'message.reaction']);
+    });
+
+    it('is an edit, announced though a message of another chat under the same id was deleted meanwhile', async () => {
+      const to = mediaFetch(ds);
+      during(to, () => {
+        void edit(to, 'a new caption');
+        void revoke(to, '628333@c.us', { fromMe: false });
+      });
+
+      await expect(to.fetch()).resolves.toMatchObject({ fetched: true });
+      expect(await to.row()).toMatchObject({ type: 'image', body: 'a new caption' });
+      expect(announced(to)).toEqual(['message.revoked', 'message.edited']);
+    });
+  });
+
   describe('a pointer to a file that is gone', () => {
     it('is replaced by the archive', async () => {
       const to = mediaFetch(ds, ARCHIVE);
@@ -561,6 +1166,26 @@ describe('fetching the file of one message', () => {
       const row = await to.row();
       expect(row?.mediaPath).not.toBe('chat-media/gone.jpg');
       expect(to.files.get(row!.mediaPath!)).toEqual(BYTES);
+    });
+
+    it('is no obstacle when the purge clears it while the file is downloaded', async () => {
+      const to = mediaFetch(ds, { ...ARCHIVE, 'chatMedia.ttlDays': 30 });
+      await to.store({
+        createdAt: daysAgo(31),
+        mediaPath: 'chat-media/gone.jpg',
+        mediaMimetype: 'image/jpeg',
+        // As MESSAGE_INLINE_MEDIA=archive left it, before it was set back.
+        metadata: { media: { mimetype: 'image/jpeg', filename: 'photo.jpg', omitted: true, archived: true } },
+      });
+      to.download.mockImplementation(async () => {
+        await to.archive.purgeExpired(Date.now());
+        expect(await to.row()).toMatchObject({ mediaPath: null });
+        return FILE;
+      });
+
+      await expect(to.fetch()).resolves.toMatchObject({ filename: 'photo.jpg', fetched: true });
+      expect(await to.served()).toEqual(BYTES);
+      expect(mediaOf(await to.row())).toEqual({ mimetype: 'image/jpeg', filename: 'photo.jpg', data: FILE.data });
     });
 
     it('is cleared where the row keeps the file', async () => {
@@ -599,6 +1224,23 @@ describe('fetching the file of one message', () => {
       expect(own.status).toBe('fulfilled');
       expect(foreign).toMatchObject({ status: 'rejected', reason: { status: 404 } });
     });
+  });
+
+  it.each([
+    ['with no row, whose changes go on then', false],
+    ['with a row', true],
+  ])('answers 503 for a message %s that WhatsApp does not find in time', async (_which, stored) => {
+    process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = '50';
+    const to = mediaFetch(ds);
+    if (stored) await to.store();
+    to.findMessageMedia.mockReturnValue(new Promise(() => undefined));
+    const answered = expect(to.fetch()).rejects.toMatchObject({ status: 503 });
+    await waitUntil(() => to.findMessageMedia.mock.calls.length > 0);
+
+    const changes = [react(to, 'heart'), edit(to, 'a new caption')];
+    const deleted = to.projector.recordRevoke(SESSION, ID, { kind: 'revoke', chatId: CHAT });
+    await Promise.all([answered, ...changes, deleted]);
+    expect(announced(to)).toEqual(['message.reaction', 'message.edited']);
   });
 
   it('answers 400 for a status, whose file has a route of its own, and for a session that is not started', async () => {

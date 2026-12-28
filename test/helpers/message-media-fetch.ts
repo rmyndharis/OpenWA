@@ -176,22 +176,50 @@ export async function edit(fetch: MediaFetch, body: string): Promise<void> {
   await settled(fetch);
 }
 
-export async function revoke(fetch: MediaFetch): Promise<void> {
-  fetch.projector.handleMessageRevoked(SESSION, fetch.engine, {
-    id: ID,
-    revokedId: ID,
-    chatId: CHAT,
-    from: CHAT,
-    to: SELF,
-    type: 'revoked',
-    body: '',
-    timestamp: Math.floor(Date.now() / 1000),
-  });
+/** `actor`: who made it, which Baileys says and whatsapp-web.js does not. */
+export async function revoke(fetch: MediaFetch, chatId = CHAT, actor?: { fromMe: boolean }): Promise<void> {
+  fetch.projector.handleMessageRevoked(
+    SESSION,
+    fetch.engine,
+    {
+      id: ID,
+      revokedId: ID,
+      chatId,
+      from: chatId,
+      to: SELF,
+      type: 'revoked',
+      body: '',
+      timestamp: Math.floor(Date.now() / 1000),
+    },
+    actor,
+  );
   await settled(fetch);
 }
 
+/** Deliver the message live, as the engine does once its file is downloaded, and wait until it is stored and announced. */
+export async function arrive(fetch: MediaFetch, message = described()): Promise<void> {
+  if (message.fromMe) fetch.projector.handleOwnSendEcho(SESSION, fetch.engine, message);
+  else fetch.projector.handleInboundMessage(SESSION, fetch.engine, message);
+  await fetch.projector.drainInboundCommits(SESSION, 5_000);
+}
+
+/** The events that went to the webhooks, in order. */
+export const announced = (fetch: MediaFetch): string[] =>
+  fetch.dispatch.mock.calls.map(([, event]: [string, string]) => event);
+
+/** A plugin that rewrites the text of each message, and takes what it quotes out. */
+export function redact(fetch: MediaFetch): void {
+  for (const event of ['message:received', 'message:sent'] as const) {
+    fetch.hooks.register('plugin', event, ({ data }) => {
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      const { quotedMessage, ...rest } = data as IncomingMessage;
+      return Promise.resolve({ continue: true, data: { ...rest, body: 'redacted' } });
+    });
+  }
+}
+
 /** The changes of a message are written one after the other: one queued now runs once those before it have ended. */
-const settled = (fetch: MediaFetch): Promise<void> =>
+export const settled = (fetch: MediaFetch): Promise<void> =>
   new Promise(resolve =>
     setImmediate(() =>
       fetch.projector.enqueueMessageMutation(SESSION, ID, () => {

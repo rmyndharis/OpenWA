@@ -77,6 +77,7 @@ import {
   inboundMediaMaxBytes,
   inboundMediaTimeoutMs,
   isMediaDownloadEnabled,
+  runRequestedMediaDownload,
   runUnderGlobalMediaGate,
   withInboundDownloadTimeout,
 } from './inbound-media-cap';
@@ -166,6 +167,8 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   // waiting download, and only the download runs inside the limiter: each message awaits its own
   // capInboundMediaFor, so a parked one delays itself and a text message never enters the gate.
   private readonly inboundLimiter = new ConcurrencyLimiter(inboundMediaConcurrency());
+  /** The one slot of the files somebody asks for, see {@link runRequestedMediaDownload}. */
+  private readonly requestedLimiter = new ConcurrencyLimiter(1);
   private readonly warnedMediaFailureBuilds = new Set<string>();
 
   private callbacks: EngineEventCallbacks = {};
@@ -416,7 +419,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       // as a rejection, which boundedReady adopts and rethrows past the only exit that builds the marker,
       // leaving every call site to emit with no media field at all. It is the same "no usable media"
       // outcome as the timeout below, so it takes the same null sentinel.
-      const download = downloadCappedMedia(msg, maxBytes, remainingMs)
+      const download = downloadCappedMedia(msg, maxBytes, remainingMs, onUnavailable !== undefined)
         .then((result): Download => {
           // The page answers an unavailable exit (or undefined if an unserialisable value came back) when
           // it has no media to hand over, so the warning names the exit instead of leaving a generic marker.
@@ -481,8 +484,18 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       );
     };
     // Per-session slot first, then the process-wide one, so a session parks at most its own
-    // INBOUND_MEDIA_CONCURRENCY waiters on the shared gate. Both are held until the download settles.
-    const slotHeld = this.inboundLimiter.run(() => runUnderGlobalMediaGate(downloadInSlot));
+    // INBOUND_MEDIA_CONCURRENCY waiters on the shared gate. Both are held until the download settles, save that a file
+    // asked for keeps the one slot of the process to its deadline: a frozen page would refuse those of every session.
+    const slotHeld = onUnavailable
+      ? this.requestedLimiter.run(async () => {
+          let settled: Promise<void> | undefined;
+          await runRequestedMediaDownload(() => {
+            settled = downloadInSlot();
+            return Promise.allSettled([boundedReady]);
+          });
+          await settled;
+        })
+      : this.inboundLimiter.run(() => runUnderGlobalMediaGate(downloadInSlot));
     // The payload can reach Node after the wait below gave up on it: keep the room until it settles.
     ticket?.holdUntil(slotHeld);
     // Defensive only, and deliberately kept. `run()` rejects on a full queue (gone, since the queue is

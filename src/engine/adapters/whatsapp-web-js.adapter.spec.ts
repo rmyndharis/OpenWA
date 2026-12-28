@@ -1385,6 +1385,32 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     expect(out[0]).toEqual(expect.objectContaining({ from: '159442138038327@lid', contact: { pushName: 'Shop' } }));
   });
 
+  it('lists a post the account made in a channel on its phone as sent by the account', async () => {
+    const channel = '120363000000000002@newsletter';
+    const own = {
+      id: { _serialized: 'M15', remote: channel },
+      // The page keeps such a post as one from the channel to the account.
+      from: channel,
+      to: '628111@c.us',
+      body: 'hi',
+      type: 'chat',
+      timestamp: 800,
+      fromMe: true,
+      hasMedia: false,
+      hasQuotedMsg: false,
+      getContact: jest.fn(),
+    };
+    const client = {
+      getChatById: jest.fn().mockResolvedValue({ fetchMessages: jest.fn().mockResolvedValue([own]) }),
+      getContactById: jest.fn().mockResolvedValue({ pushname: 'Shop' }),
+    };
+
+    const out = await readyAdapter(client).getChatHistory(channel, 50, false);
+
+    expect(client.getContactById).toHaveBeenCalledWith('628111@c.us');
+    expect(out[0]).toMatchObject({ from: '628111@c.us', to: channel, contact: { pushName: 'Shop' } });
+  });
+
   it('answers not ready, not a list without the contact, when the session stops while a device author is looked up', async () => {
     const message = (id: string, author: string | undefined, getContact: jest.Mock) => ({
       id: { _serialized: id },
@@ -7027,6 +7053,14 @@ describe('editMessage', () => {
     const own = { id: { _serialized: 'M1', id: 'RAW1' }, fromMe: true, from: '628000@c.us', to: '99887766@lid', edit };
     const res = await ready(chatWith([own])).editMessage('628123456789@c.us', 'M1', 'new body');
     expect(res).toEqual({ id: 'M1', timestamp: 1700000002, engineChatId: '99887766@lid' });
+  });
+
+  it('reports the lid for a message sent before its chat moved there, when the caller names the phone number', async () => {
+    const edit = jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1700000002 });
+    const id = { _serialized: 'M1', id: 'RAW1', remote: '99887766@lid' };
+    const own = { id, fromMe: true, from: '628000@c.us', to: '628123456789@c.us', edit };
+    const res = await ready(chatWith([own])).editMessage('628123456789@c.us', 'M1', 'new body');
+    expect(res.engineChatId).toBe('99887766@lid');
   });
 
   it('edit re-applies participant tags, and sends no options bag when none were asked for', async () => {

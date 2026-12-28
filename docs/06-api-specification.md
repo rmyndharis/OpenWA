@@ -124,6 +124,7 @@ A few refusals add a stable machine-readable `code`, so a client can branch with
 | `IDEMPOTENCY_OUTCOME_UNKNOWN`       | `409`  | A failure may have sent the message; check the chat before sending again with a new key                                                              |
 | `ALBUM_PARTIALLY_SENT`              | `409`  | `send-album` failed after the album header went out; the body carries `albumId` and `sent`. Check the chat; do not resend the whole album            |
 | `POLL_OPTION_NOT_FOUND`             | `400`  | None of the option texts match the poll; the body also carries `validOptions`, the texts it offers                                                   |
+| `NO_MEDIA`                          | `400`  | The message has no file to fetch, so a repeat gets the same answer. The `400` of a session that is not started has no `code`                         |
 | `MEDIA_GONE`                        | `404`  | The message is there, and WhatsApp no longer has its file, nor does the phone                                                                        |
 | `REFUSED_BY_SETTING`                | `422`  | A setting of the gateway refuses the request, so a repeat gets the same answer; the body also carries `setting`, its name                            |
 
@@ -1891,21 +1892,27 @@ from the arrival of a message, or from the time it was sent for one that came fr
 whatsapp-web.js finds any message WhatsApp Web holds, not only the 600 newest entries of the chat that react, delete and
 edit reach. Baileys finds it in the adapter's message store, which holds the newest `BAILEYS_MESSAGE_STORE_LIMIT`
 messages the session received or sent and none of a history sync. WhatsApp keeps a file on its servers for a limited
-time. After that the phone is asked once to upload it again, so it has to be online and still hold the file.
+time. After that the phone is asked once to upload it again, so it has to be online and still hold the file. Baileys
+leaves at most two such requests unanswered, be they for the same file: until the phone answers one or the session
+reconnects, the next request for an expired file gets a `503` that says so, and the phone is not asked.
 
-The answer comes when the file is stored. A client or a reverse proxy that waits less than `MEDIA_DOWNLOAD_TIMEOUT_MS`
-can give up first, while the gateway goes on: the same request again joins the download under way, or finds the file
-stored.
+The answer comes when the file is stored. Finding the message and downloading its file can take up to
+`MEDIA_DOWNLOAD_TIMEOUT_MS` each. A client or a reverse proxy that waits less than both together can give up first, while
+the gateway goes on: the same request again joins the download under way, or finds the file stored. A session downloads
+the files asked for one after the other, beside those of the messages that arrive. The wait for the others counts toward
+the time of the download, so ask for the next file once the last one is answered.
 
-**Errors:** `400` session not active, or the message has no file (that of a status is served by
-`GET /api/sessions/:sessionId/status/:statusId/media`) · `401` missing/invalid API key · `403` key role below OPERATOR,
-or key not scoped to this session or chat · `404` no such message in this chat, or it was deleted for everyone · `404`
-with `code` `MEDIA_GONE`: the message is there, and WhatsApp no longer has its file · `409` engine not ready or
-WhatsApp Web reloaded its page (retryable) · `413` the file is over `MEDIA_DOWNLOAD_MAX_BYTES` · `422` with `code`
-`REFUSED_BY_SETTING`: the setting named in `setting` refuses it, so a repeat gets the same answer
+**Errors:** `400` session not active, or a status, whose file is served by
+`GET /api/sessions/:sessionId/status/:statusId/media` · `400` with `code` `NO_MEDIA`: the message has no file · `401`
+missing/invalid API key · `403` key role below OPERATOR, or key not scoped to this session or chat · `404` no such
+message in this chat, or it was deleted for everyone · `404` with `code` `MEDIA_GONE`: the message is there, and
+WhatsApp no longer has its file · `409` engine not ready or WhatsApp Web reloaded its page (retryable) · `413` the file
+is over `MEDIA_DOWNLOAD_MAX_BYTES` · `422` with `code` `REFUSED_BY_SETTING`: the setting named in `setting` refuses it,
+so a repeat gets the same answer
 (`MEDIA_DOWNLOAD_ENABLED`, `MESSAGE_RETENTION_DAYS`, `CHAT_MEDIA_ARCHIVE_TTL_DAYS`, or `STORE_EPHEMERAL_MESSAGES` for a
-disappearing message) · `503` the download failed or timed out, the phone has not uploaded the file again yet, or a
-restore of the database is running (retryable), and with `Retry-After: 1` on S3, 50 media downloads already open
+disappearing message) · `503` WhatsApp did not find the message in time, the download failed or timed out, the phone has
+not uploaded the file again yet, or a restore of the database is running (retryable), and with `Retry-After: 1` on S3,
+50 media downloads already open
 
 #### GET /api/sessions/:sessionId/messages/batch/:batchId
 
@@ -8034,7 +8041,7 @@ Existing stored mappings from older releases have mixed origins, so an upgrade r
 
 > **`contact` on `message.received` is minimal unless you opt in (`WEBHOOK_CONTACT_DETAILS`).** By default the payload carries only `contact { name?, pushName? }`. Setting `WEBHOOK_CONTACT_DETAILS=true` adds `id`, `number`, `shortName`, `type`, `isMyContact`, `isWAContact`, `isBusiness`, `isEnterprise`, `verifiedName`, `verifiedLevel`, `isBlocked` and `labels`, each present only when the engine has a value for it. Every field is copied from the contact record the engine has already loaded for the message, so opting in costs no extra WhatsApp lookup and cannot add rate-limiting pressure. The same enrichment reaches the websocket event, since both are dispatched from one payload. `contact` itself is omitted entirely when the engine has no value for any of its fields, so treat the whole object as optional rather than just its members. **whatsapp-web.js only** — the Baileys path emits `contact { pushName }` when a push name is available, and never reads this flag.
 
-> **`edited` on `message.received` and `message.sent`.** When an edit reached a message before the gateway stored it, the message is announced with the edited `body` and `edited: true`, as its stored row carries `metadata.edited`. This holds when a later edit restored the text it arrived with too, and the `body` is then that text; edit events that each repeat the text set neither. Its `message.edited` can arrive before the message itself, so a client that holds no copy of it yet reads the mark from here. An own message the engine delivers again after an edit marked its stored row is announced in `message.sent` with `edited: true` too, after the `message.edited` of an edit that reached the gateway first (it remembers up to 500 marked messages per session, the oldest forgotten first, while the session has an engine). A message announced deleted (`type: 'revoked'`) carries an empty `body` and never the field. The field is absent otherwise.
+> **`edited` on `message.received` and `message.sent`.** When an edit reached a message before the gateway stored it, or while only a request for its file had stored it, the message is announced with the edited `body` and `edited: true`, as its stored row carries `metadata.edited`. This holds when a later edit restored the text it arrived with too, and the `body` is then that text; edit events that each repeat the text set neither. Its `message.edited` can arrive before the message itself, so a client that holds no copy of it yet reads the mark from here. An own message the engine delivers again after an edit marked its stored row is announced in `message.sent` with `edited: true` too, after the `message.edited` of an edit that reached the gateway first (it remembers up to 500 marked messages per session, the oldest forgotten first, while the session has an engine). A message announced deleted (`type: 'revoked'`) carries an empty `body` and never the field. The field is absent otherwise.
 
 > **A message delivered already deleted.** whatsapp-web.js raises its message events for a message that WhatsApp Web adds already deleted for everyone, with no revoke before it (not yet seen on a live session). Its `message.sent`, and its `message.received` when it is the first delivery of the id, carry `type: 'revoked'` and an empty `body`; the `message:sent` and `message:received` plugin hooks get it with no content, and it is stored as a deleted message. The message already stored under its id, unless it is of another chat or sender, is cleared as a revoke clears it; no `message.revoked` goes out for that.
 

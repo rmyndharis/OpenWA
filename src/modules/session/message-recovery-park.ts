@@ -47,6 +47,7 @@ import {
   type ReceivedRowSteps,
 } from './received-row';
 import { mutationTargetsForeignRowPersisted, type MutationSource } from './message-mutation-guard';
+import { revokeSourceFor } from './message-row-judgement';
 import type { StoredRowVerdict } from './message-mutation-projector';
 import { StatusInboundProjector } from './status-inbound-projector';
 import {
@@ -59,6 +60,7 @@ import {
   refOfSource,
   unlinkedAt,
   type ForwardEcho,
+  type InsertOutcome,
 } from './message-projector-types';
 
 /** Whether a record holds a received status, or its poster's delete of it: the session's own, not the engine's. */
@@ -78,6 +80,11 @@ export interface RecoveryParkRuntime {
     own?: OwnRow,
   ): Promise<void>;
   replaceForwardPlaceholderOnce(sessionId: string, echo: ForwardEcho, source: MutationSource): Promise<void>;
+  takeOverRequestedRow(
+    sessionId: string,
+    delivered: Message,
+    claim: MutationSource,
+  ): Promise<InsertOutcome | undefined>;
   storeHistory(sessionId: string, messages: IncomingMessage[], isLive: () => boolean): Promise<IncomingMessage[]>;
   enqueueMessageMutation(sessionId: string, waMessageId: string, work: () => Promise<void>): void;
   getChatMediaArchive(): ChatMediaArchiveService | undefined;
@@ -552,8 +559,9 @@ export class MessageRecoveryPark {
 
   /**
    * One more try of a kept received row: inserted under the same dedup oracle as a live insert, so a row another
-   * writer stored meanwhile (a re-delivery, a commit that landed before its error) ends it with nothing written, and
-   * `message:persisted` runs once for the row that lands. Throws while the database refuses it.
+   * writer stored meanwhile (a re-delivery, a commit that landed before its error) ends it with nothing written, unless
+   * a request for the file of the message wrote that row, which takes this one's content. `message:persisted` runs once
+   * for the row that lands. Throws while the database refuses it.
    */
   private async storeReceivedRow(record: ReceivedRow): Promise<boolean> {
     const { sessionId, direction } = record;
@@ -579,8 +587,12 @@ export class MessageRecoveryPark {
         result.generatedMaps?.[0] ?? {},
       );
     } catch (error) {
-      if (isUniqueViolation(error)) return true;
-      throw error;
+      if (!isUniqueViolation(error)) throw error;
+      stored = this.messageRepository.create(row as Partial<Message>);
+      const claim: MutationSource = { ...revokeSourceFor(stored.engineRef ?? stored), kind: 'edit' };
+      const outcome = await this.runtime.takeOverRequestedRow(sessionId, stored, claim);
+      if (outcome?.landed === 'failed') throw outcome.error;
+      if (outcome?.landed !== 'yes') return true;
     }
     void this.hookManager
       .execute(

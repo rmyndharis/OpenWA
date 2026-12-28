@@ -151,6 +151,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   content.
 - Baileys: a post the account makes in a channel on its phone or another device is stored as sent and announced as
   `message.sent`, and can be edited and deleted for everyone through the API. It was taken for a received message.
+- whatsapp-web.js: a post the account makes in a channel on its phone or another device is stored and announced in that
+  channel. It went to the account's chat with itself, where the posts stored so far stay.
+- whatsapp-web.js: the log of a call in a group is stored and announced in the group, with the caller as its `author`.
+  It went to the chat with the caller, where the logs stored so far stay.
+- whatsapp-web.js: a copy of a broadcast list message sent from the phone is stored and announced by the recipient's
+  lid, as the rest of the chat is. It could go to the phone number, where the copies stored so far stay.
 - Baileys: the owner or an admin of a channel can delete any of its posts for everyone, as on whatsapp-web.js. A delete
   of a post somebody else made answered `200` and left the post in the channel.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
@@ -181,6 +187,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: an edit, a pin, a vote, a reaction, the reactions or receipts of a message and the deletion of a
   status answer that `409` too when the page reloads under them. They could answer `403`, `404`, an empty list or
   success with nothing done. A vote or a reaction can have gone through before the reload; a repeat changes nothing.
+- whatsapp-web.js: the receipts of a message asked for in a group or a channel it is not in answer `404` without a
+  request to WhatsApp for that chat. When WhatsApp refused it, they answered `500`.
+- whatsapp-web.js: the receipts of a message sent before WhatsApp moved its chat to the contact's lid are found by the
+  lid too. They answered `404`: only the phone number found them.
+- whatsapp-web.js: such a message is found by the id stored for it, which names the phone number: for its receipts, as
+  the `quotedMessageId` of a send, and to answer, forward, react to, vote in, pin, star, edit or delete it. Each
+  answered `404`.
+- whatsapp-web.js: the stored copy of such a message follows its acks and an edit or a deletion of it, made in WhatsApp
+  or through the API, and a reaction once the gateway knows the phone number of the lid. It kept its text and status.
+- whatsapp-web.js: `message.ack`, `poll.vote`, `message.edited` and `message.revoked` of such a message name its chat by
+  the lid, as its id does. They named the phone number, so a webhook filter or an API key for the lid missed them. One
+  for the phone number misses them while the gateway does not know that the lid belongs to it.
 - Dashboard: a chat opened after a reconnect loads the messages it missed also when a new one, or older ones asked for
   before, came in first. Either counted as that load, and a new one took the retry of a failed load from an open chat.
 - Dashboard: a chat that loads what it missed during a reconnect while its reader scrolls back for older messages gets

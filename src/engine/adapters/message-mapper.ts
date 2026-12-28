@@ -92,9 +92,9 @@ export interface RawMessageFields {
    * Typed as the raw wid rather than `{ _serialized: string }`: a WA Web build that renamed the field
    * to `$1` (#747) leaves `_serialized` undefined, and the old type made that state unrepresentable —
    * so `$1` could not even be read without a cast, and the unsound `id: string` it fed was `undefined`
-   * at runtime on every inbound message.
+   * at runtime on every inbound message. `remote` is the chat WhatsApp Web keeps the message in.
    */
-  id: SerializedWid;
+  id: SerializedWid & { remote?: SerializedWid | string };
   from: string;
   to: string;
   body: string;
@@ -196,6 +196,29 @@ export function wwebjsBody(
   return msg.body ?? '';
 }
 
+type MessageEnds = Pick<RawMessageFields, 'from' | 'to' | 'fromMe'> & { id?: RawMessageFields['id'] };
+
+/**
+ * The chat WhatsApp Web keeps a message in: the one the message's own key names. Its ends say so only where the key
+ * names none. WhatsApp left the phone number in those of older messages when it moved a person's chat to the lid, and
+ * the copies of a broadcast list message sent from the phone can carry it too.
+ */
+export const chatOf = (msg: MessageEnds): string => readWid(msg.id?.remote) ?? (msg.fromMe ? msg.to : msg.from);
+
+/**
+ * The chat of a message and its two ends: an own message goes from the account to the chat, a received one the other
+ * way round. A record can name one of the account's devices as the account's end (`<lid>:<n>@lid`): the neutral id is
+ * the account. The chat's end stays as the page gives it, which is how every other event of the chat names it.
+ */
+export function endsOf(msg: MessageEnds): Pick<IncomingMessage, 'chatId' | 'from' | 'to'> {
+  const chatId = chatOf(msg);
+  if (!msg.fromMe) return { chatId, from: msg.from, to: toNeutralJid(msg.to) };
+  // A post the account made in a channel on another of its devices comes like a received one, from the channel.
+  return msg.from === chatId
+    ? { chatId, from: toNeutralJid(msg.to), to: msg.from }
+    : { chatId, from: toNeutralJid(msg.from), to: msg.to };
+}
+
 /** Whether WhatsApp marks a message as written by the AI agent of a business. It labels no `biz_3p` message. */
 export function hasAiMark(msg: Pick<RawMessageFields, 'type' | '_data'>): boolean {
   return msg._data?.bizBotType === 'biz_1p' && msg.type !== 'revoked';
@@ -207,13 +230,7 @@ export function hasAiMark(msg: Pick<RawMessageFields, 'type' | '_data'>): boolea
  * the adapter; this covers the fields available without an await.
  */
 export function buildIncomingMessageBase(msg: RawMessageFields): IncomingMessage {
-  // For an outgoing (fromMe) message `from` is the account's own JID and `to` is the conversation;
-  // for an incoming message it's the reverse. So the chat is `to` when fromMe, else `from`.
-  const chatId = msg.fromMe ? msg.to : msg.from;
-  // A record can name one of the account's devices as the account's end (`<lid>:<n>@lid`): the neutral id is the
-  // account. The chat's end stays as the page gives it, which is how every other event of the chat names it.
-  const from = msg.fromMe ? toNeutralJid(msg.from) : msg.from;
-  const to = msg.fromMe ? msg.to : toNeutralJid(msg.to);
+  const { chatId, from, to } = endsOf(msg);
   // A location is its text when it carries one, and its map picture otherwise (docs/29).
   const body = wwebjsBody(msg) || (msg.type === 'location' ? msg.body : '');
   const incoming: IncomingMessage = {
@@ -239,8 +256,10 @@ export function buildIncomingMessageBase(msg: RawMessageFields): IncomingMessage
 
   // In a group, `from` is the group JID, so `author` is the only way to know the real sender. An own
   // message can name a device of the account there (`<lid>:<n>@lid`): the neutral id is the account.
-  if (msg.author) {
-    incoming.author = toNeutralJid(msg.author);
+  // The log of a call somebody made in a group has no author: it names them in its `from`.
+  const author = msg.author || (incoming.isGroup && !msg.fromMe && msg.from !== chatId ? msg.from : undefined);
+  if (author) {
+    incoming.author = toNeutralJid(author);
   }
 
   // @mentioned WIDs, when present: used for command targeting (e.g. `/tr grant @user`).

@@ -21,6 +21,11 @@ describe('a whatsapp-web.js send whose first attempt failed with "No LID for use
 
   const found = (id: string): { _serialized: string } => ({ _serialized: id });
   const noLid = (): Error => new Error('No LID for user');
+  // The quoted message is looked for once more in the chat, by the id it can go by now. The page holds none.
+  const holdsNoMessage = () => ({
+    getMessageById: jest.fn().mockResolvedValue(null),
+    getChatById: jest.fn((id: string) => Promise.resolve({ id: found(id) })),
+  });
   const outcomeOf = (send: Promise<unknown>): Promise<unknown> =>
     send.then(
       () => 'sent',
@@ -110,6 +115,7 @@ describe('a whatsapp-web.js send whose first attempt failed with "No LID for use
       'the retry fails on the quoted message',
       {
         client: () => ({
+          ...holdsNoMessage(),
           getNumberId: jest.fn().mockResolvedValueOnce(found(PHONE)).mockResolvedValueOnce(found(LID)),
           sendMessage: jest
             .fn()
@@ -164,6 +170,7 @@ describe('a whatsapp-web.js send whose first attempt failed with "No LID for use
 
   it('still hands the admission back for a quoted message the page cannot resolve on the first attempt', async () => {
     const { adapter, sendMessage } = build(() => ({
+      ...holdsNoMessage(),
       getNumberId: jest.fn().mockResolvedValue(found(PHONE)),
       sendMessage: jest
         .fn()

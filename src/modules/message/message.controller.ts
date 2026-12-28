@@ -991,7 +991,9 @@ export class MessageController {
   @ApiResponse({ status: 200, description: 'The file is stored.', type: StoreMessageMediaResponseDto })
   @ApiResponse({
     status: 400,
-    description: 'Session not active, or the message has no file. A status has a media route of its own.',
+    description:
+      'Session not active, or a status, which has a media route of its own. With `code: "NO_MEDIA"` the message has no ' +
+      'file.',
   })
   @ApiResponse({
     status: 404,
@@ -1014,9 +1016,9 @@ export class MessageController {
   @ApiResponse({
     status: 503,
     description:
-      'The download failed or took longer than `MEDIA_DOWNLOAD_TIMEOUT_MS`, the phone has not uploaded an expired file ' +
-      'again yet, the whatsapp-web.js page connection died, or a restore of the database is running. Retry shortly. ' +
-      'On S3 storage also, with `Retry-After: 1`, while 50 media downloads are open.',
+      'Finding the message or downloading its file took longer than `MEDIA_DOWNLOAD_TIMEOUT_MS`, the download failed, the ' +
+      'phone has not uploaded an expired file again yet, the whatsapp-web.js page connection died, or a restore of the ' +
+      'database is running. Retry shortly. On S3 storage also, with `Retry-After: 1`, while 50 media downloads are open.',
   })
   async storeChatMedia(
     @Param('sessionId') sessionId: string,

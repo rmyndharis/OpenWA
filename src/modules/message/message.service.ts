@@ -10,11 +10,14 @@ import { In, IsNull, ObjectLiteral, Repository } from 'typeorm';
 import { Readable } from 'stream';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import {
+  downloadFailedError,
+  inboundMediaTimeoutMs,
   isDroppedEphemeral,
   isEphemeralStorageEnabled,
   isMediaDownloadEnabled,
+  withInboundDownloadTimeout,
 } from '../../engine/adapters/inbound-media-cap';
-import type { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
+import type { FoundMessageMedia, IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import { MessageProjector } from '../session/message-projector.service';
 import {
   SendTextMessageDto,
@@ -847,32 +850,56 @@ export class MessageService implements PluginMessagePort {
       if (row?.type === 'revoked') throw notFound();
       let archived = row ? this.archivesFile(row.createdAt, row.direction === MessageDirection.OUTGOING) : false;
 
-      const found = await engine.findMessageMedia(await this.engineChatOf(sessionId, { chatId, messageId }), messageId);
-      const { message } = found;
-      const disappearing = !isEphemeralStorageEnabled() && (message.ephemeralDuration ?? 0) > 0;
-      if (row ? isDroppedEphemeral(message) : disappearing) {
-        throw refusedBySetting(
-          'STORE_EPHEMERAL_MESSAGES',
-          'STORE_EPHEMERAL_MESSAGES=false: the gateway stores no disappearing messages',
+      const find = async (): Promise<FoundMessageMedia> => {
+        // A page that stopped answering would hold the changes of a message without a row until Puppeteer gives up on it.
+        const found = await withInboundDownloadTimeout(
+          engine.findMessageMedia(await this.engineChatOf(sessionId, { chatId, messageId }), messageId),
+          inboundMediaTimeoutMs(),
         );
-      }
+        if (!found) throw downloadFailedError(messageId);
+        const disappearing = !isEphemeralStorageEnabled() && (found.message.ephemeralDuration ?? 0) > 0;
+        if (row ? isDroppedEphemeral(found.message) : disappearing) {
+          throw refusedBySetting(
+            'STORE_EPHEMERAL_MESSAGES',
+            'STORE_EPHEMERAL_MESSAGES=false: the gateway stores no disappearing messages',
+          );
+        }
+        return found;
+      };
 
-      if (!row) {
-        // The row has to be found again by the names the caller used, as the media route looks for it. The lookup may
-        // just have learned the lid of the contact.
-        const ids = await this.resolveJidCandidates(chatId);
-        if (message.id !== messageId || !ids.includes(message.chatId)) throw notFound();
-        archived = this.archivesFile(
-          message.timestamp ? new Date(message.timestamp * 1000) : new Date(),
-          message.fromMe,
-        );
-        await this.messageProjector.storeOnRequest(sessionId, engine, message);
+      let found: FoundMessageMedia;
+      if (row) {
+        found = await find();
+      } else {
+        // A deletion, an edit or a reaction that comes from the lookup on finds no row, so it waits for the one below.
+        found = await this.messageProjector.inMessageTurn(sessionId, messageId, async () => {
+          const answer = await find();
+          const { message } = answer;
+          // The row has to be found again by the names the caller used, as the media route looks for it. The lookup may
+          // just have learned the lid of the contact.
+          chatIds = await this.resolveJidCandidates(chatId);
+          if (message.id !== messageId || !chatIds.includes(message.chatId)) throw notFound();
+          archived = this.archivesFile(
+            message.timestamp ? new Date(message.timestamp * 1000) : new Date(),
+            message.fromMe,
+          );
+          await this.messageProjector.storeOnRequest(sessionId, engine, message);
+          return answer;
+        });
         // Its live delivery can have stored the message meanwhile, file included.
-        const arrived = await this.describeStoredMedia(sessionId, ids, messageId);
+        const arrived = await this.describeStoredMedia(sessionId, chatIds, messageId);
         if (arrived) return arrived;
-        row = await findRow(ids);
+        // Behind what waited: a message deleted meanwhile is not downloaded.
+        row = await this.messageProjector.inMessageTurn(sessionId, messageId, () => findRow(chatIds));
         if (!row || row.type === 'revoked') throw notFound();
-        chatIds = ids;
+      }
+      // An id of Baileys names neither the chat nor the author, so another member of a group can send a message under it.
+      // The engine holds that one until the session has judged it.
+      if (
+        !messageId.includes('@') &&
+        (await this.messageProjector.isAnotherMessage(sessionId, found.message, chatId))
+      ) {
+        throw notFound();
       }
 
       const file = await found.download();
@@ -883,20 +910,25 @@ export class MessageService implements PluginMessagePort {
         filename: file.filename ?? known?.filename,
         data: file.data,
       };
-      const { id, mediaPath } = row;
       // Into the row as it is by now, so a reaction or an edit that landed meanwhile stays, and never into one that was
       // deleted, or that its live delivery has archived since.
-      const metadata = await writes.write(() =>
-        updateMessageMetadata(this.messageRepository, { id, mediaPath: mediaPath ?? IsNull() }, current => ({
-          ...current,
-          media,
-        })),
-      );
+      const writeTo = ({ id, mediaPath }: Message) =>
+        writes.write(() =>
+          updateMessageMetadata(this.messageRepository, { id, mediaPath: mediaPath ?? IsNull() }, current => ({
+            ...current,
+            media,
+          })),
+        );
+      let metadata = await writeTo(row);
       if (!metadata) {
         const arrived = await this.describeStoredMedia(sessionId, chatIds, messageId);
         if (arrived) return arrived;
-        throw notFound();
+        // The purge of the archive clears a pointer to a file that is gone.
+        row = await findRow(chatIds);
+        metadata = row && (await writeTo(row));
+        if (!row || !metadata) throw notFound();
       }
+      const { id, mediaPath } = row;
       if (mediaPath) {
         // The file it names is gone, or it would have been served above.
         await writes.write(() =>

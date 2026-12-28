@@ -13,7 +13,7 @@ import { BetterSqlite3QueryRunner } from 'typeorm/driver/better-sqlite3/BetterSq
 import { ConfigService } from '@nestjs/config';
 import { fetch as undiciFetch } from 'undici';
 import { Session, SessionStatus } from './entities/session.entity';
-import { Message, MessageDirection } from '../message/entities/message.entity';
+import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
 import { Webhook } from '../webhook/entities/webhook.entity';
 import { WebhookOutboxEvent } from '../webhook/entities/webhook-outbox-event.entity';
 import { WebhookDeliveryFailure } from '../webhook/entities/webhook-delivery-failure.entity';
@@ -1005,6 +1005,61 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       expect(changesLost()).toEqual([]);
       expect(await rowOf('W-1')).toMatchObject({ type: 'revoked', body: '' });
     });
+  });
+
+  // The row is stored under the id that names the phone number. WhatsApp moved the chat to a lid since, which the id
+  // names now, and no pairing of the two is reported.
+  it.each<[string, Partial<Message>, (id: string, moved: string) => unknown]>([
+    [
+      'an ack',
+      { status: MessageStatus.READ },
+      (id, moved) => projector.handleMessageAck(sessionId, engine, id, 'read', moved, CHAT),
+    ],
+    [
+      'an edit',
+      { body: 'edited text' },
+      (id, moved) =>
+        projector.applyMessageEditQueued(sessionId, {
+          messageId: id,
+          chatId: moved,
+          from: '628222@c.us',
+          to: CHAT,
+          body: 'edited text',
+          fromMe: true,
+        } as never),
+    ],
+    [
+      'a revoke',
+      { type: 'revoked', body: '' },
+      (id, moved) =>
+        projector.handleMessageRevoked(sessionId, engine, {
+          id: 'R-1',
+          revokedId: id,
+          chatId: moved,
+          from: '628222@c.us',
+          to: CHAT,
+          type: 'revoked',
+          body: '',
+          timestamp: 1_700_000_002,
+        }),
+    ],
+    [
+      'a delete through the API',
+      { type: 'revoked', body: '' },
+      (id, moved) => projector.recordRevoke(sessionId, id, { kind: 'revoke', chatId: moved, callerChatId: CHAT }),
+    ],
+  ])('writes %s kept for a message stored before its chat moved to the lid', async (_what, written, change) => {
+    const before = `true_${CHAT}_3EB0`;
+    await storeRow(before, CHAT, true);
+    outage = 'on';
+    void change('true_777444@lid_3EB0', '777444@lid');
+    await settle();
+    outage = 'off';
+    expect(await rowOf(before)).not.toMatchObject(written);
+
+    await recover();
+
+    expect(await rowOf(before)).toMatchObject(written);
   });
 
   describe('an ack the database refused', () => {
