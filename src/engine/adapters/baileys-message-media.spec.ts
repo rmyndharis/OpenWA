@@ -185,6 +185,60 @@ describe('downloading the file of a message found on Baileys', () => {
     expect(handed).toEqual([staticUrl, staticUrl]);
   });
 
+  const invoice = { mimetype: 'application/pdf', fileName: 'invoice.pdf', fileLength: 3, url: OLD, mediaKey: 'KEY' };
+  it.each<[string, (header: object) => Record<string, unknown>]>([
+    ['buttons', header => ({ buttonsMessage: { contentText: 'Your invoice', ...header } })],
+    [
+      'a template',
+      header => ({ templateMessage: { hydratedTemplate: { hydratedContentText: 'Your invoice', ...header } } }),
+    ],
+    [
+      'a four-row template',
+      header => ({ templateMessage: { hydratedFourRowTemplate: { hydratedContentText: 'Your invoice', ...header } } }),
+    ],
+    ['a native flow', header => ({ interactiveMessage: { header, body: { text: 'Your invoice' } } })],
+    [
+      'a template that holds one',
+      header => ({ templateMessage: { interactiveMessageTemplate: { header, body: { text: 'Your invoice' } } } }),
+    ],
+  ])('hands over the file in the header of a business message with %s, as it arrives and later', async (_, prompt) => {
+    const kinds = {
+      documentMessage: invoice,
+      imageMessage: image().imageMessage,
+      videoMessage: { mimetype: 'video/mp4', url: OLD },
+    };
+    for (const [kind, node] of Object.entries(kinds)) {
+      const message = prompt({ [kind]: node });
+      const { events, download, downloadMediaMessage } = await found(message);
+      downloadMediaMessage.mockResolvedValueOnce(streamOf('IMG')).mockResolvedValueOnce(streamOf('IMG'));
+
+      const file = { mimetype: node.mimetype, data: Buffer.from('IMG').toString('base64') };
+      await expect(download()).resolves.toMatchObject(file);
+      const arrived = await events.mapMessage(stored('BILL', message), Object.keys(message)[0]);
+
+      expect(arrived).toMatchObject({ type: 'text', body: 'Your invoice', media: file });
+      expect(arrived.media?.filename).toBe(kind === 'documentMessage' ? 'invoice.pdf' : undefined);
+      // The library does not look into every one of these headers, so it is handed the file on its own.
+      const handed = downloadMediaMessage.mock.calls.map(([m]: [WAMessage]) => m.message);
+      expect(handed).toEqual([{ [kind]: node }, { [kind]: node }]);
+    }
+  });
+
+  it('reports the place above the text of a business message, which has no file', async () => {
+    const header = { locationMessage: { degreesLatitude: 1.1, degreesLongitude: 104.2, name: 'Shop' } };
+    const message = { templateMessage: { hydratedTemplate: { hydratedContentText: 'Come by', ...header } } };
+    const { events, messaging } = wire([stored('SHOP', message)]);
+
+    const arrived = await events.mapMessage(stored('SHOP', message), 'templateMessage');
+
+    expect(arrived).toMatchObject({ type: 'text', body: 'Come by' });
+    expect(arrived.location).toEqual({ latitude: 1.1, longitude: 104.2, description: 'Shop', address: undefined });
+    expect(arrived.media).toBeUndefined();
+    expect((await failureOf(messaging.findMessageMedia(CHAT, 'SHOP'))).getResponse()).toMatchObject({
+      code: 'NO_MEDIA',
+    });
+  });
+
   it('refuses a static address on a host that is not of WhatsApp, and fetches nothing', async () => {
     const { download, downloadMediaMessage } = await found({
       imageMessage: { mimetype: 'image/jpeg', fileLength: 3, staticUrl: 'https://example.com/file.enc' },

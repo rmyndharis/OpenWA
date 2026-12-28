@@ -278,6 +278,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   engines. It was missing, and whatsapp-web.js left such an invite to a channel out.
 - Baileys: a WhatsApp Business template that holds an interactive message arrives with its text and its reply buttons.
   Its `body` was empty and it had no `buttons`.
+- Baileys: the picture, video, document or place above the text of a WhatsApp Business message arrives with it, such as
+  an invoice in a template. Only the text was reported.
 - An announcement of WhatsApp itself arrives with its picture or video, on both engines. WhatsApp keeps such a file at a
   static address, so whatsapp-web.js reported a message without media and Baileys a file it could not fetch.
 - Baileys: an instant photo or video, which disappears within a day, arrives as type `image` or `video` with its caption

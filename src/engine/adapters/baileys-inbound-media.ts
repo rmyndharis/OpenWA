@@ -109,17 +109,40 @@ function unwrapForMediaDownload(b: Pick<typeof BaileysLib, 'normalizeMessageCont
   return unwrapped && unwrapped !== raw ? { ...msg, message: unwrapped } : msg;
 }
 
+/** The picture, video, document or place in the header of a business prompt, as content of its own. */
+function headerContentOf(content: NonNullable<WAMessage['message']>): WAMessage['message'] {
+  const template = content.templateMessage;
+  const headers = [
+    content.buttonsMessage,
+    content.interactiveMessage?.header,
+    template?.hydratedFourRowTemplate,
+    template?.hydratedTemplate,
+    template?.interactiveMessageTemplate?.header,
+  ];
+  for (const header of headers) {
+    if (header?.imageMessage) return { imageMessage: header.imageMessage };
+    if (header?.videoMessage) return { videoMessage: header.videoMessage };
+    if (header?.documentMessage) return { documentMessage: header.documentMessage };
+    if (header?.locationMessage) return { locationMessage: header.locationMessage };
+  }
+  return undefined;
+}
+
 /**
- * A message as Baileys fetches its file. WhatsApp keeps the file of its own announcements at a static address, with
- * neither of the two addresses Baileys reads, so that one is handed over as the URL.
+ * A message as Baileys fetches its file: a file in a header on its own, and the static address at which WhatsApp keeps
+ * the file of its own announcements as the URL, since Baileys reads the other two addresses alone.
  */
-function withFileAddress(
+function asFetched(
   b: Pick<typeof BaileysLib, 'extractMessageContent' | 'getContentType' | 'normalizeMessageContent'>,
   msg: WAMessage,
 ): WAMessage {
-  const media = unwrapMediaContent(b, msg.message);
-  if (!media || !media.node.staticUrl || media.node.url || media.node.directPath) return msg;
-  return { ...msg, message: { [media.type]: { ...media.node, url: media.node.staticUrl } } };
+  const inHeader = headerContentOf(normalizeBaileysContent(msg.message, b.normalizeMessageContent) ?? {});
+  const message = inHeader ?? msg.message;
+  const media = unwrapMediaContent(b, message);
+  if (media?.node.staticUrl && !media.node.url && !media.node.directPath) {
+    return { ...msg, message: { [media.type]: { ...media.node, url: media.node.staticUrl } } };
+  }
+  return inHeader ? { ...msg, message } : msg;
 }
 
 function hasNonEmptyBytes(value: unknown): boolean {
@@ -248,14 +271,19 @@ function isExpiredMediaAddress(error: unknown): boolean {
   return status === 404 || status === 410;
 }
 
-/** Whether a normalized content type carries a downloadable payload. */
-export function isBaileysMediaType(contentType: string | undefined): boolean {
-  return contentType !== undefined && BAILEYS_MEDIA_TYPES.has(contentType);
+/** Whether normalized content of this type has a file to download: its own, or one in the header of a business prompt. */
+export function hasBaileysFile(
+  normalized: WAMessage['message'],
+  contentType: string | undefined,
+): normalized is NonNullable<WAMessage['message']> {
+  if (!normalized) return false;
+  const inHeader = headerContentOf(normalized);
+  return inHeader ? !inHeader.locationMessage : !!contentType && BAILEYS_MEDIA_TYPES.has(contentType);
 }
 
 /** The media sub-message of normalized content: its mimetype and declared size. */
 export function mediaSubMessage(normalized: NonNullable<WAMessage['message']>) {
-  const inner = normalized.documentWithCaptionMessage?.message ?? normalized;
+  const inner = headerContentOf(normalized) ?? normalized.documentWithCaptionMessage?.message ?? normalized;
   return (
     inner.imageMessage ??
     inner.instantImageMessage ??
@@ -296,11 +324,11 @@ export class BaileysInboundMedia {
     if (!b) return true;
     const normalized = normalizeBaileysContent(msg.message, b.normalizeMessageContent);
     return (
-      isBaileysMediaType(contentTypeOf(normalized, b.getContentType)) &&
+      hasBaileysFile(normalized, contentTypeOf(normalized, b.getContentType)) &&
       !isDroppedStatus(msg) &&
       !dropsAsEphemeral(msg, extractBaileysContext(normalized ?? {}).ephemeralDuration) &&
       isMediaDownloadEnabled() &&
-      coerceDeclaredSize(mediaSubMessage(normalized ?? {})?.fileLength) <= inboundMediaMaxBytes()
+      coerceDeclaredSize(mediaSubMessage(normalized)?.fileLength) <= inboundMediaMaxBytes()
     );
   }
 
@@ -324,7 +352,10 @@ export class BaileysInboundMedia {
 
     // Body: text first, then media caption, then WhatsApp Business interactive shapes (#562).
     const body = extractBaileysBody(normalized);
-    const location = extractBaileysLocation(normalized, contentType);
+    const inHeader = headerContentOf(normalized);
+    const location = inHeader?.locationMessage
+      ? extractBaileysLocation(inHeader, 'locationMessage')
+      : extractBaileysLocation(normalized, contentType);
     // The quote, the disappearing-messages timer, the mentions and the status styling all come from
     // one region of the content (see BaileysMessageContext).
     const context = extractBaileysContext(normalized);
@@ -417,7 +448,7 @@ export class BaileysInboundMedia {
         return Buffer.alloc(0);
       }
       const b = await this.host.loadLib();
-      const source = withFileAddress(b, msg);
+      const source = asFetched(b, msg);
       // The address comes from the sender, and so does a re-upload answer (encrypted with the
       // sender's own media key): both are checked before Baileys fetches them.
       const assertWhatsAppSource = (m: WAMessage): WAMessage => {
@@ -629,9 +660,17 @@ export class BaileysInboundMedia {
     skipMediaDownload: boolean,
     room?: { ticket?: InboundTicket; yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R>; isFenced?: () => boolean },
   ): Promise<IncomingMessage['media']> {
-    if (!isBaileysMediaType(contentType)) {
+    // normalizeBaileysContent unwraps documentWithCaptionMessage / viewOnceMessage / ephemeralMessage /
+    // lottieStickerMessage so we reach the inner media sub-message (needed BEFORE download for the
+    // declared-size pre-gate).
+    const normalizedContent = normalizeBaileysContent(content, b.normalizeMessageContent) ?? content;
+    if (!hasBaileysFile(normalizedContent, contentType)) {
       return undefined;
     }
+    const subMessage = mediaSubMessage(normalizedContent);
+    const mimetype = subMessage?.mimetype ?? '';
+    const filename = (subMessage as { fileName?: string | null } | undefined)?.fileName ?? undefined;
+    const declared = coerceDeclaredSize(subMessage?.fileLength);
 
     // The outbound "sent" echo passes skipMediaDownload: the API caller already holds the media and
     // the REST send path persists it, so re-downloading it here would buy nothing. This is where
@@ -640,31 +679,10 @@ export class BaileysInboundMedia {
     if (skipMediaDownload || !isMediaDownloadEnabled()) {
       // Emit the omitted marker so the media field is present (webhook/n8n/dashboard contract).
       // mimetype is available pre-download from the message content.
-      const normalizedContent = normalizeBaileysContent(content, b.normalizeMessageContent) ?? content;
-      const subMessage = mediaSubMessage(normalizedContent);
-      return {
-        mimetype: subMessage?.mimetype ?? '',
-        filename:
-          normalizedContent.documentMessage?.fileName ??
-          normalizedContent.documentWithCaptionMessage?.message?.documentMessage?.fileName ??
-          undefined,
-        omitted: true,
-        sizeBytes: coerceDeclaredSize(subMessage?.fileLength),
-      };
+      return { mimetype, filename, omitted: true, sizeBytes: declared };
     }
 
-    // normalizeBaileysContent unwraps documentWithCaptionMessage / viewOnceMessage / ephemeralMessage /
-    // lottieStickerMessage so we reach the inner media sub-message (needed BEFORE download for the
-    // declared-size pre-gate).
-    const normalizedContent = normalizeBaileysContent(content, b.normalizeMessageContent) ?? content;
-    const subMessage = mediaSubMessage(normalizedContent);
-    const mimetype = subMessage?.mimetype ?? '';
-    const filename =
-      normalizedContent.documentMessage?.fileName ??
-      normalizedContent.documentWithCaptionMessage?.message?.documentMessage?.fileName ??
-      undefined;
     const maxBytes = inboundMediaMaxBytes();
-    const declared = coerceDeclaredSize(subMessage?.fileLength);
 
     if (declared > maxBytes) {
       // Pre-download gate: an honest over-cap sender's media is never decrypted into heap at all.
