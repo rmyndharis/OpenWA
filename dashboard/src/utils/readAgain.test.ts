@@ -1,14 +1,22 @@
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { readAgain } from './readAgain.ts';
 
 const KEY = ['webhooks'];
 const moment = () => new Promise(resolve => setTimeout(resolve, 5));
+const clients: QueryClient[] = [];
+
+// What a client still holds keeps the process alive until it is collected.
+afterEach(() => clients.splice(0).forEach(client => client.clear()));
 
 /** A list whose reads are answered by hand, with the rows of when they were asked for. */
 function openList() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 60_000, staleTime: 30_000 } } });
+  clients.push(client);
   const list = { rows: ['old'] };
   const reads: Array<{ land: () => void; fail: () => void }> = [];
   const observer = new QueryObserver(client, {
@@ -78,4 +86,13 @@ test('a first read that was refused is not sent again', async () => {
   assert.equal(client.getQueryState(KEY)?.status, 'error');
   assert.equal(reads.length, 1);
   close();
+});
+
+// A bare invalidation joins a first read that is still out. The messages of a chat do their own, knowing that.
+test('nothing else in the dashboard invalidates a query', () => {
+  const src = fileURLToPath(new URL('..', import.meta.url));
+  const bare = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter(
+    file => /(?<!\.test)\.tsx?$/.test(file) && readFileSync(join(src, file), 'utf8').includes('invalidateQueries('),
+  );
+  assert.deepEqual(bare.sort(), [join('hooks', 'useChatMessages.ts'), join('utils', 'readAgain.ts')]);
 });
