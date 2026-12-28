@@ -83,7 +83,14 @@
       "callVideo": "영상 통화",
       "callVideoMissed": "부재중 영상 통화",
       "omitted": "미디어",
-      "image": "이미지"
+      "image": "이미지",
+      "refused": {
+        "gone": "WhatsApp에 이 파일이 더 이상 없습니다",
+        "tooLarge": "이 파일은 게이트웨이의 크기 제한을 초과합니다",
+        "setting": "게이트웨이 설정에서 이 파일을 허용하지 않습니다: {{setting}}",
+        "unknown": "세션에 이 메시지가 없어 파일을 가져올 수 없습니다",
+        "later": "파일을 가져오지 못했습니다. 탭하여 다시 시도하세요."
+      }
     },
     "noSessionsTitle": "연결된 세션 없음",
     "noSessionsDesc": "채팅 기능을 사용하려면 먼저 <1>세션</1> 메뉴에서 WhatsApp 세션을 연결해 주세요.",

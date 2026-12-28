@@ -31,7 +31,7 @@ import {
 } from 'lucide-react';
 import { useRole } from '../../hooks/useRole';
 import type { ButtonPromptState } from '../../hooks/useChatMessageActions';
-import { sessionApi, type Chat } from '../../services/api';
+import { sessionApi, type Chat, type StoreMessageMediaResponse } from '../../services/api';
 import {
   buildMentionNameMap,
   getMediaSrc,
@@ -76,6 +76,21 @@ const STATUS_ICONS: Record<NonNullable<ChatMessageView['status']>, ReactElement>
   failed: <AlertCircle size={14} />,
 };
 
+/** Why the gateway could not fetch a file from WhatsApp. Asking again can only change `later`. */
+interface MediaRefusal {
+  reason: 'gone' | 'tooLarge' | 'setting' | 'unknown' | 'later';
+  /** The gateway setting that refuses the file. */
+  setting?: string;
+}
+
+function mediaRefusalOf(error: unknown): MediaRefusal {
+  const { status, code, setting } = error as { status?: number; code?: string; setting?: string };
+  if (status === 404) return { reason: code === 'MEDIA_GONE' ? 'gone' : 'unknown' };
+  if (status === 413) return { reason: 'tooLarge' };
+  if (status === 422) return { reason: 'setting', setting };
+  return { reason: 'later' };
+}
+
 interface ChatThreadProps {
   /** Needed to fetch a message's media on demand; null before a session is chosen. */
   sessionId: string | null;
@@ -101,6 +116,11 @@ interface ChatThreadProps {
   onDelete: (message: ChatMessageView) => void;
   /** Tap a choice on an inbound business button/list prompt (Baileys click-button). */
   onClickButton: (message: ChatMessageView, button: { id: string; text: string }) => Promise<void>;
+  /**
+   * Has the gateway fetch a file it does not hold from WhatsApp, after which the message's media is marked `stored`.
+   * Rejects with the gateway's refusal.
+   */
+  onStoreMedia?: (messageId: string) => Promise<StoreMessageMediaResponse>;
   /** Lifted per-message prompt states for the active (sessionId, activeChat.id), owned by useChatMessageActions. */
   buttonPromptState?: Record<string, ButtonPromptState>;
 }
@@ -151,6 +171,7 @@ function ChatThread({
   onReact,
   onDelete,
   onClickButton,
+  onStoreMedia,
   buttonPromptState,
 }: ChatThreadProps) {
   const { t } = useTranslation();
@@ -293,7 +314,8 @@ function ChatThread({
   // first resolves, and each download owns its own lifecycle. Sharing one slot let the second click
   // overwrite the first, after which whichever settled first cleared the other's state — re-enabling
   // a button whose fetch was still open, and landing a failure marker on the wrong bubble.
-  const [mediaFetch, setMediaFetch] = useState<Record<string, 'loading' | 'failed'>>({});
+  // `unavailable` is all a read-only key learns: the gateway holds no file, and it cannot have one fetched.
+  const [mediaFetch, setMediaFetch] = useState<Record<string, 'loading' | 'unavailable' | MediaRefusal>>({});
   // In-flight / completed taps on inbound prompt buttons. Keyed by waMessageId so a second click on
   // another choice of the same prompt is blocked while one request is open, and after success the
   // row reads as answered (WhatsApp treats a prompt as single-choice once answered).
@@ -309,17 +331,18 @@ function ChatThread({
   const buttonScopeRef = useRef(`${sessionId}\u0000${activeChat?.id ?? ''}`);
   const activeButtonClick = buttonPromptState ?? buttonClick;
 
+  const storeMedia = canWrite ? onStoreMedia : undefined;
   const downloadMedia = useCallback(
-    async (message: ChatMessageView) => {
+    async (message: ChatMessageView, previews: boolean) => {
       const messageId = message.waMessageId;
       if (!sessionId || !messageId) return;
       setMediaFetch(prev => ({ ...prev, [messageId]: 'loading' }));
       let objectUrl: string | null = null;
       let handedOff = false;
       const sameKey = keepsSameKey();
-      try {
-        // A 429 and the 503 of a full S3 download pool are refusals to try again, as the archived previews do.
-        const blob = await retryThrottled(
+      // A 429 and the 503 of a full S3 download pool are refusals to try again, as the archived previews do.
+      const readFile = () =>
+        retryThrottled(
           () => {
             if (!sameKey()) throw new DOMException('Aborted', 'AbortError');
             return sessionApi.getMessageMediaBlob(sessionId, activeChat.id, messageId);
@@ -327,31 +350,41 @@ function ChatThread({
           1000,
           [429, 503],
         );
+      try {
+        let filename = message.metadata?.media?.filename;
+        const blob = await readFile().catch(async (error: { status?: number }) => {
+          // Only a 404 says that the gateway has no file.
+          if (error.status !== 404 || !storeMedia || !sameKey()) throw error;
+          filename = (await storeMedia(messageId)).filename || filename;
+          // The preview that takes the place of the button reads the file itself.
+          return previews ? null : readFile();
+        });
         if (!sameKey()) return;
-        objectUrl = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = objectUrl;
-        // The stored filename when there is one; the message id is a unique fallback that keeps two
-        // downloads from the same thread apart.
-        link.download = message.metadata?.media?.filename || messageId;
-        link.click();
-        handedOff = true;
-        scheduleObjectUrlRevoke(objectUrl);
+        if (blob) {
+          objectUrl = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = objectUrl;
+          // The stored filename when there is one; the message id is a unique fallback that keeps two
+          // downloads from the same thread apart.
+          link.download = filename || messageId;
+          link.click();
+          handedOff = true;
+          scheduleObjectUrlRevoke(objectUrl);
+        }
         setMediaFetch(prev => {
           const next = { ...prev };
           delete next[messageId];
           return next;
         });
-      } catch {
+      } catch (error) {
         if (!sameKey()) return;
-        // 404 covers every "there are no bytes" case the route documents (URL-based send, media
-        // download disabled, over the inbound cap). Say so on the bubble rather than failing mutely.
-        setMediaFetch(prev => ({ ...prev, [messageId]: 'failed' }));
+        // Say so on the bubble rather than failing mutely.
+        setMediaFetch(prev => ({ ...prev, [messageId]: storeMedia ? mediaRefusalOf(error) : 'unavailable' }));
       } finally {
         if (objectUrl && !handedOff) URL.revokeObjectURL(objectUrl);
       }
     },
-    [sessionId, activeChat.id],
+    [sessionId, activeChat.id, storeMedia],
   );
 
   const downloadInlineDocument = useCallback((media: MessageMedia, fallbackName: string) => {
@@ -774,10 +807,19 @@ function ChatThread({
               Boolean(mediaInfo.filename && /\.pdf$/i.test(mediaInfo.filename));
             // The bytes of a document the list left out are fetched when its card is pressed.
             const fetchState = mediaInfo.omitted && msg.waMessageId ? mediaFetch[msg.waMessageId] : undefined;
+            const refusal = typeof fetchState === 'object' ? fetchState : undefined;
+            const failure =
+              fetchState === 'unavailable'
+                ? t('chats.status.mediaUnavailable')
+                : refusal && t(`chats.media.refused.${refusal.reason}`, { setting: refusal.setting });
+            // Asking again would get the same answer, so the bubble offers no second try.
+            const isFinal = refusal !== undefined && refusal.reason !== 'later';
+            const isInert = fetchState === 'loading' || isFinal;
             // What a document is called and how large it is; a click on the card downloads it. The card stays whole
             // while it fetches and after a fetch that found nothing: a spinner takes the place of the download mark,
             // the failure the place of the size.
-            const documentName = mediaInfo.filename || t('chats.downloadDocument');
+            const documentName =
+              mediaInfo.filename || (isFinal ? t('chats.messageType.document') : t('chats.downloadDocument'));
             const documentMeta = [mediaInfo.sizeBytes ? formatFileSize(mediaInfo.sizeBytes) : '', isPdf ? 'PDF' : '']
               .filter(Boolean)
               .join(' \u2022 ');
@@ -799,43 +841,22 @@ function ChatThread({
                   <span className="chat-document-title" title={documentName}>
                     {documentName}
                   </span>
-                  {fetchState === 'failed' ? (
-                    <span className="chat-document-meta">{t('chats.status.mediaUnavailable')}</span>
+                  {failure ? (
+                    <span className="chat-document-meta">{failure}</span>
                   ) : (
                     documentMeta && <span className="chat-document-meta">{documentMeta}</span>
                   )}
                 </span>
                 <span className="chat-document-action">
-                  {fetchState === 'loading' ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+                  {fetchState === 'loading' ? (
+                    <Loader2 size={16} className="animate-spin" />
+                  ) : (
+                    !isFinal && <Download size={16} />
+                  )}
                 </span>
               </span>
             );
             if (mediaInfo.omitted) {
-              // Not a plain label: the bytes exist behind the per-message media route, so this is the
-              // only handle the viewer has on them.
-              const downloadButton = (
-                <button
-                  type="button"
-                  className={`message-media-omitted ${msg.type === 'document' ? 'chat-document-card' : ''}`}
-                  onClick={() => void downloadMedia(msg)}
-                  disabled={!sessionId || !msg.waMessageId || fetchState === 'loading'}
-                >
-                  {msg.type === 'document' ? (
-                    documentCard
-                  ) : fetchState === 'loading' ? (
-                    <Loader2 size={14} className="animate-spin" />
-                  ) : fetchState === 'failed' ? (
-                    <>📎 {t('chats.status.mediaUnavailable')}</>
-                  ) : (
-                    <>📎 {t('chats.media.omitted')}</>
-                  )}
-                </button>
-              );
-              // `archived` marks a copy MESSAGE_INLINE_MEDIA=archive moved off the row once the archive
-              // store held it: the bubble rendered inline before, so it previews inline still, fetched
-              // lazily from the same route. Documents keep the button (there is nothing to preview),
-              // and so does a plain over-budget marker, see ArchivedMediaPreview for why. So does a marker
-              // with no `mediaPath`: retention deleted the archived copy, and the fetch would only 404.
               const previewKind: ArchivedMediaKind | null =
                 msg.type === 'image' || msg.type === 'sticker'
                   ? 'image'
@@ -844,11 +865,44 @@ function ChatThread({
                     : msg.type === 'audio' || msg.type === 'voice'
                       ? 'audio'
                       : null;
+              // Not a plain label: the bytes exist behind the per-message media route, or WhatsApp may still have
+              // them, so this is the only handle the viewer has on them.
+              const downloadButton = (
+                <button
+                  type="button"
+                  className={`message-media-omitted ${msg.type === 'document' ? 'chat-document-card' : ''}`}
+                  onClick={() => {
+                    if (!isInert) void downloadMedia(msg, previewKind !== null);
+                  }}
+                  disabled={!sessionId || !msg.waMessageId}
+                  // Not disabled, so the keyboard stays on the button. A fetch from WhatsApp can take a minute: a
+                  // screen reader hears how it ended.
+                  aria-disabled={isInert}
+                  aria-busy={fetchState === 'loading'}
+                  aria-live="polite"
+                >
+                  {msg.type === 'document' ? (
+                    documentCard
+                  ) : fetchState === 'loading' ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <>📎 {failure ?? t('chats.media.omitted')}</>
+                  )}
+                </button>
+              );
+              // `archived` marks a copy MESSAGE_INLINE_MEDIA=archive moved off the row once the archive
+              // store held it: the bubble rendered inline before, so it previews inline still, fetched
+              // lazily from the same route. Documents keep the button (there is nothing to preview),
+              // and so does a plain over-budget marker, see ArchivedMediaPreview for why. So does a marker
+              // with no `mediaPath`: retention deleted the archived copy, and the fetch would only 404. A file that a
+              // click had fetched from WhatsApp previews as well.
               const waMessageId = msg.waMessageId;
-              if (mediaInfo.archived && msg.mediaPath && previewKind && sessionId && waMessageId) {
+              const hasFile = (mediaInfo.archived && msg.mediaPath) || mediaInfo.stored;
+              if (hasFile && previewKind && sessionId && waMessageId) {
                 return (
                   <ArchivedMediaPreview
-                    key={`${sessionId}:${activeChat.id}:${waMessageId}`}
+                    // A preview whose archived file was missing starts anew once the file is stored again.
+                    key={`${sessionId}:${activeChat.id}:${waMessageId}:${Boolean(mediaInfo.stored)}`}
                     kind={previewKind}
                     load={signal => sessionApi.getMessageMediaBlob(sessionId, activeChat.id, waMessageId, signal)}
                     alt={mediaInfo.filename || t('chats.media.image')}

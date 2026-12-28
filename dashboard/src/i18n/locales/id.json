@@ -83,7 +83,14 @@
       "callVideo": "Panggilan video",
       "callVideoMissed": "Panggilan video tak terjawab",
       "omitted": "Media",
-      "image": "Gambar"
+      "image": "Gambar",
+      "refused": {
+        "gone": "WhatsApp sudah tidak memiliki berkas ini",
+        "tooLarge": "Berkas ini melebihi batas ukuran gateway",
+        "setting": "Pengaturan gateway tidak mengizinkan berkas ini: {{setting}}",
+        "unknown": "Sesi tidak memiliki pesan ini, jadi berkasnya tidak bisa diambil",
+        "later": "Gagal mengambil berkas. Ketuk untuk mencoba lagi."
+      }
     },
     "noSessionsTitle": "Tidak ada sesi terhubung",
     "noSessionsDesc": "Hubungkan sesi WhatsApp dari menu <1>Sesi</1> terlebih dahulu untuk menggunakan fitur obrolan.",

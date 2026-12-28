@@ -147,7 +147,7 @@ test('the card keeps its content box and its file name while the document is fet
   const container = renderThread([LEFT_OUT]);
   rtl.fireEvent.click(card(container));
   const pressed = card(container);
-  assert.equal(pressed.disabled, true, 'the card is not busy');
+  assert.equal(pressed.getAttribute('aria-disabled'), 'true', 'the card is not busy');
   assert.ok(
     pressed.querySelector('.chat-document-card-content'),
     `the card lost its padded content box: ${pressed.innerHTML}`,
@@ -186,7 +186,7 @@ test('the card keeps its content box and its file name when the gateway has no b
   );
   // The failure takes the place of the size line, and the card can be pressed again.
   assert.equal(failed.querySelector('.chat-document-meta')?.textContent, 'Media unavailable');
-  assert.equal(failed.disabled, false);
+  assert.equal(failed.getAttribute('aria-disabled'), 'false');
 });
 
 test('media that is not a document keeps its plain label while it is fetched and after it failed', async () => {

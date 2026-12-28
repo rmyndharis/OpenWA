@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { messageApi } from '../services/api';
+import { messageApi, sessionApi } from '../services/api';
 import { applyOwnReaction, patchMatchingMessage, toggleOwnReaction, type ChatMessageView } from '../utils/chatMessages';
 import { isUncertainSendOutcome, mintIdempotencyKey, shouldRetainRetryKey } from '../utils/composerSend';
 import { useToastActions } from './useToast';
@@ -223,6 +223,23 @@ export function useChatMessageActions({
     [selectedSessionId, activeChatId, showErrorToast, showWarningToast, syncScopedPrompts, t],
   );
 
+  // The cached thread is not read again while it is open or soon after, so its row says that the file is there.
+  const handleStoreMedia = useCallback(
+    async (messageId: string) => {
+      const chatId = activeChatId ?? '';
+      const media = await sessionApi.storeMessageMedia(selectedSessionId, chatId, messageId);
+      updateCachedMessages(queryClient, messagesQueryKey(selectedSessionId, chatId), list =>
+        patchMatchingMessage(list, messageId, m =>
+          m.metadata?.media?.omitted
+            ? { ...m, metadata: { ...m.metadata, media: { ...media, omitted: true, stored: true } } }
+            : m,
+        ),
+      );
+      return media;
+    },
+    [selectedSessionId, activeChatId, queryClient],
+  );
+
   const activeScope = selectedSessionId && activeChatId ? `${selectedSessionId}\u0000${activeChatId}` : '';
   const buttonPromptState = (activeScope ? scopedButtonPrompts.get(activeScope) : undefined) ?? EMPTY_BUTTON_PROMPTS;
 
@@ -235,6 +252,7 @@ export function useChatMessageActions({
     handleReactMessage,
     handleDeleteMessage,
     handleClickButton,
+    handleStoreMedia,
     buttonPromptState,
     getButtonPromptState,
   };

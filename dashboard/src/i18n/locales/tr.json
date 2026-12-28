@@ -83,7 +83,14 @@
       "callVideo": "Görüntülü arama",
       "callVideoMissed": "Cevapsız görüntülü arama",
       "omitted": "Medya",
-      "image": "Görsel"
+      "image": "Görsel",
+      "refused": {
+        "gone": "Bu dosya artık WhatsApp'ta yok",
+        "tooLarge": "Bu dosya ağ geçidinin boyut sınırını aşıyor",
+        "setting": "Ağ geçidinin bir ayarı bu dosyaya izin vermiyor: {{setting}}",
+        "unknown": "Oturumda bu mesaj yok, bu yüzden dosyası alınamıyor",
+        "later": "Dosya alınamadı. Tekrar denemek için dokunun."
+      }
     },
     "noSessionsTitle": "Bağlı oturum yok",
     "noSessionsDesc": "Sohbet özelliğini kullanmak için lütfen önce <1>Oturumlar</1> menüsünden bir WhatsApp oturumu bağlayın.",

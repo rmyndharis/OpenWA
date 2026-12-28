@@ -85,7 +85,14 @@
       "callVideo": "Chamada de vídeo",
       "callVideoMissed": "Chamada de vídeo perdida",
       "omitted": "Mídia",
-      "image": "Imagem"
+      "image": "Imagem",
+      "refused": {
+        "gone": "O WhatsApp não tem mais este arquivo",
+        "tooLarge": "Este arquivo excede o limite de tamanho do gateway",
+        "setting": "Uma configuração do gateway não permite este arquivo: {{setting}}",
+        "unknown": "A sessão não tem esta mensagem, então não é possível obter o arquivo",
+        "later": "Não foi possível obter o arquivo. Toque para tentar novamente."
+      }
     },
     "noSessionsTitle": "Nenhuma sessão conectada",
     "noSessionsDesc": "Conecte primeiro uma sessão do WhatsApp no menu <1>Sessões</1> para usar o chat.",

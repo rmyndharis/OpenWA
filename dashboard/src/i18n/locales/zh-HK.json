@@ -83,7 +83,14 @@
       "callVideo": "視像通話",
       "callVideoMissed": "未接視像通話",
       "omitted": "媒體",
-      "image": "圖片"
+      "image": "圖片",
+      "refused": {
+        "gone": "WhatsApp 已不再保留此檔案",
+        "tooLarge": "此檔案超出閘道的大小上限",
+        "setting": "閘道設定不允許此檔案：{{setting}}",
+        "unknown": "工作階段中沒有此訊息，因此無法取得其檔案",
+        "later": "無法取得檔案。輕按重試。"
+      }
     },
     "noSessionsTitle": "沒有已連線的工作階段",
     "noSessionsDesc": "請先從 <1>工作階段</1> 選單連線一個 WhatsApp 工作階段，才能使用聊天功能。",

@@ -236,6 +236,7 @@ const MAPPINGS = {
     Session: 'SessionResponseDto',
     SessionConfig: 'SessionConfigResponseDto',
     SessionProxy: 'SessionProxyResponseDto',
+    StoreMessageMediaResponse: 'StoreMessageMediaResponseDto',
     Webhook: 'WebhookResponseDto',
   },
 };
@@ -249,7 +250,7 @@ const MAPPINGS = {
  */
 const MINIMUM_MAPPED = {
   'sdk/javascript/src/types.ts': 130,
-  'dashboard/src/services/api.ts': 22,
+  'dashboard/src/services/api.ts': 23,
   'sdk/python/openwa/types.py': 141,
   'sdk/go': 146,
   'sdk/java': 147,

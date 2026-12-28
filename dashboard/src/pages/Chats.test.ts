@@ -274,6 +274,9 @@ const MEDIA_PATH_2 = mediaPathFor(OMITTED_MEDIA_MESSAGE_2.waMessageId as string)
 // of order — the shape in which one fetch's completion can clobber another's state.
 const mediaGates = new Map<string, Promise<void>>();
 
+// Media paths whose file the gateway does not hold: 404, until a POST there has it fetched from WhatsApp.
+const mediaNotStored = new Set<string>();
+
 /** Hold the media response for `path` until the returned release function is called. */
 function holdMedia(path: string): () => void {
   let release!: () => void;
@@ -417,6 +420,11 @@ function installFetchStub(): void {
         });
       return firstPageGate ? firstPageGate.then(firstPage) : Promise.resolve(firstPage());
     }
+    if (mediaNotStored.has(path)) {
+      if (method === 'GET') return Promise.resolve(jsonResponse({ message: 'No media stored for this message' }, 404));
+      mediaNotStored.delete(path);
+      return Promise.resolve(jsonResponse({ mimetype: 'image/jpeg', sizeBytes: 10, fetched: true }));
+    }
     // The media route answers bytes, not JSON — Content-Disposition: attachment.
     if (method === 'GET' && (path === MEDIA_PATH || path === MEDIA_PATH_2)) {
       const bytes = () => new Response(new Blob(['jpeg-bytes']), { status: 200 });
@@ -536,6 +544,7 @@ afterEach(async () => {
   queryClient = undefined;
   // A gate left held would stall the next test's fetch forever.
   mediaGates.clear();
+  mediaNotStored.clear();
   olderPageGate = null;
   sendGate = null;
   firstPageGate = null;
@@ -3809,6 +3818,28 @@ test('an omitted media bubble fetches the bytes from the per-message media route
   await waitFor(() => {
     assert.deepEqual(revokedUrls, createdUrls, 'every object URL created must be revoked');
   });
+});
+
+// The thread stays cached for minutes after its chat was closed, so what the gateway has stored since is noted in it.
+test('a picture fetched from WhatsApp is still shown when its chat is closed and opened again', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  resetFetchCalls();
+  mediaNotStored.add(MEDIA_PATH);
+  URL.createObjectURL = (): string => 'blob:fetched';
+  URL.revokeObjectURL = (): void => undefined;
+
+  const { container } = renderChats();
+  const bubble = (selector: string) => container.querySelector(`[data-wa-message-id="wamid.2"] ${selector}`);
+  fireEvent.click(await screen.findByText('Alice'));
+  await waitFor(() => assert.ok(bubble('button.message-media-omitted')));
+  fireEvent.click(bubble('button.message-media-omitted') as HTMLElement);
+  await waitFor(() => assert.ok(bubble('img.chat-image-media'), 'the picture did not show'));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+  await waitFor(() => assert.ok(!container.querySelector('.room-messages')));
+  fireEvent.click(await screen.findByText('Alice'));
+  await waitFor(() => assert.ok(bubble('img.chat-image-media'), 'the bubble is back at its marker'));
+  assert.equal(countFetchCalls('POST', MEDIA_PATH), 1);
 });
 
 test('the media viewer saves an image under its file name, not its caption', async () => {

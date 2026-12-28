@@ -2659,9 +2659,12 @@
   margin-bottom: 0.25rem;
   cursor: pointer;
   text-decoration: underline dotted;
+  text-align: start;
+  overflow-wrap: anywhere;
 }
 
-.chats-page .message-media-omitted:disabled {
+.chats-page .message-media-omitted:disabled,
+.chats-page .message-media-omitted[aria-disabled='true'] {
   cursor: default;
   text-decoration: none;
 }
@@ -2828,6 +2831,7 @@
   font-size: 0.725rem;
   color: var(--chat-meta);
   margin-top: 2px;
+  overflow-wrap: anywhere;
 }
 
 .chats-page .chat-document-action {

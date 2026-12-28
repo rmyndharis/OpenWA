@@ -85,7 +85,14 @@
       "callVideo": "Videochiamata",
       "callVideoMissed": "Videochiamata persa",
       "omitted": "Media",
-      "image": "Immagine"
+      "image": "Immagine",
+      "refused": {
+        "gone": "WhatsApp non ha più questo file",
+        "tooLarge": "Questo file supera il limite di dimensione del gateway",
+        "setting": "Un'impostazione del gateway non consente questo file: {{setting}}",
+        "unknown": "La sessione non ha questo messaggio, quindi il suo file non può essere recuperato",
+        "later": "Impossibile recuperare il file. Tocca per riprovare."
+      }
     },
     "noSessionsTitle": "Nessuna sessione connessa",
     "noSessionsDesc": "Per utilizzare la funzione chat, connetti prima una sessione WhatsApp dal menu <1>Sessioni</1>.",

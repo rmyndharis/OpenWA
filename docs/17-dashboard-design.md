@@ -472,7 +472,14 @@ description and participants), `ChatDialogs` (mute and save-contact dialogs), `C
 `ChatAvatar`, `KindIcon`, `StatusComposeModal` and `StatusMedia`. Prompt choices arrive on live
 `message.received` as top-level `buttons` and are also stored in message `metadata.buttons` so a
 reload can re-render them. Clicking still requires the prompt to be in the engine store; an evicted
-prompt 404s. A read-only key sees the choices disabled and gets no reply, react or delete actions,
+prompt 404s. A message whose file the gateway does not hold shows a button in place of it: a press
+reads the media route and, on a `404`, has the gateway fetch the file from WhatsApp with
+`POST /sessions/:sessionId/messages/:chatId/:messageId/media`. A picture, video or voice note then
+shows in its bubble and a document is saved. A refusal says why, and the button can be pressed again
+only when another try can help. For a read-only key the press reads the route and no more, and a file
+that is not there is "Media unavailable".
+
+A read-only key sees the prompt choices disabled and gets no reply, react or delete actions,
 the same as the disabled composer, no message search in the sidebar or in a chat, no New chat
 button, and of a chat's actions only its contact or group info.
 

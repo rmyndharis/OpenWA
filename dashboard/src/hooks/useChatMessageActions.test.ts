@@ -374,3 +374,72 @@ test('useChatMessageActions preserves prompt locks across room close, chat switc
   assert.equal(result.current.getButtonPromptState('wamid.bound-0'), undefined);
   assert.deepEqual(result.current.getButtonPromptState('wamid.bound-500'), { done: true, selectedId: 'ok' });
 });
+
+test('handleStoreMedia notes a fetched file on the marker of its message, and only there', async () => {
+  const { messagesQueryKey } = await import('./useChatMessages.ts');
+  const key = messagesQueryKey('sess-1', 'alice@c.us');
+  const reactions = { 'bob@c.us': '👍' };
+  const marker: ChatMessageView = {
+    ...MSG,
+    id: 'db-old',
+    waMessageId: 'wamid.old',
+    type: 'document',
+    metadata: { reactions, media: { mimetype: '', omitted: true } },
+  };
+  const held: ChatMessageView = {
+    ...MSG,
+    id: 'db-held',
+    waMessageId: 'wamid.held',
+    type: 'image',
+    metadata: { media: { mimetype: 'image/jpeg', data: 'eA==' } },
+  };
+  queryClient.setQueryDefaults(key, { gcTime: Infinity });
+  queryClient.setQueryData(key, { pages: [{ db: [marker, held], history: [] }], pageParams: [0] });
+  const rows = () => queryClient.getQueryData<{ pages: Array<{ db: ChatMessageView[] }> }>(key)?.pages[0].db ?? [];
+
+  const calls: string[] = [];
+  const answers: Array<[number, Record<string, unknown>]> = [
+    [422, { message: 'refused', code: 'REFUSED_BY_SETTING', setting: 'MESSAGE_RETENTION_DAYS' }],
+    [200, { mimetype: 'application/pdf', sizeBytes: 9, filename: 'a.pdf', fetched: true }],
+    [200, { mimetype: 'image/jpeg', sizeBytes: 1, fetched: false }],
+  ];
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push(`${init?.method} ${new URL(String(input), 'http://localhost').pathname}`);
+    const [status, body] = answers.shift() ?? [500, {}];
+    return Promise.resolve(
+      new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }),
+    );
+  }) as typeof fetch;
+  const { result } = renderActions();
+
+  // A refusal reaches the caller with the setting it names, and leaves the message as it was.
+  await rtl.act(async () => {
+    await assert.rejects(result.current.handleStoreMedia('wamid.old'), {
+      status: 422,
+      setting: 'MESSAGE_RETENTION_DAYS',
+    });
+  });
+  assert.deepEqual(rows(), [marker, held]);
+
+  await rtl.act(async () => {
+    await result.current.handleStoreMedia('wamid.old');
+  });
+  const { media, ...others } = rows()[0].metadata ?? {};
+  assert.equal(media?.stored, true);
+  assert.equal(media?.omitted, true);
+  assert.equal(media?.filename, 'a.pdf');
+  assert.equal(media?.sizeBytes, 9);
+  assert.deepEqual(others, { reactions });
+
+  // A message whose bytes the list got meanwhile keeps them.
+  await rtl.act(async () => {
+    await result.current.handleStoreMedia('wamid.held');
+  });
+  assert.deepEqual(rows()[1], held);
+  const chat = `/api/sessions/sess-1/messages/${encodeURIComponent('alice@c.us')}`;
+  assert.deepEqual(calls, [
+    `POST ${chat}/wamid.old/media`,
+    `POST ${chat}/wamid.old/media`,
+    `POST ${chat}/wamid.held/media`,
+  ]);
+});

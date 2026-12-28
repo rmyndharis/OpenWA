@@ -1,0 +1,320 @@
+// A click on a message whose file the gateway does not hold: its media route answers 404, a key that may write has the
+// gateway fetch the file from WhatsApp (POST on the same path), and the file is read again and shown. A fetch that is
+// refused says why in the bubble, and only one that can still succeed can be pressed again.
+import '../../test-helpers/register-hooks.ts';
+import { test, before, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { createElement, createRef, useState } from 'react';
+import type { Chat } from '../../services/api.ts';
+import type { ChatMessageView } from '../../utils/chatMessages.ts';
+
+type RTL = typeof import('@testing-library/react');
+
+let rtl: RTL;
+let ChatThread: typeof import('./ChatThread.tsx').default;
+let RoleProvider: typeof import('../RoleProvider.tsx').RoleProvider;
+let sessionApi: typeof import('../../services/api.ts').sessionApi;
+
+before(async () => {
+  const { installJsdomGlobals } = await import('../../test-helpers/jsdom.ts');
+  await installJsdomGlobals();
+  const { i18nReady } = await import('../../i18n/index.ts');
+  await i18nReady;
+  rtl = await import('@testing-library/react');
+  ({ RoleProvider } = await import('../RoleProvider.tsx'));
+  ({ sessionApi } = await import('../../services/api.ts'));
+  ({ default: ChatThread } = await import('./ChatThread.tsx'));
+});
+
+const CHAT: Chat = {
+  id: '15551234567@c.us',
+  name: 'Alice',
+  isGroup: false,
+  kind: 'individual',
+  unreadCount: 0,
+  timestamp: 1_700_000_000,
+  archived: false,
+  pinned: false,
+  muted: false,
+};
+const PATH = `/api/sessions/s1/messages/${encodeURIComponent(CHAT.id)}/wamid.old/media`;
+
+/** A message known from the chat history alone: the list has neither the type nor the name of its file. */
+const fromHistory = (type: ChatMessageView['type']): ChatMessageView => ({
+  id: 'wamid.old',
+  waMessageId: 'wamid.old',
+  chatId: CHAT.id,
+  from: CHAT.id,
+  to: 'me',
+  body: '',
+  type,
+  direction: 'incoming',
+  timestamp: 1_700_000_000,
+  createdAt: new Date(1_700_000_000_000).toISOString(),
+  metadata: { media: { mimetype: '', omitted: true } },
+});
+
+const json = (status: number, body: Record<string, unknown> = {}): Response =>
+  new Response(JSON.stringify({ statusCode: status, message: 'refused', ...body }), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+const file = (): Response => new Response(new Blob(['x']), { status: 200 });
+const NOT_STORED = () => json(404);
+
+type Answer = () => Response | Promise<Response>;
+
+let calls: string[];
+let saved: string[];
+const originals = { fetch: globalThis.fetch, create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+
+/** Answer the requests one after the other; one past the last fails the test that made it. */
+function serve(...answers: Answer[]): void {
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push(`${init?.method ?? 'GET'} ${new URL(String(input), 'http://localhost').pathname}`);
+    const answer = answers.shift();
+    return answer ? Promise.resolve().then(answer) : Promise.reject(new TypeError('no more answers'));
+  }) as typeof fetch;
+}
+
+beforeEach(() => {
+  calls = [];
+  saved = [];
+  URL.createObjectURL = () => 'blob:file';
+  URL.revokeObjectURL = () => {};
+  Object.defineProperty(window.HTMLAnchorElement.prototype, 'click', {
+    configurable: true,
+    value(this: HTMLAnchorElement) {
+      saved.push(this.download);
+    },
+  });
+});
+
+afterEach(() => {
+  rtl.cleanup();
+  globalThis.fetch = originals.fetch;
+  URL.createObjectURL = originals.create;
+  URL.revokeObjectURL = originals.revoke;
+  delete (window.HTMLAnchorElement.prototype as { click?: unknown }).click;
+  window.sessionStorage.removeItem('openwa_user_role');
+  window.sessionStorage.removeItem('openwa_api_key_id');
+});
+
+const noop = () => {};
+const containerRef = createRef<HTMLDivElement>();
+
+/** The thread with a page that keeps its message: a file stored on request is noted on the message's media. */
+function Page({ message: listed }: { message: ChatMessageView }) {
+  const [message, setMessage] = useState(listed);
+  return createElement(ChatThread, {
+    sessionId: 's1',
+    activeChat: CHAT,
+    messages: [message],
+    loadingMessages: false,
+    messagesError: false,
+    messagesContainerRef: containerRef,
+    hasMoreMessages: false,
+    loadingOlderMessages: false,
+    onLoadOlderMessages: noop,
+    onMediaLoad: noop,
+    measureMedia: noop,
+    onOpenImage: noop,
+    onReply: noop,
+    onReact: noop,
+    onDelete: noop,
+    onClickButton: async () => {},
+    onStoreMedia: async messageId => {
+      const media = await sessionApi.storeMessageMedia('s1', CHAT.id, messageId);
+      setMessage({ ...message, metadata: { media: { ...media, omitted: true, stored: true } } });
+      return media;
+    },
+  });
+}
+
+function renderThread(message: ChatMessageView, role: 'operator' | 'viewer' = 'operator'): HTMLElement {
+  window.sessionStorage.setItem('openwa_user_role', role);
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-a');
+  return rtl.render(createElement(RoleProvider, null, createElement(Page, { message }))).container;
+}
+
+const marker = (container: HTMLElement) => container.querySelector('button.message-media-omitted') as HTMLButtonElement;
+/** Whether a press on it does nothing. It is not `disabled`, which would take the keyboard off it. */
+const inert = (container: HTMLElement) => marker(container).getAttribute('aria-disabled') === 'true';
+const waitFor = (check: () => void) => rtl.waitFor(check, { timeout: 10_000 });
+
+test('a picture the gateway does not hold is fetched from WhatsApp and shown in its bubble', async () => {
+  let stored!: (answer: Response) => void;
+  serve(NOT_STORED, () => new Promise(resolve => (stored = resolve)), file);
+  const container = renderThread(fromHistory('image'));
+  rtl.fireEvent.click(marker(container));
+  // A second click while the first one runs starts nothing, whichever of its requests is under way.
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.deepEqual(calls, [`GET ${PATH}`, `POST ${PATH}`]));
+  assert.ok(inert(container), 'the bubble can be pressed while its file is fetched');
+  assert.equal(marker(container).getAttribute('aria-busy'), 'true');
+  assert.ok(marker(container).querySelector('.animate-spin'), 'the bubble shows no progress');
+  rtl.fireEvent.click(marker(container));
+
+  stored(json(200, { mimetype: 'image/jpeg', sizeBytes: 1, fetched: true }));
+  const picture = await rtl.waitFor(
+    () => {
+      const found = container.querySelector('img.chat-image-media');
+      assert.ok(found, 'the picture did not show in the thread');
+      return found;
+    },
+    { timeout: 10_000 },
+  );
+  assert.equal(picture.getAttribute('src'), 'blob:file');
+  assert.deepEqual(calls, [`GET ${PATH}`, `POST ${PATH}`, `GET ${PATH}`]);
+  assert.deepEqual(saved, [], 'the picture was saved as a file instead');
+});
+
+test('a document is saved under the name the gateway answers, which its card shows from then on', async () => {
+  serve(
+    NOT_STORED,
+    () => json(200, { mimetype: 'application/pdf', sizeBytes: 2_500_000, filename: 'invoice.pdf', fetched: true }),
+    file,
+    file,
+  );
+  const container = renderThread(fromHistory('document'));
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.deepEqual(saved, ['invoice.pdf']));
+  await waitFor(() => assert.equal(inert(container), false));
+  assert.equal(container.querySelector('.chat-document-title')?.textContent, 'invoice.pdf');
+  assert.equal(container.querySelector('.chat-document-meta')?.textContent, '2.4 MB • PDF');
+
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.deepEqual(saved, ['invoice.pdf', 'invoice.pdf']));
+  assert.deepEqual(calls, [`GET ${PATH}`, `POST ${PATH}`, `GET ${PATH}`, `GET ${PATH}`]);
+});
+
+test('a preview whose archived file is missing shows the picture once it is fetched again', async () => {
+  serve(NOT_STORED, NOT_STORED, () => json(200, { mimetype: 'image/jpeg', fetched: true }), file);
+  const container = renderThread({
+    ...fromHistory('image'),
+    mediaPath: 'chat-media/s1/old.jpg',
+    metadata: { media: { mimetype: 'image/jpeg', omitted: true, archived: true } },
+  });
+  // The preview reads its file by itself, finds none and leaves the button.
+  await waitFor(() => assert.ok(marker(container)));
+  assert.deepEqual(calls, [`GET ${PATH}`]);
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.ok(container.querySelector('img.chat-image-media'), 'the picture did not show'));
+  assert.deepEqual(calls.slice(1), [`GET ${PATH}`, `POST ${PATH}`, `GET ${PATH}`]);
+  assert.deepEqual(saved, []);
+});
+
+const LATER = "Couldn't fetch the file. Tap to retry.";
+const REFUSALS: Array<[name: string, answer: Answer, text: string, again: boolean]> = [
+  ['a file WhatsApp deleted', () => json(404, { code: 'MEDIA_GONE' }), 'WhatsApp no longer has this file', false],
+  [
+    'a message the session does not have',
+    () => json(404),
+    "The session doesn't have this message, so its file can't be fetched",
+    false,
+  ],
+  ['a file over the cap', () => json(413), "This file is over the gateway's size limit", false],
+  [
+    'a file a setting refuses',
+    () => json(422, { code: 'REFUSED_BY_SETTING', setting: 'MESSAGE_RETENTION_DAYS' }),
+    "A gateway setting doesn't allow this file: MESSAGE_RETENTION_DAYS",
+    false,
+  ],
+  ['a session that is not started', () => json(400), LATER, true],
+  ['a session that is not ready', () => json(409), LATER, true],
+  ['a request over the rate limit', () => json(429), LATER, true],
+  ['a download that failed', () => json(503), LATER, true],
+  ['a proxy that gave up', () => new Response('<html></html>', { status: 504 }), LATER, true],
+  ['a gateway that cannot be reached', () => Promise.reject(new TypeError('fetch failed')), LATER, true],
+];
+
+for (const [name, answer, text, again] of REFUSALS) {
+  test(`${name}: the bubble says so and ${again ? 'can be pressed again' : 'offers no second try'}`, async () => {
+    serve(NOT_STORED, answer);
+    const container = renderThread(fromHistory('voice'));
+    rtl.fireEvent.click(marker(container));
+    await waitFor(() => assert.equal(marker(container).textContent, `📎 ${text}`));
+    assert.equal(inert(container), !again);
+    if (!again) rtl.fireEvent.click(marker(container));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(calls, [`GET ${PATH}`, `POST ${PATH}`]);
+    assert.equal(marker(container).getAttribute('aria-live'), 'polite', 'the outcome is not announced');
+  });
+}
+
+test('a document says in place of its size why its file cannot come, and draws no download mark', async () => {
+  serve(NOT_STORED, () => json(404, { code: 'MEDIA_GONE' }));
+  const container = renderThread(fromHistory('document'));
+  assert.ok(marker(container).querySelector('.chat-document-action svg'));
+  assert.equal(container.querySelector('.chat-document-title')?.textContent, 'Download document');
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() =>
+    assert.equal(container.querySelector('.chat-document-meta')?.textContent, 'WhatsApp no longer has this file'),
+  );
+  assert.ok(!marker(container).querySelector('.chat-document-action svg'), 'the card still draws a download mark');
+  assert.equal(container.querySelector('.chat-document-title')?.textContent, 'Document');
+  assert.ok(inert(container));
+});
+
+test('the keyboard stays on the button while the file is fetched, and on its message once the picture is there', async () => {
+  let stored!: (answer: Response) => void;
+  serve(NOT_STORED, () => new Promise(resolve => (stored = resolve)), file);
+  const container = renderThread(fromHistory('image'));
+  marker(container).focus();
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.equal(calls.length, 2));
+  assert.equal(marker(container).disabled, false, 'a browser takes the focus off a disabled button');
+  assert.ok(document.activeElement?.matches('button.message-media-omitted'));
+
+  stored(json(200, { mimetype: 'image/jpeg', fetched: true }));
+  await waitFor(() => assert.ok(container.querySelector('img.chat-image-media')));
+  assert.ok(document.activeElement?.matches('[data-roving-message]'), 'the focus fell to the page');
+});
+
+test('a fetch that failed is asked for again by the next click', async () => {
+  serve(
+    NOT_STORED,
+    () => json(503),
+    NOT_STORED,
+    () => json(200, { mimetype: 'image/jpeg', fetched: true }),
+    file,
+  );
+  const container = renderThread(fromHistory('image'));
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.equal(marker(container).textContent, `📎 ${LATER}`));
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.ok(container.querySelector('img.chat-image-media')));
+  assert.deepEqual(calls.slice(2), [`GET ${PATH}`, `POST ${PATH}`, `GET ${PATH}`]);
+});
+
+test('a read-only key asks for no fetch and keeps its note', async () => {
+  serve(NOT_STORED);
+  const container = renderThread(fromHistory('image'), 'viewer');
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.equal(marker(container).textContent, '📎 Media unavailable'));
+  assert.deepEqual(calls, [`GET ${PATH}`]);
+  assert.equal(inert(container), false);
+});
+
+test('only a 404 has the file fetched from WhatsApp', async () => {
+  serve(() => json(500));
+  const container = renderThread(fromHistory('image'));
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.equal(marker(container).textContent, `📎 ${LATER}`));
+  assert.deepEqual(calls, [`GET ${PATH}`]);
+});
+
+test('no fetch is asked for under another key than the one that was clicked with', async () => {
+  let answer!: (response: Response) => void;
+  serve(
+    () => new Promise(resolve => (answer = resolve)),
+    () => json(200, { mimetype: 'image/jpeg', fetched: true }),
+  );
+  const container = renderThread(fromHistory('image'));
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.ok(answer));
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-b');
+  answer(NOT_STORED());
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(calls, [`GET ${PATH}`]);
+});
