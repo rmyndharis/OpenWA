@@ -1817,6 +1817,9 @@ cleared on revoke, and this route answers `404` for it.
 This route serves what is stored and never asks WhatsApp. For a message whose file is not stored, the `POST` on the
 same path fetches it.
 
+On whatsapp-web.js a message from before WhatsApp moved the chat of its contact to the lid is stored under an id that
+names the phone number, and has one that names the lid by now. Both routes on this path take either.
+
 **Auth:** API key
 
 **Path parameters**

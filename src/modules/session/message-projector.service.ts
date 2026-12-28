@@ -2,7 +2,7 @@ import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.
 import { Injectable, OnModuleDestroy, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { Session } from './entities/session.entity';
 import { Message } from '../message/entities/message.entity';
 import { EngineRegistry } from '../../engine/engine-registry.service';
@@ -593,10 +593,17 @@ export class MessageProjector implements OnModuleDestroy {
    * be made again. The row is noted as a request's (see REQUESTED_ROW): a live delivery of the message, still on
    * its way as its file is downloaded or its hooks run, or handed over again after a restart, loses its insert to the
    * row and is no repeat.
+   *
+   * `storedIds`: the ids the message can have a row under, which then stays the only one.
    */
-  async storeOnRequest(id: string, engine: IWhatsAppEngine, message: IncomingMessage): Promise<void> {
+  async storeOnRequest(
+    id: string,
+    engine: IWhatsAppEngine,
+    message: IncomingMessage,
+    storedIds = [message.id],
+  ): Promise<void> {
     const isOwnedLive = (): boolean => this.engines.isLive(id, engine) && nodeOwnsSession(this.ownership, id);
-    if (await this.messageRepository.existsBy({ sessionId: id, waMessageId: message.id })) return;
+    if (await this.messageRepository.existsBy({ sessionId: id, waMessageId: In(storedIds) })) return;
     // WhatsApp answers with the text of an edit held for the message on its way, and does not say that it is one. The
     // row does: a restart loses the held edit, and hands the message over again with the text from before it.
     const held = this.inboundInFlight.get(`${id}:${message.id}`);
