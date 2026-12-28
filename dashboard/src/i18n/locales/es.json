@@ -4,6 +4,7 @@
       "title": "Conexión con el servidor perdida",
       "message": "No se puede acceder al servidor backend. Comprueba si el servidor está en ejecución."
     },
+    "noAnswer": "La puerta de enlace no respondió a tiempo.",
     "requestTimeout": "La puerta de enlace no respondió a tiempo. Es posible que el cambio se haya aplicado igualmente: compruébalo antes de volver a intentarlo."
   },
   "common": {

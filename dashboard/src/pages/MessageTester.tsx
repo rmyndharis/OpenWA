@@ -37,6 +37,7 @@ import { isUncertainSendOutcome, mintIdempotencyKey, shouldRetainRetryKey } from
 import { formatSessionStatus } from '../utils/sessionDisplay';
 import './MessageTester.css';
 import { MEDIA_UPLOAD_MAX_BYTES } from '../utils/mediaUpload';
+import { wordReadError } from '../utils/timeoutText';
 
 interface ApiResponse {
   success: boolean;
@@ -968,7 +969,7 @@ export function MessageTester() {
         <div className="error-banner" role="alert">
           <AlertCircle size={20} />
           <span className="error-banner-text">
-            {t('dashboard.loadError')}: {sessionsError.message}
+            {t('dashboard.loadError')}: {wordReadError(sessionsError.message, t)}
           </span>
         </div>
       )}
@@ -1576,7 +1577,7 @@ export function MessageTester() {
                   <div className="detail-row">
                     <span className="detail-label">{t('messageTester.response.error')}</span>
                     <span className="detail-value" style={{ color: 'var(--error-text)' }}>
-                      {response.error}
+                      {wordReadError(response.error, t)}
                     </span>
                   </div>
                 )}
@@ -1597,7 +1598,7 @@ export function MessageTester() {
                     <ul className="detail-value">
                       {response.groups.failures.map(failure => (
                         <li key={failure.id}>
-                          <strong>{failure.name}</strong>: {failure.error}
+                          <strong>{failure.name}</strong>: {wordReadError(failure.error, t)}
                         </li>
                       ))}
                     </ul>

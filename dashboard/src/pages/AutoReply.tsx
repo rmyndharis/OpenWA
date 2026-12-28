@@ -17,6 +17,7 @@ import { captionLength } from '../utils/bulkMedia';
 import { conditionSummary } from '../utils/enumLabels';
 import { normalizePhoneText } from '../utils/phone';
 import { filtersIncomplete } from '../utils/webhookFilters';
+import { wordReadError } from '../utils/timeoutText';
 import { FilterBuilder } from '../components/FilterBuilder';
 import { Modal } from '../components/Modal';
 import { PageHeader } from '../components/PageHeader';
@@ -214,7 +215,7 @@ export function AutoReplyPage() {
   const placeholder = (): { title: string; text: string; failed?: true } | null => {
     if (sessions.length === 0) {
       return sessionsError
-        ? { failed: true, title: t('dashboard.loadError'), text: sessionsError.message }
+        ? { failed: true, title: t('dashboard.loadError'), text: wordReadError(sessionsError.message, t) }
         : { title: t('templates.empty.noSessionsTitle'), text: t('autoReply.empty.noSessions') };
     }
     if (rules.length > 0) return null;
@@ -224,7 +225,7 @@ export function AutoReplyPage() {
     if (rulesError) {
       // A key whose role allows rules can be refused for another reason, which only the gateway knows.
       const title = rulesError.status === 403 ? 'autoReply.empty.forbiddenTitle' : 'autoReply.empty.loadErrorTitle';
-      return { failed: true, title: t(title), text: rulesError.message };
+      return { failed: true, title: t(title), text: wordReadError(rulesError.message, t) };
     }
     return { title: t('autoReply.empty.title'), text: t('autoReply.empty.description') };
   };

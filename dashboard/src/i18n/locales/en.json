@@ -4,6 +4,7 @@
       "title": "Server Connection Lost",
       "message": "The backend server is unreachable. Please check if the server is running."
     },
+    "noAnswer": "The gateway did not answer in time.",
     "requestTimeout": "The gateway did not answer in time. A change may still have been applied: check before trying again."
   },
   "common": {

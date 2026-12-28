@@ -4,6 +4,7 @@
       "title": "Koneksi Server Terputus",
       "message": "Server backend tidak dapat dijangkau. Pastikan server sedang berjalan."
     },
+    "noAnswer": "Gateway tidak menjawab tepat waktu.",
     "requestTimeout": "Gateway tidak menjawab tepat waktu. Perubahan mungkin tetap telah diterapkan: periksa sebelum mencoba lagi."
   },
   "common": {

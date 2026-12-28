@@ -60,6 +60,7 @@ import {
   toDateTimeLocal,
   type ApiKeyDraft,
 } from '../utils/sessionScope';
+import { wordReadError } from '../utils/timeoutText';
 import './ApiKeys.css';
 
 const roleNames = ['admin', 'operator', 'viewer'] as const;
@@ -1133,7 +1134,7 @@ export function ApiKeys() {
               ) : (
                 <>
                   <h3>{t('apiKeys.empty.loadErrorTitle')}</h3>
-                  <p>{apiKeysError.message}</p>
+                  <p>{wordReadError(apiKeysError.message, t)}</p>
                 </>
               )}
             </div>

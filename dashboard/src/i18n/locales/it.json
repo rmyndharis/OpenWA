@@ -4,6 +4,7 @@
       "title": "Connessione al server persa",
       "message": "Il server backend non è raggiungibile. Verifica che il server sia in esecuzione."
     },
+    "noAnswer": "Il gateway non ha risposto in tempo.",
     "requestTimeout": "Il gateway non ha risposto in tempo. Una modifica potrebbe comunque essere stata applicata: controlla prima di riprovare."
   },
   "common": {

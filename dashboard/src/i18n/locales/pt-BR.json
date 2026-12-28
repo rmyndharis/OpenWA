@@ -4,6 +4,7 @@
       "title": "Conexão com o servidor perdida",
       "message": "Não foi possível acessar o servidor backend. Verifique se o servidor está em execução."
     },
+    "noAnswer": "O gateway não respondeu a tempo.",
     "requestTimeout": "O gateway não respondeu a tempo. Uma alteração pode ter sido aplicada mesmo assim: verifique antes de tentar novamente."
   },
   "common": {

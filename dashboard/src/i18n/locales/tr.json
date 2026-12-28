@@ -4,6 +4,7 @@
       "title": "Sunucu Bağlantısı Kesildi",
       "message": "Arka uç sunucusuna ulaşılamıyor. Lütfen sunucunun çalışıp çalışmadığını kontrol edin."
     },
+    "noAnswer": "Ağ geçidi zamanında yanıt vermedi.",
     "requestTimeout": "Ağ geçidi zamanında yanıt vermedi. Bir değişiklik yine de uygulanmış olabilir: tekrar denemeden önce kontrol edin."
   },
   "common": {
