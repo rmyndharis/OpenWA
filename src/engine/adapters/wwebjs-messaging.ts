@@ -124,6 +124,19 @@ export function wwebjsAckToDeliveryStatus(ack: number): DeliveryStatus {
   return 'pending';
 }
 
+/** The place a location message names. One without coordinates names none. */
+export function wwebjsLocation(msg: Message): IncomingMessage['location'] {
+  const place = msg.type === MessageTypes.LOCATION ? msg.location : undefined;
+  if (place?.latitude == null || place.longitude == null) return undefined;
+  return {
+    latitude: Number(place.latitude),
+    longitude: Number(place.longitude),
+    description: place.description || undefined,
+    address: place.address || undefined,
+    url: place.url || undefined,
+  };
+}
+
 /**
  * Extract call detail from a whatsapp-web.js `call_log` message, or `undefined` for any other type.
  * The public Message wrapper doesn't expose call fields, so we read them off the raw `_data`. An
@@ -2123,15 +2136,8 @@ export class WwebjsMessaging {
     if (call) out.call = call;
     // Mirror the live handler's location + quoted-message enrichment so history renders identically —
     // buildIncomingMessageBase sets type='location' but no coordinates, and never resolves quotes.
-    if (msg.type === MessageTypes.LOCATION && msg.location) {
-      out.location = {
-        latitude: Number(msg.location.latitude),
-        longitude: Number(msg.location.longitude),
-        description: msg.location.description || undefined,
-        address: msg.location.address || undefined,
-        url: msg.location.url || undefined,
-      };
-    }
+    const location = wwebjsLocation(msg);
+    if (location) out.location = location;
     if (msg.hasQuotedMsg) {
       try {
         const quoted = await msg.getQuotedMessage();

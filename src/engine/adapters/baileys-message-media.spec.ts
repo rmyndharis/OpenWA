@@ -239,6 +239,20 @@ describe('downloading the file of a message found on Baileys', () => {
     });
   });
 
+  it('reports no place for a message whose place has no coordinates', async () => {
+    const { events } = wire([]);
+    const nowhere = { locationMessage: { jpegThumbnail: 'AAAA' } };
+
+    const plain = await events.mapMessage(stored('PLAIN', nowhere), 'locationMessage');
+    const header = { buttonsMessage: { contentText: 'Pick one', ...nowhere } };
+    const above = await events.mapMessage(stored('ABOVE', header), 'buttonsMessage');
+
+    expect(plain).toMatchObject({ type: 'location' });
+    expect(plain.location).toBeUndefined();
+    expect(above).toMatchObject({ type: 'text', body: 'Pick one' });
+    expect(above.location).toBeUndefined();
+  });
+
   it('refuses a static address on a host that is not of WhatsApp, and fetches nothing', async () => {
     const { download, downloadMediaMessage } = await found({
       imageMessage: { mimetype: 'image/jpeg', fileLength: 3, staticUrl: 'https://example.com/file.enc' },

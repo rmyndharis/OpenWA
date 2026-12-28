@@ -26,7 +26,12 @@ import {
   type RawMessageFields,
   wwebjsBody,
 } from './message-mapper';
-import { extractWwebjsCall, plannedInboundDownload, wwebjsAckToDeliveryStatus } from './wwebjs-messaging';
+import {
+  extractWwebjsCall,
+  plannedInboundDownload,
+  wwebjsAckToDeliveryStatus,
+  wwebjsLocation,
+} from './wwebjs-messaging';
 import { admitInboundSafely, inboundMediaTimeoutMs, withInboundDownloadTimeout } from './inbound-media-cap';
 import { type WwebjsEngineHost, ownEdits } from './wwebjs-host';
 import { inboundLatenessReporter } from './wwebjs-inbound-lateness';
@@ -624,15 +629,8 @@ function lookupWithin<T>(host: WwebjsEngineHost, msgId: string, what: string, ca
 
 /** The coordinates of a location and the detail of a call log, which the synchronous base leaves out. */
 function addLocationAndCall(msg: Message, message: IncomingMessage): void {
-  if (msg.type === MessageTypes.LOCATION && msg.location) {
-    message.location = {
-      latitude: Number(msg.location.latitude),
-      longitude: Number(msg.location.longitude),
-      description: msg.location.description || undefined,
-      address: msg.location.address || undefined,
-      url: msg.location.url || undefined,
-    };
-  }
+  const location = wwebjsLocation(msg);
+  if (location) message.location = location;
   // Surface call-log detail on the live path too (getChatHistory already does this), so a missed/
   // video incoming call renders a labeled bubble instead of a generic "Call".
   const call = extractWwebjsCall(msg);
