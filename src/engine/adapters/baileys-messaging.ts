@@ -27,6 +27,7 @@ import {
   MessageResult,
   MessageType,
   PollInput,
+  InteractiveButton,
   Product,
   Quotable,
 } from '../interfaces/whatsapp-engine.interface';
@@ -1285,6 +1286,26 @@ export class BaileysMessaging {
       await this.quoteOption(contact.quotedMessageId, socket),
       socket,
     );
+  }
+
+  async sendInteractiveMessage(chatId: string, text: string, buttons: InteractiveButton[]): Promise<MessageResult> {
+    const socket = this.ensureReadyToSend();
+    this.assertRecipientForm(chatId);
+    if (!['user', 'lid'].includes(parseWaId(chatId).kind)) {
+      throw markNothingSent(new BadRequestException('Interactive messages are supported only in individual chats.'));
+    }
+    // A copy action can accompany quick replies as a copy card, rather than mixing CTA and reply
+    // buttons (which WhatsApp Web refuses). The body retains the code for devices that cannot display it.
+    const copy = buttons.find(button => button.type === 'cta_copy');
+    const hasReplies = buttons.some(button => button.type === 'quick_reply');
+    const nativeFlow =
+      copy && hasReplies
+        ? {
+            limitedTimeOffer: { text: copy.text, copyCode: copy.code },
+            buttons: buttons.filter(button => button.type !== 'cta_copy'),
+          }
+        : { buttons };
+    return this.sendContent(chatId, { interactive: { body: text, nativeFlow } }, undefined, socket);
   }
 
   async sendPollMessage(chatId: string, poll: PollInput): Promise<MessageResult> {

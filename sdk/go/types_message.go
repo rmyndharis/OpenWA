@@ -133,6 +133,31 @@ type SendTemplateRequest struct {
 	LinkPreview *bool `json:"linkPreview,omitempty"`
 }
 
+// InteractiveButtonType identifies an outbound native-flow control.
+type InteractiveButtonType string
+
+const (
+	InteractiveQuickReply InteractiveButtonType = "quick_reply"
+	InteractiveCopyCode   InteractiveButtonType = "cta_copy"
+	InteractiveURL        InteractiveButtonType = "cta_url"
+)
+
+// InteractiveButton uses id for quick_reply, code for cta_copy, or url for cta_url.
+type InteractiveButton struct {
+	Type InteractiveButtonType `json:"type"`
+	Text string                `json:"text"`
+	ID   string                `json:"id,omitempty"`
+	Code string                `json:"code,omitempty"`
+	URL  string                `json:"url,omitempty"`
+}
+
+// SendInteractiveRequest sends buttons to an individual chat (Baileys only).
+type SendInteractiveRequest struct {
+	ChatID  string              `json:"chatId"`
+	Text    string              `json:"text"`
+	Buttons []InteractiveButton `json:"buttons"`
+}
+
 // SendPollRequest sends a native WhatsApp poll. Options holds the choices to
 // vote on (WhatsApp allows between 2 and 12).
 type SendPollRequest struct {

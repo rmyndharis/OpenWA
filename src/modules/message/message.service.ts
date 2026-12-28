@@ -29,6 +29,7 @@ import {
   AlbumResponseDto,
 } from './dto';
 import { SendTemplateMessageDto } from './dto/send-template.dto';
+import { SendInteractiveMessageDto } from './dto/send-interactive.dto';
 import { ReplyMessageDto, ClickButtonDto } from './dto/message-actions.dto';
 import { Message, MessageDirection } from './entities/message.entity';
 import { updateMessageMetadata } from './message-metadata';
@@ -387,6 +388,10 @@ export class MessageService implements PluginMessagePort {
     dto: { chatId: string; contactName: string; contactNumber: string; quotedMessageId?: string },
   ): Promise<MessageResponseDto> {
     return this.sender.sendContact(sessionId, dto);
+  }
+
+  sendInteractive(sessionId: string, dto: SendInteractiveMessageDto): Promise<MessageResponseDto> {
+    return this.sender.sendInteractive(sessionId, dto);
   }
 
   sendPoll(

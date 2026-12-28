@@ -628,6 +628,20 @@ export interface SendContactPayload {
   contactNumber: string;
 }
 
+export interface InteractiveButtonPayload {
+  type: 'quick_reply' | 'cta_copy' | 'cta_url';
+  text: string;
+  id?: string;
+  code?: string;
+  url?: string;
+}
+
+export interface SendInteractivePayload {
+  chatId: string;
+  text: string;
+  buttons: InteractiveButtonPayload[];
+}
+
 export interface SendPollPayload {
   chatId: string;
   name: string;
@@ -1736,6 +1750,12 @@ export const messageApi = {
       headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ chatId, ...payload }),
       timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+    }),
+  sendInteractive: (sessionId: string, data: SendInteractivePayload, idempotencyKey?: string) =>
+    request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-interactive`, {
+      method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
+      body: JSON.stringify(data),
     }),
   sendPoll: (sessionId: string, data: SendPollPayload, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-poll`, {

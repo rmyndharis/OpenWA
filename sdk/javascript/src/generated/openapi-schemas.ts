@@ -628,6 +628,14 @@ export interface HealthCheckResponseDto {
   version?: string;
 }
 
+export interface InteractiveButtonDto {
+  type: 'quick_reply' | 'cta_copy' | 'cta_url';
+  text: string;
+  id?: string;
+  code?: string;
+  url?: string;
+}
+
 export interface JoinGroupDto {
   inviteCode: string;
 }
@@ -921,6 +929,12 @@ export interface SendImageStatusDto {
   image: StatusMediaInput;
   caption?: string;
   recipients?: string[];
+}
+
+export interface SendInteractiveMessageDto {
+  chatId: string;
+  text: string;
+  buttons: InteractiveButtonDto[];
 }
 
 export interface SendLocationDto {

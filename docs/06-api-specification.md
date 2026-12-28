@@ -1441,7 +1441,7 @@ A `chatId` (and `fromChatId` / `toChatId` on `forward`) in a send or message-act
 
 #### Idempotent sends
 
-The single-recipient send routes (`send-text`, `send-template`, `send-image`, `send-album`, `send-video`, `send-audio`, `send-document`, `send-location`, `send-contact`, `send-sticker`, `send-poll`, `reply`, `forward`, `click-button`), the four status posts (`POST /api/sessions/:sessionId/status/send-text`, `send-image`, `send-video`, `send-voice`), and group creation (`POST /api/sessions/:sessionId/groups`) accept an optional `Idempotency-Key` request header, so a client can retry after a timeout or a dropped connection without sending or creating twice. Without the header nothing changes. The catalog send (`POST /api/sessions/:sessionId/messages/send-product`) ignores the header, so a retry of it sends again.
+The single-recipient send routes (`send-text`, `send-interactive`, `send-template`, `send-image`, `send-album`, `send-video`, `send-audio`, `send-document`, `send-location`, `send-contact`, `send-sticker`, `send-poll`, `reply`, `forward`, `click-button`), the four status posts (`POST /api/sessions/:sessionId/status/send-text`, `send-image`, `send-video`, `send-voice`), and group creation (`POST /api/sessions/:sessionId/groups`) accept an optional `Idempotency-Key` request header, so a client can retry after a timeout or a dropped connection without sending or creating twice. Without the header nothing changes. The catalog send (`POST /api/sessions/:sessionId/messages/send-product`) ignores the header, so a retry of it sends again.
 
 The key is 1-255 visible ASCII characters (a UUID works), scoped per `(sessionId, apiKeyId, idempotencyKey)` so distinct API keys on the same session do not collide (unauthenticated or default calls without an API key id share `""`), and is held for **24 hours** from the first request. Within that window:
 
@@ -2553,6 +2553,48 @@ Send a sticker (by URL or base64; typically webp). Reuses `SendMediaMessageDto`.
 ```
 
 **Errors:** `400` media validation failure / (Baileys) media that is neither WebP nor an image that converts to one, or an animation with more than 500 frames / (whatsapp-web.js) media that is neither an image nor a video, or a video that ffmpeg refused (its reason is included; nothing was sent, the `Idempotency-Key` is freed) / a `url` that answers non-2xx or redirects to a destination blocked by SSRF protection, times out or cannot be reached / session not active / unknown body field; on Baileys, also a phone number WhatsApp reports as unregistered (nothing was sent, the `Idempotency-Key` is freed) · `401` missing/invalid API key · `403` key role below OPERATOR · `404` the `quotedMessageId` could not be resolved (see Quoted sends) · `413` base64 or downloaded media over the media cap (see §6.3) · `500` engine error · `409` conflict or engine not ready (retryable) · `501` not supported on the active engine, or (whatsapp-web.js) a sticker to a channel, `status@broadcast` or a broadcast list · `503` a `url` fetch through the session's egress proxy failed before any response, the proxy or the target at fault (retryable); on whatsapp-web.js, also when the ffmpeg of the host is missing, cannot run the video conversion, or the video sticker conversion queue is full (nothing was sent, the `Idempotency-Key` is freed, and the send breaker does not count it); on Baileys, also when the recipient lookup failed or timed out before the operation was sent (nothing reached WhatsApp, so a retry is safe), or when WhatsApp rate-limited the send (code 429: nothing was sent, the `Idempotency-Key` is freed) or timed out a query it awaits (code 408: the outcome is not proven, the key stays taken), or the connection closed before the message was written (nothing was sent, the `Idempotency-Key` is freed) · `422` the `Idempotency-Key` was already used for a different request (see [Idempotent sends](#idempotent-sends))
+
+#### POST /api/sessions/:sessionId/messages/send-interactive
+
+Send a text message with interactive controls to an individual chat using Baileys 7.3.1. This is
+experimental; recipient WhatsApp client rendering varies. It is not a Meta Business authentication template.
+whatsapp-web.js returns 501 and does not send a fallback.
+
+**Auth:** API key (OPERATOR), messages:send, chat-scoped. Supports `Idempotency-Key`.
+
+**Request body** — `SendInteractiveMessageDto`
+
+| Field   | Type                   | Required | Constraints                  | Description                                  |
+| ------- | ---------------------- | -------- | ---------------------------- | -------------------------------------------- |
+| chatId  | string                 | Yes      | max 255, individual chat JID | Target contact                               |
+| text    | string                 | Yes      | non-empty, max 4096          | Message text; include any code as a fallback |
+| buttons | InteractiveButtonDto[] | Yes      | 1–3                          | Buttons                                      |
+
+Button `type` is `quick_reply` (requires unique `id`, max 128), `cta_copy` (requires `code`, max 64),
+or `cta_url` (requires HTTPS `url`, max 2048). Every button requires a `text` label of 1–20 characters.
+Only one copy button; copy code must appear in the body so users can still read it on clients that cannot
+render the card. Quick replies and URL buttons cannot be mixed. Copy with quick replies uses a copy card
+plus native quick replies; an exact layout is not guaranteed. The gateway does not fetch CTA links.
+A reply tap is reported as the ordinary inbound message with its structured `button.id` and `button.text`.
+Copy and URL actions do not send a quick reply. No arbitrary native-flow parameters are accepted.
+
+```json
+{
+  "chatId": "212600000000@c.us",
+  "text": "Your example code: DEMO123",
+  "buttons": [
+    { "type": "cta_copy", "text": "Copy code", "code": "DEMO123" },
+    { "type": "quick_reply", "text": "Not requested", "id": "not_requested" }
+  ]
+}
+```
+
+**Response** `201`: `{ "messageId": "3EB0ABCD", "timestamp": 1719312000 }`. The engine has accepted the send;
+this does not establish that the recipient read it or that every client rendered its buttons.
+
+**Errors:** `400` invalid input, unsupported chat or unreachable recipient · `401` missing/invalid API key ·
+`403` insufficient role or chat scope · `409` engine not ready · `422` idempotency key reused for a different send ·
+`501` engine not supported · `503` transport failure.
 
 #### POST /api/sessions/:sessionId/messages/send-poll
 

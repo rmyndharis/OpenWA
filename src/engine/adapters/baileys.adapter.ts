@@ -46,6 +46,7 @@ import {
   PaginatedProducts,
   ParticipantOperationResult,
   PollInput,
+  InteractiveButton,
   Product,
   ProductQueryOptions,
   Status,
@@ -547,6 +548,10 @@ export class BaileysAdapter implements IWhatsAppEngine {
 
   async sendContactMessage(chatId: string, contact: ContactCard): Promise<MessageResult> {
     return this.messaging.sendContactMessage(chatId, contact);
+  }
+
+  async sendInteractiveMessage(chatId: string, text: string, buttons: InteractiveButton[]): Promise<MessageResult> {
+    return this.messaging.sendInteractiveMessage(chatId, text, buttons);
   }
 
   async sendPollMessage(chatId: string, poll: PollInput): Promise<MessageResult> {

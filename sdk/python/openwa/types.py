@@ -630,6 +630,20 @@ class SendTemplateRequest(TypedDict):
     linkPreview: NotRequired[bool]
 
 
+class InteractiveButton(TypedDict):
+    type: Literal["quick_reply", "cta_copy", "cta_url"]
+    text: str
+    id: NotRequired[str]
+    code: NotRequired[str]
+    url: NotRequired[str]
+
+
+class SendInteractiveRequest(TypedDict):
+    chatId: Jid
+    text: str
+    buttons: list[InteractiveButton]
+
+
 class SendPollRequest(TypedDict):
     # chatId/name/options required; allowMultipleAnswers optional (default single choice).
     chatId: Jid

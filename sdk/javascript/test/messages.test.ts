@@ -164,6 +164,14 @@ describe('MessagesResource — exact paths', () => {
     expect(t.lastCall!.body).toEqual({ chatId: 'g@g.us', text: 'hi @628123', mentions: ['628123@c.us'] });
   });
 
+  it('sendInteractive posts button types and values to its dedicated endpoint', async () => {
+    const t = new MockTransport().on('POST', /send-interactive$/, { body: { messageId: 'm2', timestamp: 2 } });
+    const body = { chatId: 'a@c.us', text: 'Confirm?', buttons: [{ type: 'quick_reply' as const, id: 'yes', text: 'Yes' }] };
+    expect((await client(t).messages.sendInteractive('s1', body)).messageId).toBe('m2');
+    expect(t.lastCall!.url).toBe('http://x/api/sessions/s1/messages/send-interactive');
+    expect(t.lastCall!.body).toEqual(body);
+  });
+
   it('sendPoll posts to /messages/send-poll', async () => {
     const t = new MockTransport().on('POST', /send-poll$/, { body: { messageId: 'm2', timestamp: 2 } });
     const res = await client(t).messages.sendPoll('s1', {

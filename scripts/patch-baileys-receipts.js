@@ -1,5 +1,5 @@
 /**
- * Two things Baileys 7.2.4 makes of a receipt, in lib/Socket/messages-recv.js and lib/Socket/messages-send.js.
+ * Remaining OpenWA receipts/resend guards on Baileys 7.3.1; the original patch addressed two things Baileys 7.2.4 made of a receipt, in lib/Socket/messages-recv.js and lib/Socket/messages-send.js.
  *
  * **The receipts of several recipients in one stanza.** For a message to a group, a status or a broadcast list WhatsApp can
  * write one
@@ -90,9 +90,6 @@ const REACTED_REPLACE = `${REACTED_FIND}                    // OpenWA: a reactio
                     config.openwaSentTo?.(destinationJid, msgId, targetUsers);
 `;
 
-const ADDRESS_FIND = '                if (isJidGroup(destinationJid) || isStatusReaction) {\n';
-const ADDRESS_REPLACE = '                if (isGroupOrStatus) {\n';
-
 const ASKED_FIND = '        const msgId = ids[0];\n';
 const ASKED_REPLACE = `        // OpenWA: only what the requester may have; a request for nothing else ends before any session work
         if (config.openwaMayResend) {
@@ -101,18 +98,6 @@ const ASKED_REPLACE = `        // OpenWA: only what the requester may have; a re
                 return;
         }
 ${ASKED_FIND}`;
-
-const TO_ALL_FIND = `        // if it's the primary jid sending the request
-        // just re-send the message to everyone
-        // prevents the first message decryption failure
-        const sendToAll = !jidDecode(participant)?.device;
-`;
-const TO_ALL_REPLACE = `        // OpenWA: a phone is answered alone, like any other device
-        const sendToAll = false;
-`;
-
-const SESSION_FIND = '            await assertSessions([participant], true);\n';
-const SESSION_REPLACE = '            await assertSessions([participant]);\n';
 
 const AGAIN_FIND = '                await relayMessage(key.remoteJid, msg, msgRelayOpts);\n';
 const AGAIN_REPLACE = `                // OpenWA: it can have been deleted for everyone while the session was prepared
@@ -134,7 +119,7 @@ const FILES = [
     [
       ['recipient record', SENT_FIND, SENT_REPLACE],
       ['reaction record', REACTED_FIND, REACTED_REPLACE],
-      ['resend address', ADDRESS_FIND, ADDRESS_REPLACE],
+      // 7.3.1 already routes a group OR status resend to the named participant.
     ],
   ],
   [
@@ -143,8 +128,7 @@ const FILES = [
       ['receipt list', LIST_FIND, LIST_REPLACE],
       ['grouped receipt', GROUPED_FIND, GROUPED_REPLACE],
       ['requester check', ASKED_FIND, ASKED_REPLACE],
-      ['resend to all', TO_ALL_FIND, TO_ALL_REPLACE],
-      ['forced session', SESSION_FIND, SESSION_REPLACE],
+      // 7.3.1 already sends only to the requester and uses non-forced assertSessions.
       ['repeated change', AGAIN_FIND, AGAIN_REPLACE],
     ],
   ],

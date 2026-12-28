@@ -1,7 +1,13 @@
 import { Fragment, useCallback, useState, useEffect, useMemo, useRef, type ChangeEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Send, CheckCircle, XCircle, Loader2, Upload, X, Plus, AlertCircle } from 'lucide-react';
-import { messageApi, contactApi, type SendMediaPayload, type MessageResponse } from '../services/api';
+import {
+  messageApi,
+  contactApi,
+  type SendMediaPayload,
+  type MessageResponse,
+  type InteractiveButtonPayload,
+} from '../services/api';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useDeniedPermissions, useRole } from '../hooks/useRole';
 import { useSessionsQuery, useSessionGroupsQuery, useTemplatesQuery } from '../hooks/queries';
@@ -82,6 +88,7 @@ const messageTypes = [
   'contact',
   'sticker',
   'poll',
+  'interactive',
   'forward',
   'bulk',
 ] as const;
@@ -89,7 +96,7 @@ const messageTypes = [
 // The types that share the media upload/URL block (base64 XOR url + mimetype).
 const mediaMessageTypes: readonly string[] = ['image', 'video', 'audio', 'document', 'sticker'];
 // The types that send the text field, which they share: what it holds stays there when the type changes.
-const textMessageTypes: readonly string[] = ['text', 'image', 'video', 'document', 'bulk'];
+const textMessageTypes: readonly string[] = ['text', 'image', 'video', 'document', 'bulk', 'interactive'];
 
 // The gateway's @MaxLength bounds on the single-send bodies. A multi-group send repeats one body per group,
 // so a body over any of them would be refused once per group.
@@ -112,6 +119,7 @@ const mediaAccept: Record<(typeof messageTypes)[number], string> = {
   contact: '*/*',
   sticker: 'image/*',
   poll: '*/*',
+  interactive: '*/*',
   forward: '*/*',
   bulk: '*/*',
 };
@@ -128,6 +136,7 @@ const fallbackMime: Record<(typeof messageTypes)[number], string> = {
   contact: 'application/octet-stream',
   sticker: 'image/webp',
   poll: 'application/octet-stream',
+  interactive: 'application/octet-stream',
   forward: 'application/octet-stream',
   bulk: 'application/octet-stream',
 };
@@ -154,14 +163,17 @@ const templateText = (template: SlashTemplate): string => renderTemplateText(tem
 export function MessageTester() {
   const { t } = useTranslation();
   useDocumentTitle(t('messageTester.title'));
-  const { canWrite } = useRole();
+  const { canWrite, engineType } = useRole();
   const deniedPermissions = useDeniedPermissions();
   const canReadContacts = !deniedPermissions.includes('contacts:read');
   const canReadGroups = !deniedPermissions.includes('groups:read');
   const canReadMessages = !deniedPermissions.includes('messages:read');
   const availableMessageTypes = useMemo(
-    () => (canReadMessages ? messageTypes : messageTypes.filter(type => type !== 'forward')),
-    [canReadMessages],
+    () =>
+      messageTypes.filter(
+        type => (canReadMessages || type !== 'forward') && (type !== 'interactive' || engineType === 'baileys'),
+      ),
+    [canReadMessages, engineType],
   );
   const { data: allSessions = [], isLoading: loadingSessions, error: sessionsError } = useSessionsQuery();
   // A read that never produced a list is not "no ready sessions"; a failed refetch keeps the cached one.
@@ -209,6 +221,9 @@ export function MessageTester() {
   const [locationAddress, setLocationAddress] = useState('');
   const [contactName, setContactName] = useState('');
   const [contactNumber, setContactNumber] = useState('');
+  const [interactiveDrafts, setInteractiveDrafts] = useState<
+    Array<{ type: InteractiveButtonPayload['type']; text: string; value: string }>
+  >([{ type: 'quick_reply', text: '', value: '' }]);
   const [pollQuestion, setPollQuestion] = useState('');
   // WhatsApp caps polls at 2..12 options; rows are trimmed and empty ones dropped at send time.
   const [pollOptions, setPollOptions] = useState<string[]>(['', '']);
@@ -264,8 +279,9 @@ export function MessageTester() {
   }, [canReadGroups, recipientType]);
 
   useEffect(() => {
-    if (!canReadMessages && messageType === 'forward') setMessageType('text');
-  }, [canReadMessages, messageType]);
+    if ((!canReadMessages && messageType === 'forward') || (engineType !== 'baileys' && messageType === 'interactive'))
+      setMessageType('text');
+  }, [canReadMessages, engineType, messageType]);
 
   // Also re-picks when the chosen session is gone from the list: the select would show the first option while every
   // send still went to that one. One that is only away stays: a switch would send the same message from another account.
@@ -365,6 +381,15 @@ export function MessageTester() {
   const isMediaMessageType = mediaMessageTypes.includes(messageType);
   const linesLeftOut = useMemo(() => countLinesLeftOut(bulkRecipients), [bulkRecipients]);
   const pollOptionsFilled = pollOptions.map(o => o.trim()).filter(o => o.length > 0);
+  const interactiveButtons = interactiveDrafts.map(({ type, text, value }): InteractiveButtonPayload => ({
+    type,
+    text: text.trim(),
+    ...(type === 'quick_reply'
+      ? { id: value.trim() }
+      : type === 'cta_copy'
+        ? { code: value.trim() }
+        : { url: value.trim() }),
+  }));
   const lat = parseFloat(latitude);
   const lng = parseFloat(longitude);
   const delayMs = bulkDelay.trim() === '' ? undefined : parseInt(bulkDelay, 10);
@@ -425,6 +450,38 @@ export function MessageTester() {
       captionLength(contactName.trim()) <= CONTACT_NAME_MAX_LENGTH &&
       contactNumber.trim().length > 0 &&
       captionLength(contactNumber.trim()) <= CONTACT_NUMBER_MAX_LENGTH;
+  } else if (messageType === 'interactive') {
+    const replies = interactiveButtons.filter(button => button.type === 'quick_reply');
+    const copies = interactiveButtons.filter(button => button.type === 'cta_copy');
+    const links = interactiveButtons.filter(button => button.type === 'cta_url');
+    formValid =
+      recipientType === 'personal' &&
+      engineType === 'baileys' &&
+      content.trim().length > 0 &&
+      captionLength(content) <= MESSAGE_TEXT_MAX_LENGTH &&
+      interactiveButtons.length >= 1 &&
+      interactiveButtons.length <= 3 &&
+      interactiveButtons.every(button => button.text.length > 0 && captionLength(button.text) <= 20) &&
+      replies.every(button => !!button.id && captionLength(button.id) <= 128) &&
+      new Set(replies.map(button => button.id)).size === replies.length &&
+      copies.length <= 1 &&
+      copies.every(button => !!button.code && captionLength(button.code) <= 64 && content.includes(button.code)) &&
+      links.every(button => {
+        try {
+          const parsed = new URL(button.url || '');
+          return (
+            /^https:\/\//i.test(button.url || '') &&
+            !/\s/.test(button.url || '') &&
+            parsed.protocol === 'https:' &&
+            !parsed.username &&
+            !parsed.password &&
+            captionLength(button.url || '') <= 2048
+          );
+        } catch {
+          return false;
+        }
+      }) &&
+      !(replies.length && links.length);
   } else if (messageType === 'poll') {
     formValid =
       pollQuestion.trim().length > 0 &&
@@ -456,6 +513,7 @@ export function MessageTester() {
     location: [lat, lng, locationDescription.trim(), locationAddress.trim()],
     contact: [contactName.trim(), contactNumber.trim()],
     poll: [pollQuestion.trim(), pollOptionsFilled, allowMultipleAnswers],
+    interactive: interactiveButtons,
     forward: [forwardFrom.trim(), chatTyped(forwardTo), forwardMessageId.trim()],
   };
   const contentForm = JSON.stringify([
@@ -756,6 +814,12 @@ export function MessageTester() {
               },
               idempotencyKey,
             );
+          case 'interactive':
+            return messageApi.sendInteractive(
+              session,
+              { chatId: target, text: content, buttons: interactiveButtons },
+              idempotencyKey,
+            );
           case 'poll':
             return messageApi.sendPoll(
               session,
@@ -1015,7 +1079,7 @@ export function MessageTester() {
                   >
                     {t('messageTester.personal')}
                   </button>
-                  {canReadGroups && (
+                  {canReadGroups && messageType !== 'interactive' && (
                     <button
                       type="button"
                       aria-pressed={recipientType === 'group'}
@@ -1092,6 +1156,7 @@ export function MessageTester() {
                           setBulkMediaKindChosen(false);
                         }
                       }
+                      if (type === 'interactive') setRecipientType('personal');
                       setMessageType(type);
                     }}
                   >
@@ -1101,7 +1166,7 @@ export function MessageTester() {
               </div>
             </div>
 
-            {messageType === 'text' && (
+            {(messageType === 'text' || messageType === 'interactive') && (
               <div className="form-group">
                 <label htmlFor="mt-2">{t('messageTester.messageContent')}</label>
                 <textarea
@@ -1112,6 +1177,84 @@ export function MessageTester() {
                   rows={5}
                 />
                 {tooLongHint(content, MESSAGE_TEXT_MAX_LENGTH, placeholderHint)}
+              </div>
+            )}
+
+            {messageType === 'interactive' && (
+              <div className="form-group">
+                <label>{t('messageTester.interactiveButtons')}</label>
+                {interactiveDrafts.map((button, index) => (
+                  <div className="form-group interactive-button-row" key={index}>
+                    <label htmlFor={`interactive-kind-${index}`}>
+                      {t('messageTester.interactiveKind')} {index + 1}
+                    </label>
+                    <select
+                      id={`interactive-kind-${index}`}
+                      value={button.type}
+                      onChange={e =>
+                        setInteractiveDrafts(prev =>
+                          prev.map((row, i) =>
+                            i === index
+                              ? { ...row, type: e.target.value as InteractiveButtonPayload['type'], value: '' }
+                              : row,
+                          ),
+                        )
+                      }
+                    >
+                      <option value="quick_reply">{t('messageTester.interactiveReply')}</option>
+                      <option value="cta_copy">{t('messageTester.interactiveCopy')}</option>
+                      <option value="cta_url">{t('messageTester.interactiveLink')}</option>
+                    </select>
+                    <label htmlFor={`interactive-label-${index}`}>{t('messageTester.interactiveLabel')}</label>
+                    <input
+                      id={`interactive-label-${index}`}
+                      value={button.text}
+                      maxLength={20}
+                      onChange={e =>
+                        setInteractiveDrafts(prev =>
+                          prev.map((row, i) => (i === index ? { ...row, text: e.target.value } : row)),
+                        )
+                      }
+                    />
+                    <label htmlFor={`interactive-value-${index}`}>
+                      {t(
+                        button.type === 'quick_reply'
+                          ? 'messageTester.interactiveId'
+                          : button.type === 'cta_copy'
+                            ? 'messageTester.interactiveCode'
+                            : 'messageTester.interactiveUrl',
+                      )}
+                    </label>
+                    <input
+                      id={`interactive-value-${index}`}
+                      value={button.value}
+                      maxLength={button.type === 'quick_reply' ? 128 : button.type === 'cta_copy' ? 64 : 2048}
+                      onChange={e =>
+                        setInteractiveDrafts(prev =>
+                          prev.map((row, i) => (i === index ? { ...row, value: e.target.value } : row)),
+                        )
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="remove-option-btn"
+                      disabled={interactiveDrafts.length === 1}
+                      onClick={() => setInteractiveDrafts(prev => prev.filter((_, i) => i !== index))}
+                      aria-label={t('messageTester.removeOption')}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="add-option-btn"
+                  disabled={interactiveDrafts.length >= 3}
+                  onClick={() => setInteractiveDrafts(prev => [...prev, { type: 'quick_reply', text: '', value: '' }])}
+                >
+                  <Plus size={14} /> {t('messageTester.addOption')}
+                </button>
+                <span className="hint">{t('messageTester.interactiveHint')}</span>
               </div>
             )}
 

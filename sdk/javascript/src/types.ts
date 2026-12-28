@@ -597,6 +597,20 @@ export interface SendTemplateRequest {
   linkPreview?: boolean;
 }
 
+/** One interactive control; supply id, code or url for its corresponding type. */
+export interface InteractiveButton {
+  type: 'quick_reply' | 'cta_copy' | 'cta_url';
+  text: string;
+  id?: string;
+  code?: string;
+  url?: string;
+}
+export interface SendInteractiveRequest {
+  chatId: Jid;
+  text: string;
+  buttons: InteractiveButton[];
+}
+
 export interface SendPollRequest {
   chatId: Jid;
   /** Poll question / title (max 255 chars). */

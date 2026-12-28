@@ -6164,6 +6164,179 @@
         ]
       }
     },
+    "/api/sessions/{sessionId}/messages/send-interactive": {
+      "post": {
+        "description": "Experimental individual-chat interactive controls. A successful response means the engine accepted the send, not that every WhatsApp client rendered the buttons.",
+        "operationId": "MessageController_sendInteractive",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "description": "Session ID",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Optional. Makes the send safe to retry: within 24 hours, a retry with the same key and body replays the first response (marked `Idempotent-Replayed: true`) instead of sending again. 1-255 visible ASCII characters, unique per session and API key. While the first request runs a retry gets 409 `IDEMPOTENCY_KEY_IN_PROGRESS`; after a failure that may have sent the message it gets 409 `IDEMPOTENCY_OUTCOME_UNKNOWN`. A 4xx or 501 refusal, or a 503 the database answered, before the engine call frees the key. Errors from an engine send keep it taken whatever their HTTP status, including 409, unless the engine proves that nothing was sent: a transport failure or a not-ready 409 before the message was handed over (the session not ready, WhatsApp Web reloading its page, or a Baileys connection replaced or stopped meanwhile), a WhatsApp rate limit, media it could not fetch, a sticker it could not read or convert (on whatsapp-web.js, one that is neither an image nor a video, or a video its host could not convert), a quoted, replied-to or forwarded message it does not hold (on Baileys, or holds under another chat), a send the engine cannot make (a 501), or, on Baileys, a preview image it could not read, a media upload that WhatsApp's media host refused, or a recipient WhatsApp reports as not registered.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendInteractiveMessageDto"
+              },
+              "examples": {
+                "replies": {
+                  "value": {
+                    "chatId": "212600000000@c.us",
+                    "text": "Confirm your appointment?",
+                    "buttons": [
+                      {
+                        "type": "quick_reply",
+                        "text": "Confirm",
+                        "id": "confirmed"
+                      },
+                      {
+                        "type": "quick_reply",
+                        "text": "Cancel",
+                        "id": "cancelled"
+                      }
+                    ]
+                  }
+                },
+                "copy": {
+                  "value": {
+                    "chatId": "212600000000@c.us",
+                    "text": "Your example code: DEMO123",
+                    "buttons": [
+                      {
+                        "type": "cta_copy",
+                        "text": "Copy code",
+                        "code": "DEMO123"
+                      },
+                      {
+                        "type": "quick_reply",
+                        "text": "Not requested",
+                        "id": "not_requested"
+                      }
+                    ]
+                  }
+                },
+                "link": {
+                  "value": {
+                    "chatId": "212600000000@c.us",
+                    "text": "View your appointment",
+                    "buttons": [
+                      {
+                        "type": "cta_url",
+                        "text": "View appointment",
+                        "url": "https://example.com/appointment"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Interactive message sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Baileys rejects a phone number reported as unregistered. The request was rejected before anything was sent. Among the causes: the recipient could not be addressed — WhatsApp reports no deliverable id for that `chatId`, which is how it says the number is not on WhatsApp — as well as body validation and a session that is not active.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is missing, unknown, revoked, or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`IDEMPOTENCY_KEY_REUSED`: the Idempotency-Key was already used with a different route or body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Interactive sends are not available on whatsapp-web.js; nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Send an interactive message with reply, copy or URL buttons (Baileys only)",
+        "tags": [
+          "messages"
+        ]
+      }
+    },
     "/api/sessions/{sessionId}/messages/send-poll": {
       "post": {
         "operationId": "MessageController_sendPoll",
@@ -22943,6 +23116,78 @@
           "chatId",
           "contactName",
           "contactNumber"
+        ]
+      },
+      "InteractiveButtonDto": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "quick_reply",
+              "cta_copy",
+              "cta_url"
+            ],
+            "example": "quick_reply"
+          },
+          "text": {
+            "type": "string",
+            "example": "Confirm",
+            "maxLength": 20
+          },
+          "id": {
+            "type": "string",
+            "description": "Required only for quick_reply; unique in the message.",
+            "example": "confirmed",
+            "maxLength": 128
+          },
+          "code": {
+            "type": "string",
+            "description": "Required only for cta_copy. Include it in the text as a fallback.",
+            "example": "DEMO123",
+            "maxLength": 64
+          },
+          "url": {
+            "type": "string",
+            "description": "Required only for cta_url. HTTPS URL, never fetched by OpenWA.",
+            "example": "https://example.com/appointment",
+            "maxLength": 2048
+          }
+        },
+        "required": [
+          "type",
+          "text"
+        ]
+      },
+      "SendInteractiveMessageDto": {
+        "type": "object",
+        "properties": {
+          "chatId": {
+            "type": "string",
+            "description": "Individual WhatsApp chat ID (phone@c.us or @lid).",
+            "example": "212600000000@c.us",
+            "maxLength": 255
+          },
+          "text": {
+            "type": "string",
+            "description": "Text shown to the recipient. Include any copy code as text for unsupported clients.",
+            "example": "Confirm your appointment?",
+            "maxLength": 4096
+          },
+          "buttons": {
+            "minItems": 1,
+            "maxItems": 3,
+            "description": "1–3 buttons. Quick replies and URL CTAs cannot be mixed; one copy code may accompany quick replies via a copy card.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InteractiveButtonDto"
+            }
+          }
+        },
+        "required": [
+          "chatId",
+          "text",
+          "buttons"
         ]
       },
       "SendPollDto": {

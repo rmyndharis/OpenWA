@@ -32,6 +32,7 @@ import {
   AlbumResponseDto,
 } from './dto';
 import { SendTemplateMessageDto } from './dto/send-template.dto';
+import { SendInteractiveMessageDto, normalizeInteractiveButtons } from './dto/send-interactive.dto';
 import { assertBase64WithinMediaCap, resolveMediaBody, stripBase64DataUri } from './media-cap.util';
 import { clientFacingSsrfError } from '../../common/media/client-facing-ssrf-error';
 import { LINK_PREVIEW_THUMBNAIL_MAX_BYTES } from '../../common/media/load-remote-media';
@@ -40,6 +41,7 @@ import {
   CustomLinkPreview,
   MediaInput,
   IWhatsAppEngine,
+  InteractiveButton,
   MessageResult,
 } from '../../engine/interfaces/whatsapp-engine.interface';
 import { Message, MessageDirection, MessageEngineRef, MessageStatus, isRequestedRow } from './entities/message.entity';
@@ -1078,6 +1080,37 @@ export class MessageSendService {
       );
     } catch (error) {
       return this.failSend(sessionId, 'contact', message, finalDto, error);
+    }
+    return this.persistSentState(message, result);
+  }
+
+  async sendInteractive(sessionId: string, dto: SendInteractiveMessageDto): Promise<MessageResponseDto> {
+    const { message, finalDto, engine, prepared, initiatedDuringMessageSent } = await this.applySendingGate<
+      SendInteractiveMessageDto,
+      InteractiveButton[]
+    >(
+      sessionId,
+      'interactive',
+      dto,
+      (finalDto, buttons) => ({
+        chatId: finalDto.chatId,
+        body: finalDto.text,
+        type: 'text',
+        metadata: {
+          buttons: buttons
+            .filter(button => button.type === 'quick_reply')
+            .map(button => ({ id: button.id, text: button.text })),
+        },
+      }),
+      finalDto => normalizeInteractiveButtons(finalDto.chatId, finalDto.text, finalDto.buttons),
+    );
+    let result: MessageResult;
+    try {
+      result = await this.runEngineSend(sessionId, initiatedDuringMessageSent, () =>
+        engine.sendInteractiveMessage(finalDto.chatId, finalDto.text, prepared),
+      );
+    } catch (error) {
+      return this.failSend(sessionId, 'interactive', message, finalDto, error);
     }
     return this.persistSentState(message, result);
   }

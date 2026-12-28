@@ -496,6 +496,14 @@ public final class OpenApiSchemas {
         String version
     ) {}
 
+    public record InteractiveButtonDto(
+        String type,
+        String text,
+        String id,
+        String code,
+        String url
+    ) {}
+
     public record JoinGroupDto(
         String inviteCode
     ) {}
@@ -789,6 +797,12 @@ public final class OpenApiSchemas {
         StatusMediaInput image,
         String caption,
         List<String> recipients
+    ) {}
+
+    public record SendInteractiveMessageDto(
+        String chatId,
+        String text,
+        List<InteractiveButtonDto> buttons
     ) {}
 
     public record SendLocationDto(

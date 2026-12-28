@@ -2553,3 +2553,53 @@ test('bulk batch ID handling covers 503 named drop, generic 503 reuse, 429 refus
   assert.equal(sentBodies[6].batchId, sentBodies[5].batchId);
   assert.equal(sentBodies[7].batchId, sentBodies[5].batchId);
 });
+
+test('the Baileys message tester sends a copy card plus quick reply with the configured text', async () => {
+  const previous = globalThis.fetch;
+  const bodies: unknown[] = [];
+  window.sessionStorage.setItem('openwa_user_role', 'admin');
+  window.sessionStorage.setItem('openwa_engine_type', 'baileys');
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/sessions')) return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready' }]));
+    if (url.endsWith('/messages/send-interactive')) {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Promise.resolve(jsonResponse({ messageId: 'fixture', timestamp: 1 }, 201));
+    }
+    return Promise.resolve(jsonResponse([]));
+  }) as typeof fetch;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
+  try {
+    const { container } = rtl.render(
+      createElement(QueryClientProvider, { client }, createElement(RoleProvider, null, createElement(MessageTester))),
+    );
+    await rtl.screen.findByRole('option', { name: /Main/ });
+    rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Interactive' }));
+    type(container, '#mt-13', '15550000009@c.us');
+    type(container, '#mt-2', 'Code DEMO');
+    rtl.fireEvent.change(container.querySelector('#interactive-kind-0')!, { target: { value: 'cta_copy' } });
+    type(container, '#interactive-label-0', 'Copy');
+    type(container, '#interactive-value-0', 'DEMO');
+    rtl.fireEvent.click(rtl.screen.getByRole('button', { name: /Add option/i }));
+    type(container, '#interactive-label-1', 'Not requested');
+    type(container, '#interactive-value-1', 'not_requested');
+    await rtl.waitFor(() => assert.equal(sendButton().disabled, false));
+    rtl.fireEvent.click(sendButton());
+    await rtl.waitFor(() =>
+      assert.deepEqual(bodies, [
+        {
+          chatId: '15550000009@c.us',
+          text: 'Code DEMO',
+          buttons: [
+            { type: 'cta_copy', text: 'Copy', code: 'DEMO' },
+            { type: 'quick_reply', text: 'Not requested', id: 'not_requested' },
+          ],
+        },
+      ]),
+    );
+  } finally {
+    globalThis.fetch = previous;
+    window.sessionStorage.removeItem('openwa_engine_type');
+    client.clear();
+  }
+});

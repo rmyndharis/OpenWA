@@ -2712,6 +2712,48 @@ describe('BaileysAdapter location + contact + poll sends', () => {
     expect(call.contacts.contacts[0].displayName).toBe('Eve EMAIL:evil@x.com');
   });
 
+  it('sends native quick replies without changing the text or fetching any link previews', async () => {
+    const adapter = await ready();
+    const buttons = [{ type: 'quick_reply' as const, id: 'confirm', text: 'Confirm' }];
+    await adapter.sendInteractiveMessage('628111@s.whatsapp.net', 'Confirm?', buttons);
+    expect(fakeSock.sendMessage).toHaveBeenCalledWith(
+      '628111@s.whatsapp.net',
+      {
+        interactive: { body: 'Confirm?', nativeFlow: { buttons } },
+      },
+      uploadOption(),
+    );
+  });
+
+  it('pairs a copy card with quick replies and keeps the copy code in the body', async () => {
+    const adapter = await ready();
+    await adapter.sendInteractiveMessage('628111@s.whatsapp.net', 'Code DEMO123', [
+      { type: 'cta_copy', text: 'Copy code', code: 'DEMO123' },
+      { type: 'quick_reply', text: 'Not requested', id: 'not_requested' },
+    ]);
+    expect(fakeSock.sendMessage).toHaveBeenCalledWith(
+      '628111@s.whatsapp.net',
+      {
+        interactive: {
+          body: 'Code DEMO123',
+          nativeFlow: {
+            limitedTimeOffer: { text: 'Copy code', copyCode: 'DEMO123' },
+            buttons: [{ type: 'quick_reply', text: 'Not requested', id: 'not_requested' }],
+          },
+        },
+      },
+      uploadOption(),
+    );
+  });
+
+  it('refuses non-individual interactive sends without calling the socket', async () => {
+    const adapter = await ready();
+    await expect(
+      adapter.sendInteractiveMessage('120363000@g.us', 'Confirm?', [{ type: 'quick_reply', text: 'Yes', id: 'yes' }]),
+    ).rejects.toThrow('only in individual chats');
+    expect(fakeSock.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('sendPollMessage maps name/values and defaults to single choice (selectableCount 1)', async () => {
     const adapter = await ready();
     await adapter.sendPollMessage('120363000@g.us', { name: 'Where?', options: ['Park', 'Beach'] });

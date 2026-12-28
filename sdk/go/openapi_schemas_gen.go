@@ -551,6 +551,14 @@ type OpenAPIHealthCheckResponseDto struct {
 	Version   *string `json:"version,omitempty"`
 }
 
+type OpenAPIInteractiveButtonDto struct {
+	Type string  `json:"type"`
+	Text string  `json:"text"`
+	ID   *string `json:"id,omitempty"`
+	Code *string `json:"code,omitempty"`
+	URL  *string `json:"url,omitempty"`
+}
+
 type OpenAPIJoinGroupDto struct {
 	InviteCode string `json:"inviteCode"`
 }
@@ -844,6 +852,12 @@ type OpenAPISendImageStatusDto struct {
 	Image      OpenAPIStatusMediaInput `json:"image"`
 	Caption    *string                 `json:"caption,omitempty"`
 	Recipients *[]string               `json:"recipients,omitempty"`
+}
+
+type OpenAPISendInteractiveMessageDto struct {
+	ChatID  string                        `json:"chatId"`
+	Text    string                        `json:"text"`
+	Buttons []OpenAPIInteractiveButtonDto `json:"buttons"`
 }
 
 type OpenAPISendLocationDto struct {

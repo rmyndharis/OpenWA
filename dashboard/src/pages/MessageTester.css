@@ -777,3 +777,9 @@
     background: CanvasText;
   }
 }
+
+.interactive-button-row {
+  border: 1px solid var(--border);
+  padding: 12px;
+  border-radius: 8px;
+}

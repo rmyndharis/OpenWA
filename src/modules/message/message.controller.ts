@@ -35,6 +35,7 @@ import {
   SEND_ALBUM_BODY_EXAMPLES,
 } from './dto';
 import { SendTemplateMessageDto } from './dto/send-template.dto';
+import { SendInteractiveMessageDto, SEND_INTERACTIVE_BODY_EXAMPLES } from './dto/send-interactive.dto';
 import {
   SendBulkMessageDto,
   BulkMessageResponseDto,
@@ -540,6 +541,33 @@ export class MessageController {
     @Body() dto: SendMediaMessageDto,
   ): Promise<MessageResponseDto> {
     return this.messageService.sendSticker(sessionId, dto);
+  }
+
+  @ChatScoped('fenced')
+  @Capability(ApiKeyCapability.MESSAGES_SEND)
+  @Post('send-interactive')
+  @IdempotentSend()
+  @RequireRole(ApiKeyRole.OPERATOR)
+  @ApiOperation({
+    summary: 'Send an interactive message with reply, copy or URL buttons (Baileys only)',
+    description:
+      'Experimental individual-chat interactive controls. A successful response means the engine accepted the send, not that every WhatsApp client rendered the buttons.',
+  })
+  @ApiParam({ name: 'sessionId', description: 'Session ID' })
+  @ApiBody({ type: SendInteractiveMessageDto, examples: SEND_INTERACTIVE_BODY_EXAMPLES })
+  @ApiResponse({ status: 201, description: 'Interactive message sent', type: MessageResponseDto })
+  @ApiResponse({ status: 400, description: RECIPIENT_UNREACHABLE_400 })
+  @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
+  @ApiResponse({
+    status: 501,
+    description: 'Interactive sends are not available on whatsapp-web.js; nothing was sent.',
+  })
+  @ApiResponse({ status: 503, description: SEND_503 })
+  async sendInteractive(
+    @Param('sessionId') sessionId: string,
+    @Body() dto: SendInteractiveMessageDto,
+  ): Promise<MessageResponseDto> {
+    return this.messageService.sendInteractive(sessionId, dto);
   }
 
   @ChatScoped('fenced')

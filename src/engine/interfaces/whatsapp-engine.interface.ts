@@ -1461,6 +1461,11 @@ export interface SessionLifecycleCapability {
   getPushName(): string | null;
 }
 
+export type InteractiveButton =
+  | { type: 'quick_reply'; text: string; id: string }
+  | { type: 'cta_url'; text: string; url: string }
+  | { type: 'cta_copy'; text: string; code: string };
+
 /**
  * Outbound messaging: every member that composes a NEW message into a chat — text, media,
  * location, contact card, sticker, poll — plus reply and forward, which are sends that quote or
@@ -1505,6 +1510,9 @@ export interface MessagingCapability {
   sendAlbumMessage(chatId: string, media: MediaInput[], progress: AlbumProgress): Promise<{ albumId: string }>;
 
   sendPollMessage(chatId: string, poll: PollInput): Promise<MessageResult>;
+
+  /** Baileys only: experimental outbound interactive controls for individual chats. */
+  sendInteractiveMessage(chatId: string, text: string, buttons: InteractiveButton[]): Promise<MessageResult>;
 
   /**
    * Reply to a message, quoting it. `mentions` tags participants exactly as on the send routes: the

@@ -32,6 +32,16 @@ class MessagesTest extends TestCase
         );
     }
 
+    public function testSendInteractiveUsesDedicatedPath(): void
+    {
+        $backend = (new MockBackend())->on(201, ['messageId' => 'm2', 'timestamp' => 2]);
+        $body = ['chatId' => 'a@c.us', 'text' => 'Confirm?', 'buttons' => [['type' => 'quick_reply', 'id' => 'yes', 'text' => 'Yes']]];
+        $res = $backend->makeClient()->messages->sendInteractive('s1', $body);
+        $this->assertSame('/api/sessions/s1/messages/send-interactive', $backend->lastCall()['path']);
+        $this->assertSame($body, $backend->lastCall()['body']);
+        $this->assertSame('m2', $res['messageId']);
+    }
+
     public function testSendPollUsesSendPollPath(): void
     {
         $backend = (new MockBackend())->on(201, ['messageId' => 'm2', 'timestamp' => 2]);
