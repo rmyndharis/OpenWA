@@ -411,6 +411,8 @@ export interface ChatMessage {
     album?: { id: string; index?: number };
     /** On a copy sent beside a photo or video: the id of the message it copies. */
     hdCopyOf?: string;
+    /** WhatsApp marks the message as written by a business's AI agent. */
+    isAiGenerated?: boolean;
     /** The Click-to-WhatsApp ad a message was sent from (Baileys), as its sender's client reported it. */
     adReferral?: {
       sourceType?: string;
@@ -455,6 +457,8 @@ export interface EngineHistoryMessage {
   isForwarded?: boolean;
   /** How many times the message has been forwarded. Set with `isForwarded`. */
   forwardingScore?: number;
+  /** True when WhatsApp marks the message as written by a business's AI agent. Absent otherwise. */
+  isAiGenerated?: boolean;
   /** Sender in a group: `from` is the group JID, so this participant WID is the real poster. */
   author?: string;
   mentionedIds?: string[];
@@ -1429,9 +1433,9 @@ export const sessionApi = {
   // these with engine history, so paging by the merged length would skip DB rows. `total` is not
   // read to decide whether an older page exists: a page short of `limit` is; a chat with live
   // traffic keeps growing `total` after the fact, so comparing rows-held against it stops early.
-  getChatMessages: (id: string, chatId: string, limit = 100, offset = 0) =>
+  getChatMessages: (id: string, chatId: string, limit = 100, offset = 0, inlineMedia = true) =>
     request<{ messages: ChatMessage[]; total: number }>(
-      `/sessions/${enc(id)}/messages?chatId=${enc(chatId)}&limit=${limit}&offset=${offset}`,
+      `/sessions/${enc(id)}/messages?chatId=${enc(chatId)}&limit=${limit}&offset=${offset}${inlineMedia ? '' : '&inlineMedia=false'}`,
     ),
   // Live history straight from WhatsApp (bypasses the DB): backfills a thread the gateway never
   // captured, e.g. a freshly paired session whose persisted store is still empty.

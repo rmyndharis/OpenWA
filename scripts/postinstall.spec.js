@@ -37,9 +37,11 @@ const EXPECTED_PATCHER_ORDER = [
   'patch-baileys-own-catalog.js',
   'patch-baileys-receipts.js',
   'patch-baileys-channel-changes.js',
+  'patch-baileys-ai-mark.js',
   'patch-wwebjs-puppeteer.js',
   'patch-wwebjs-login-route.js',
   'patch-wwebjs-chat-removed.js',
+  'patch-wwebjs-message-order.js',
 ];
 
 /** Bare temp dir optionally holding a dashboard/ and/or the patch scripts. */

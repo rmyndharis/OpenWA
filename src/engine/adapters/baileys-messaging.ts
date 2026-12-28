@@ -1316,8 +1316,8 @@ export class BaileysMessaging {
    *
    * Classic prompts (`buttonsMessage` / `templateMessage` / `listMessage`) go through Baileys'
    * `buttonReply` / `listReply` helpers via {@link sendContent}, so the send inherits
-   * `withEphemeral`, the store put and the own-send echo. Native-flow `interactiveMessage` has no
-   * helper; it uses the template `buttonReply` shape, which is unverified against a live business
+   * `withEphemeral`, the store put and the own-send echo. Native-flow `interactiveMessage` takes the
+   * template `buttonReply` shape, as WhatsApp Web sends it, which is unverified against a live business
    * native-flow prompt.
    */
   async clickButton(chatId: string, messageId: string, buttonId: string, text?: string): Promise<MessageResult> {
@@ -1552,8 +1552,9 @@ export class BaileysMessaging {
         `the edit of message ${messageId} was rejected: only a text or a caption can be edited`,
       );
     }
+    const inChannel = target.key.remoteJid?.endsWith('@newsletter');
     // WhatsApp acknowledges these edits like any other, and recipients drop them.
-    if (!target.key.remoteJid?.endsWith('@newsletter')) {
+    if (!inChannel) {
       if (extractBaileysContext(content).isForwarded) {
         throw new EngineRefusedError(
           `the edit of message ${messageId} was rejected: a forwarded message cannot be edited`,
@@ -1569,12 +1570,21 @@ export class BaileysMessaging {
     // The destination is resolved like any other send: a lid-migrated contact rejects PN-addressed
     // sends with ack error 463 (see toDeliverableJid).
     const jid = await this.toDeliverableJid(chatId, socket);
+    // WhatsApp Web takes a new caption only from content of the message's own kind: a text leaves a photo with no
+    // caption at all. The library makes such content of a message to forward, without uploading the file again. A
+    // channel publishes the edited post anew, so there the file goes with it.
+    const kind = (['imageMessage', 'videoMessage', 'documentMessage'] as const).find(name => content?.[name]);
+    const media = kind && { [kind]: { ...(inChannel ? content?.[kind] : {}), caption: body } };
     // Same guard as sendContent: an edit carries text, so without it the library would fetch
     // every URL in the new body through its own vulnerable generator.
     // Tags are applied to the inner message's contextInfo BEFORE the library wraps it in the
     // protocolMessage edit envelope, so an edit can re-tag participants. An edit REPLACES the
     // content, so omitting mentions drops whatever tags the original carried.
-    const editContent = { text: body, ...this.withMentions(mentions), edit: target.key };
+    const editContent = {
+      ...(media ? { forward: { key: target.key, message: media } } : { text: body }),
+      ...this.withMentions(mentions),
+      edit: target.key,
+    };
     const sent = await this.send(jid, this.previewSafe(editContent), this.previewSafeOptions(editContent), socket);
     // Update the preview and raw copy before the edit is announced.
     this.host.recordMessageEdit(target.key.remoteJid ?? chatId, messageId, body);
@@ -2061,13 +2071,16 @@ export class BaileysMessaging {
         throw markNothingSent(new MessageNotFoundError(messageId));
       }
       if (isBaileysAlbumHeader(found.message)) throw markNothingSent(new MessageNotFoundError(messageId));
+      if (!found.message) return found;
       const edited = deleted ? undefined : this.host.pendingEditOf(messageId, found.key);
-      if (edited === undefined) return found;
-      const b = await this.host.loadLib();
-      const copy = JSON.parse(JSON.stringify(found, b.BufferJSON.replacer), b.BufferJSON.reviver) as WAMessage;
-      const content = normalizeBaileysContent(copy.message, b.normalizeMessageContent);
-      if (content) setBaileysText(content, edited);
-      return copy;
+      const { proto, normalizeMessageContent } = await this.host.loadLib();
+      // The store keeps the message as JSON, where the library's encoder takes the name of an enum value for 0.
+      const message = proto.Message.fromObject(found.message);
+      if (edited !== undefined) {
+        const content = normalizeBaileysContent(message, normalizeMessageContent);
+        if (content) setBaileysText(content, edited);
+      }
+      return { ...found, message };
     } catch (error) {
       throw markNothingSent(error);
     }

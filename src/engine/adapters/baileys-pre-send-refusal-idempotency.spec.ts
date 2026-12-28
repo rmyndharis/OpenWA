@@ -53,7 +53,7 @@ describe('a keyed Baileys send refused before its message is built', () => {
       normalizedSelfJid: () => '628177@s.whatsapp.net',
       getEphemeralExpiration: () => undefined,
       toUnixSeconds: () => 1,
-      loadLib: () => Promise.resolve({} as never),
+      loadLib: () => Promise.resolve({ proto: { Message: { fromObject: (content: unknown) => content } } } as never),
       putStoredMessage: () => undefined,
       recordMessage: () => undefined,
       rememberOwnSend: () => undefined,

@@ -170,6 +170,13 @@ export interface IncomingMessage {
   isForwarded?: boolean;
   /** How many times the message has been forwarded; WhatsApp flags a widely forwarded one at 5 or more. Set with `isForwarded`. */
   forwardingScore?: number;
+  /**
+   * True when WhatsApp marks the message as written by the AI agent of a WhatsApp Business account (Meta's Business AI),
+   * which its apps label "AI". On an own message it is the account's own agent; on Baileys that is not known when the
+   * recipient runs one too. Absent (never `false`) otherwise, which does not say that a person wrote it: WhatsApp does not
+   * label another company's automation, for example.
+   */
+  isAiGenerated?: boolean;
   /** Set for `call` (call_log) messages: video vs voice, and whether an incoming call went unanswered. */
   call?: { video: boolean; missed: boolean };
   /**
@@ -1612,8 +1619,8 @@ export interface ChatHistoryCapability {
    * `includeMedia` downloads blobs, an optional `mediaMaxBytes` tightens the declared-size pre-gate
    * below the global MEDIA_DOWNLOAD_MAX_BYTES —
    * the status seed uses it to skip downloads the store would discard as over-cap anyway.
-   * Inlined media is additionally bounded in aggregate (CHAT_HISTORY_MEDIA_BUDGET_BYTES), spent in
-   * that same order: once the running base64 total crosses the budget, the newer media messages
+   * Inlined media is additionally bounded in aggregate (CHAT_HISTORY_MEDIA_BUDGET_BYTES), spent on the
+   * newest messages first: once the running base64 total crosses the budget, the older media messages
    * carry the `omitted` marker instead of a download. An optional `signal` (e.g. client disconnect)
    * stops the read loop early; the messages collected so far are returned.
    */

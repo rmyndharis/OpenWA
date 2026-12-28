@@ -1,5 +1,6 @@
 import {
   buildIncomingMessageBase,
+  isMarkOfOwnAgent,
   mapContactFields,
   mapWwebjsMessageType,
   POLL_MAX_OPTIONS,
@@ -204,6 +205,21 @@ describe('buildIncomingMessageBase', () => {
     }
   });
 
+  it('flags a received message the AI agent of a business wrote', () => {
+    expect(buildIncomingMessageBase({ ...base, _data: { bizBotType: 'biz_1p' } }).isAiGenerated).toBe(true);
+  });
+
+  // WhatsApp labels none of the first four "AI". The mark of an own message is the adapter's to check.
+  it.each<[string, Partial<RawMessageFields>]>([
+    ['without a mark', {}],
+    ['with an empty mark', { _data: { bizBotType: null } }],
+    ["of another company's automation", { _data: { bizBotType: 'biz_3p' } }],
+    ['deleted for everyone', { type: 'revoked', _data: { bizBotType: 'biz_1p' } }],
+    ['of the account itself', { fromMe: true, _data: { bizBotType: 'biz_1p' } }],
+  ])('leaves the AI flag out of a message %s', (_case, fields) => {
+    expect(buildIncomingMessageBase({ ...base, ...fields })).not.toHaveProperty('isAiGenerated');
+  });
+
   it('maps the mentionedIds of a message read from the page, which are Wid objects', () => {
     const wids = [{ server: 'lid', user: '222', _serialized: '222@lid' }, { $1: '333@c.us' }, {}];
     expect(buildIncomingMessageBase({ ...base, mentionedIds: wids }).mentionedIds).toEqual(['222@lid', '333@c.us']);
@@ -275,6 +291,49 @@ describe('wwebjsBody', () => {
     expect(wwebjsBody({ type: 'multi_vcard', body: '' })).toBe('');
   });
 
+  // WhatsApp Web keeps a preview picture in the body of these kinds, and whatsapp-web.js hands that body out when the
+  // message has no file to download.
+  const PICTURE = '/9j/4AAQSkZJRgABAQAA';
+
+  it.each([
+    'image',
+    'instant_image',
+    'video',
+    'instant_video',
+    'ptv',
+    'document',
+    'product',
+    'interactive',
+    'location',
+  ])('reads the caption of a %s with no file to download, never the picture in its body', type => {
+    const noFile = { type, hasMedia: false };
+    expect(wwebjsBody({ ...noFile, body: PICTURE, _data: { caption: 'the text' } })).toBe('the text');
+    expect(wwebjsBody({ ...noFile, body: '', _data: { caption: 'the text' } })).toBe('the text');
+    expect(wwebjsBody({ ...noFile, body: PICTURE, _data: {} })).toBe('');
+  });
+
+  it('keeps the text the library already read, and that of an edit, which carries neither field', () => {
+    const caption = { type: 'image', body: 'the caption' };
+    expect(wwebjsBody({ ...caption, hasMedia: true, _data: { caption: 'the caption' } })).toBe('the caption');
+    expect(wwebjsBody(caption)).toBe('the caption');
+    expect(wwebjsBody({ type: 'chat', body: 'hi', hasMedia: false, _data: {} })).toBe('hi');
+  });
+
+  it('reads the text of a list prompt from its list, the title when it has no description', () => {
+    const list = { type: 'list', body: '', hasMedia: false };
+    expect(wwebjsBody({ ...list, _data: { list: { title: 'Menu', description: 'Pick a dish' } } })).toBe('Pick a dish');
+    expect(wwebjsBody({ ...list, _data: { list: { title: 'Menu', description: '' } } })).toBe('Menu');
+    expect(wwebjsBody(list)).toBe('');
+  });
+
+  it('reads the text a product was shared with, else its title, whether or not its picture can be downloaded', () => {
+    for (const hasMedia of [true, false]) {
+      const product = { type: 'product', body: hasMedia ? '' : PICTURE, hasMedia };
+      expect(wwebjsBody({ ...product, _data: { caption: 'Back in stock', title: 'Mug' } })).toBe('Back in stock');
+      expect(wwebjsBody({ ...product, _data: { title: 'Mug' } })).toBe('Mug');
+    }
+  });
+
   it('reaches the message a webhook and the message list carry', () => {
     const r = buildIncomingMessageBase({
       id: { _serialized: 'MSG1' },
@@ -288,6 +347,38 @@ describe('wwebjsBody', () => {
     });
     expect(r.type).toBe('contact');
     expect(r.body).toBe(`${card('Ana')}\n${card('Budi')}`);
+  });
+
+  const received = {
+    id: { _serialized: 'MSG1' },
+    from: '123@c.us',
+    to: 'me@c.us',
+    timestamp: 1700000000,
+    fromMe: false,
+    hasMedia: false,
+  };
+
+  it.each([
+    ['with a picture above it', { type: 'interactive', body: PICTURE, _data: { caption: 'Your code is 1234' } }],
+    ['with nothing above it', { type: 'interactive', body: '', _data: { caption: 'Your code is 1234' } }],
+    ['with a file above it', { type: 'interactive', body: 'Your code is 1234', hasMedia: true }],
+    ['of rows to pick', { type: 'list', body: '', _data: { list: { description: 'Your code is 1234' } } }],
+    ['from an old template', { type: 'hsm', body: 'Your code is 1234' }],
+  ])('makes a business prompt %s the text Baileys reports', (_shape, prompt) => {
+    expect(buildIncomingMessageBase({ ...received, ...prompt })).toMatchObject({
+      type: 'text',
+      body: 'Your code is 1234',
+    });
+  });
+
+  it.each(['interactive', 'list', 'hsm'])('keeps a %s without a text unknown and empty', type => {
+    expect(buildIncomingMessageBase({ ...received, type, body: '' })).toMatchObject({ type: 'unknown', body: '' });
+  });
+
+  it('leaves the map picture in the body of a location, unless a business sent a text under it', () => {
+    const place = { ...received, type: 'location', body: PICTURE };
+    expect(buildIncomingMessageBase(place).body).toBe(PICTURE);
+    expect(buildIncomingMessageBase({ ...place, _data: { caption: 'Our shop' } }).body).toBe('Our shop');
   });
 });
 
@@ -488,5 +579,18 @@ describe('poll choice metadata', () => {
       expect(mapped.poll?.name).toHaveLength(POLL_TEXT_MAX_LENGTH);
       expect(mapped.body).toHaveLength(POLL_TEXT_MAX_LENGTH);
     });
+  });
+});
+
+describe('isMarkOfOwnAgent', () => {
+  it.each<[string, RawContactFields, boolean]>([
+    ['a person', { isBusiness: false, isEnterprise: false }, true],
+    ['a business without automation', { isBusiness: true, businessProfile: { automatedType: 'unknown' } }, true],
+    ["a business with another company's", { isBusiness: true, businessProfile: { automatedType: '3p_full' } }, true],
+    ['a business that runs the agent', { isBusiness: true, businessProfile: { automatedType: '1p_partial' } }, false],
+    ['a business whose profile is missing', { isBusiness: true }, false],
+    ['an enterprise, whose contact has no profile', { isBusiness: false, isEnterprise: true }, false],
+  ])('reads the mark of a message to %s', (_recipient, contact, own) => {
+    expect(isMarkOfOwnAgent(contact)).toBe(own);
   });
 });

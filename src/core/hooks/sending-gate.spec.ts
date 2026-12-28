@@ -506,6 +506,43 @@ describe('applySendingGate', () => {
     await expect(gate(result)).rejects.toThrow(/message:sending/);
   });
 
+  describe('a send that is nothing but its text', () => {
+    const run = (type: string, input: object, returned: object): Promise<object> =>
+      applySendingGate(
+        {
+          execute: jest.fn().mockResolvedValue({ continue: true, data: { input: returned } }),
+        } as unknown as HookManager,
+        's1',
+        type,
+        input,
+        'MessageService',
+      );
+
+    it.each([
+      ['a text message', 'text', 'text'],
+      ['a reply', 'reply', 'text'],
+      ['an edit', 'edit', 'body'],
+      ['a text status', 'status-text', 'text'],
+    ])('refuses %s a handler left without it', async (_label, type, field) => {
+      for (const left of [{ [field]: '' }, {}, { [field]: null }, { [field]: 7 }]) {
+        await expect(run(type, { [field]: 'hi' }, left)).rejects.toThrow(/message:sending/);
+      }
+      await expect(run(type, { [field]: 'hi' }, { [field]: 'hello' })).resolves.toEqual({ [field]: 'hello' });
+    });
+
+    it('lets a text go that a handler took from a send that can do without it', async () => {
+      await expect(run('product', { productId: 'p', body: 'hi' }, { productId: 'p', body: '' })).resolves.toEqual({
+        productId: 'p',
+        body: '',
+      });
+      await expect(run('image', { caption: 'hi' }, {})).resolves.toEqual({});
+    });
+
+    it('leaves a send alone that came without one', async () => {
+      await expect(run('reply', { text: '' }, { text: '' })).resolves.toEqual({ text: '' });
+    });
+  });
+
   /**
    * The 400 goes to the API caller, who is not the person who can fix it: a plugin returning a bad
    * envelope stops EVERY send on that session, and the operator's only evidence was a client-side

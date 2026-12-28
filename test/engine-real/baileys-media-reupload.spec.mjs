@@ -33,9 +33,9 @@ const photo = Buffer.from('the photo bytes');
  * `served(file)` for the new one. A media file is the ciphertext followed by the first ten bytes of
  * HMAC-SHA256(macKey, iv + ciphertext), which the library checks before it hands the file over.
  */
-async function download(t, served = file => file) {
+async function download(t, served = file => file, contentKey = 'imageMessage', kind = 'image') {
   const mediaKey = randomBytes(32);
-  const { iv, cipherKey, macKey } = await lib.getMediaKeys(mediaKey, 'image');
+  const { iv, cipherKey, macKey } = await lib.getMediaKeys(mediaKey, kind);
   const cipher = createCipheriv('aes-256-cbc', cipherKey, iv);
   const ciphertext = Buffer.concat([cipher.update(photo), cipher.final()]);
   const mac = createHmac('sha256', macKey).update(iv).update(ciphertext).digest().subarray(0, 10);
@@ -56,8 +56,9 @@ async function download(t, served = file => file) {
   let uploadRequests = 0;
   const updateMediaMessage = async message => {
     uploadRequests++;
-    message.message.imageMessage.directPath = NEW_PATH;
-    message.message.imageMessage.url = `${HOST}${NEW_PATH}`;
+    const content = lib.assertMediaContent(message.message);
+    content.directPath = NEW_PATH;
+    content.url = `${HOST}${NEW_PATH}`;
     return message;
   };
   const noop = () => undefined;
@@ -76,7 +77,8 @@ async function download(t, served = file => file) {
     key: { id: 'EXPIRED1', remoteJid: '6281111111111@s.whatsapp.net', fromMe: false },
     messageTimestamp: 1_700_000_000,
     message: {
-      imageMessage: {
+      [contentKey]: {
+        caption: 'a caption',
         url: `${HOST}${OLD_PATH}`,
         directPath: OLD_PATH,
         mediaKey,
@@ -86,7 +88,7 @@ async function download(t, served = file => file) {
     },
   });
 
-  const incoming = await events.mapMessage(message, 'imageMessage');
+  const incoming = await events.mapMessage(message, contentKey);
   return { incoming, fetched, uploadRequests };
 }
 
@@ -97,6 +99,20 @@ test('media whose address expired is uploaded again by the phone and downloaded 
   assert.deepEqual(fetched, [OLD_PATH, NEW_PATH]);
   assert.equal(incoming.media?.data, photo.toString('base64'));
 });
+
+// Sent under a content key of its own, and encrypted as an ordinary photo or video.
+for (const [contentKey, kind] of [
+  ['instantImageMessage', 'image'],
+  ['instantVideoMessage', 'video'],
+]) {
+  test(`an ${contentKey} arrives as ${kind}, with its caption and its file, asked for again as well`, async t => {
+    const { incoming, uploadRequests } = await download(t, undefined, contentKey, kind);
+
+    assert.equal(uploadRequests, 1);
+    assert.deepEqual([incoming.type, incoming.body], [kind, 'a caption']);
+    assert.equal(incoming.media?.data, photo.toString('base64'));
+  });
+}
 
 // The media host is not trusted with the content: a file it changed, or cut short, is not the sender's.
 for (const [what, served] of [

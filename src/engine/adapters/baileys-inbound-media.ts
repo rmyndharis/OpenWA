@@ -43,7 +43,9 @@ const MAX_UNANSWERED_REUPLOADS = 5;
 
 const BAILEYS_MEDIA_TYPES = new Set([
   'imageMessage',
+  'instantImageMessage',
   'videoMessage',
+  'instantVideoMessage',
   'ptvMessage',
   'audioMessage',
   'documentMessage',
@@ -84,6 +86,11 @@ function unwrapMediaContent(
 function unwrapForMediaDownload(b: Pick<typeof BaileysLib, 'normalizeMessageContent'>, msg: WAMessage): WAMessage {
   const raw = msg.message;
   if (!raw) return msg;
+  // Baileys picks the decryption key by the name of the content, and knows none for an instant photo or video. WhatsApp
+  // encrypts them as ordinary ones.
+  const { instantImageMessage, instantVideoMessage } = normalizeBaileysContent(raw, b.normalizeMessageContent) ?? {};
+  if (instantImageMessage) return { ...msg, message: { imageMessage: instantImageMessage } };
+  if (instantVideoMessage) return { ...msg, message: { videoMessage: instantVideoMessage } };
   const baileysNormalized = b.normalizeMessageContent(raw) ?? raw;
   if (!unopenedInner(baileysNormalized)) return msg;
   const unwrapped = normalizeBaileysContent(raw, b.normalizeMessageContent);
@@ -217,16 +224,18 @@ function isExpiredMediaAddress(error: unknown): boolean {
 }
 
 /** Whether a normalized content type carries a downloadable payload. */
-function isBaileysMediaType(contentType: string | undefined): boolean {
+export function isBaileysMediaType(contentType: string | undefined): boolean {
   return contentType !== undefined && BAILEYS_MEDIA_TYPES.has(contentType);
 }
 
 /** The media sub-message of normalized content: its mimetype and declared size. */
-function mediaSubMessage(normalized: NonNullable<WAMessage['message']>) {
+export function mediaSubMessage(normalized: NonNullable<WAMessage['message']>) {
   const inner = normalized.documentWithCaptionMessage?.message ?? normalized;
   return (
     inner.imageMessage ??
+    inner.instantImageMessage ??
     inner.videoMessage ??
+    inner.instantVideoMessage ??
     inner.ptvMessage ??
     inner.audioMessage ??
     inner.documentMessage ??
@@ -329,6 +338,7 @@ export class BaileysInboundMedia {
         mentionedJids: context.mentionedJids,
         isForwarded: context.isForwarded,
         forwardingScore: context.forwardingScore,
+        isAiGenerated: msg.is1PBizBotMessage,
         adReferral: context.adReferral,
         backgroundArgb: context.backgroundArgb,
         font: context.font,

@@ -1,0 +1,249 @@
+// A chat opened while WhatsApp Web refuses its history shows the messages the gateway stored, and the ones only WhatsApp
+// Web holds land above them once it answers. The reader is at the newest message, and stays there.
+//
+// jsdom has no layout, so the thread is modelled from the document: 100px for every message in it, in a box of 400px.
+import '../test-helpers/register-hooks.ts';
+import { test, before, afterEach, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { QueryClient, QueryClientProvider, type Query } from '@tanstack/react-query';
+import type { Chat, ChatMessage, Session } from '../services/api';
+import { lastSocket, resetSocketDouble } from '../test-helpers/socket-io-double.ts';
+
+const SESSION: Session = {
+  id: 'session-1',
+  name: 'Main',
+  status: 'ready',
+  phone: '15551234567',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+const ALICE: Chat = {
+  id: '15550001111@c.us',
+  name: 'Alice',
+  isGroup: false,
+  kind: 'individual',
+  unreadCount: 0,
+  timestamp: 1_700_000_000,
+  lastMessage: 'hello from alice',
+  archived: false,
+  pinned: false,
+  muted: false,
+};
+const AT = 1_700_000_000;
+const storedRow = (n: number): ChatMessage => ({
+  id: `db-${n}`,
+  waMessageId: `wamid.${n}`,
+  chatId: ALICE.id,
+  from: ALICE.id,
+  to: 'me',
+  body: `stored ${n}`,
+  type: 'text',
+  direction: 'incoming',
+  status: 'delivered',
+  timestamp: AT + n,
+  createdAt: new Date((AT + n) * 1000).toISOString(),
+});
+const HISTORY = Array.from({ length: 30 }, (_, n) => ({
+  id: `old.${n}`,
+  chatId: ALICE.id,
+  from: ALICE.id,
+  to: 'me',
+  body: `older ${n}`,
+  type: 'text',
+  timestamp: AT - 1000 + n,
+  fromMe: false,
+}));
+
+const ROW_HEIGHT = 100;
+const BOX_HEIGHT = 400;
+const isThread = (el: Element) => el.classList.contains('room-messages');
+const rowCount = (el: Element) => el.querySelectorAll('[data-scroll-anchor]').length;
+const heightOf = (el: Element) => Math.max(BOX_HEIGHT, rowCount(el) * ROW_HEIGHT);
+const maxTop = (el: Element) => heightOf(el) - BOX_HEIGHT;
+
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
+
+/** What the history is refused with, until it is answered, and whether it is answered at all. */
+let refusal: object | null = null;
+let held = false;
+/** How many messages the gateway has stored. */
+let storedCount = 10;
+let rtl: typeof import('@testing-library/react');
+let Chats: (typeof import('./Chats.tsx'))['Chats'];
+let RoleProvider: (typeof import('../components/RoleProvider.tsx'))['RoleProvider'];
+let ToastProvider: (typeof import('../components/Toast.tsx'))['ToastProvider'];
+let client: QueryClient | undefined;
+const queries = new Set<Query>();
+const tops = new WeakMap<Element, number>();
+const every = globalThis.setInterval;
+
+before(async () => {
+  const { installJsdomGlobals } = await import('../test-helpers/jsdom.ts');
+  await installJsdomGlobals();
+  const inherited = (key: 'scrollHeight' | 'clientHeight' | 'scrollTop') =>
+    Object.getOwnPropertyDescriptor(Element.prototype, key) as PropertyDescriptor;
+  const measured = (key: 'scrollHeight' | 'clientHeight', of: (el: Element) => number) => ({
+    configurable: true,
+    get(this: Element) {
+      return isThread(this) ? of(this) : inherited(key).get!.call(this);
+    },
+  });
+  Object.defineProperties(window.HTMLDivElement.prototype, {
+    scrollHeight: measured('scrollHeight', heightOf),
+    clientHeight: measured('clientHeight', () => BOX_HEIGHT),
+    scrollTop: {
+      configurable: true,
+      get(this: Element) {
+        return isThread(this) ? Math.min(tops.get(this) ?? 0, maxTop(this)) : inherited('scrollTop').get!.call(this);
+      },
+      set(this: Element, value: number) {
+        if (isThread(this)) tops.set(this, Math.max(0, Math.min(value, maxTop(this))));
+        else inherited('scrollTop').set!.call(this, value);
+      },
+    },
+  });
+  // The five seconds between two asks for the history pass at once.
+  globalThis.setInterval = ((run: () => void, ms?: number) => every(run, ms === 5_000 ? 5 : ms)) as typeof setInterval;
+  globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const path = url.replace(/^https?:\/\/[^/]+/, '');
+    if (path === '/api/sessions') return Promise.resolve(json([SESSION]));
+    if (/\/chats\?/.test(path)) return Promise.resolve(json([ALICE]));
+    if (path.includes('/contacts/profile-pictures')) return Promise.resolve(json({ pictures: {} }));
+    if (/\/profile-picture$/.test(path)) return Promise.resolve(json({ url: null }));
+    if (path.includes('/contacts')) return Promise.resolve(json([]));
+    if (path.includes('/templates')) return Promise.resolve(json([]));
+    if (/\/messages\/[^/]+\/history/.test(path)) {
+      if (held) return new Promise(() => undefined);
+      // It takes a moment, as over a network: the page shows that it asks before the answer is there.
+      const answer = refusal ? json(refusal, 409) : json(HISTORY);
+      return new Promise(resolve => setTimeout(() => resolve(answer), 10));
+    }
+    if (path.includes('/messages?')) {
+      const query = new URL(path, 'http://localhost').searchParams;
+      const offset = Number(query.get('offset') ?? '0');
+      const rows = Array.from({ length: storedCount }, (_, n) => storedRow(storedCount - 1 - n));
+      const messages = rows.slice(offset, offset + Number(query.get('limit')));
+      return Promise.resolve(json({ messages, total: rows.length }));
+    }
+    if (path.endsWith('/chats/read')) return Promise.resolve(json({ success: true }));
+    return Promise.resolve(json({ message: `unstubbed ${path}` }, 404));
+  }) as typeof fetch;
+  window.sessionStorage.setItem('openwa_engine_type', 'whatsapp-web.js');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
+  window.sessionStorage.setItem('openwa_user_role', 'admin');
+  const { i18nReady } = await import('../i18n/index.ts');
+  await i18nReady;
+  rtl = await import('@testing-library/react');
+  ({ RoleProvider } = await import('../components/RoleProvider.tsx'));
+  ({ ToastProvider } = await import('../components/Toast.tsx'));
+  ({ Chats } = await import('./Chats.tsx'));
+});
+
+afterEach(async () => {
+  await rtl.waitFor(() => assert.equal(client?.isFetching() ?? 0, 0));
+  rtl.cleanup();
+  resetSocketDouble();
+  await client?.cancelQueries();
+  client?.clear();
+  for (const query of queries) query.destroy();
+  queries.clear();
+  client = undefined;
+  held = false;
+  storedCount = 10;
+});
+
+after(() => {
+  for (const key of ['scrollHeight', 'clientHeight', 'scrollTop'] as const) {
+    delete (window.HTMLDivElement.prototype as unknown as Record<string, unknown>)[key];
+  }
+  globalThis.setInterval = every;
+  window.sessionStorage.clear();
+});
+
+/** Opens the chat, and waits for as many rows as it should have. */
+async function openAlice(rows: number): Promise<{ cache: QueryClient; thread: HTMLDivElement }> {
+  const { screen, fireEvent, waitFor } = rtl;
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 60_000 } } });
+  client = cache;
+  cache.getQueryCache().subscribe(event => {
+    if (event.type === 'added') queries.add(event.query);
+  });
+  const { container } = rtl.render(
+    createElement(
+      QueryClientProvider,
+      { client: cache },
+      createElement(RoleProvider, null, createElement(ToastProvider, null, createElement(Chats))),
+    ),
+  );
+  const listed = (await screen.findByText('Alice', { selector: '.chat-item-name' })).closest('[role="button"]');
+  fireEvent.click(listed as HTMLElement);
+  const thread = await waitFor(() => {
+    const el = container.querySelector('.room-messages') as HTMLDivElement;
+    assert.equal(rowCount(el), rows);
+    return el;
+  });
+  fireEvent.scroll(thread); // the event of the write that opened it at its newest message
+  assert.equal(thread.scrollTop, maxTop(thread));
+  return { cache, thread };
+}
+
+for (const [what, first, again] of [
+  ['its history lands after a page reload', { code: 'ENGINE_PAGE_RELOADING' }, async () => {}],
+  // As a reconnect of the dashboard's socket has it. The session was not ready yet when the chat was opened.
+  ['a refresh brings its history', { message: 'not ready' }, of => of.invalidateQueries({ queryKey: ['messages'] })],
+] satisfies Array<[string, object, (of: QueryClient) => Promise<void>]>) {
+  test(`a chat at its newest message stays there as ${what}, and follows the next message`, async () => {
+    const { fireEvent, waitFor, act } = rtl;
+    refusal = first;
+    const { cache, thread } = await openAlice(10);
+
+    refusal = null;
+    void again(cache);
+    await waitFor(() => assert.equal(rowCount(thread), 40));
+    assert.equal(thread.scrollTop, maxTop(thread), 'the reader was left among the older messages');
+    fireEvent.scroll(thread);
+
+    const socket = lastSocket();
+    assert.ok(socket);
+    act(() =>
+      socket.receive('message', {
+        type: 'event',
+        timestamp: new Date((AT + 60) * 1000).toISOString(),
+        payload: {
+          event: 'message.received',
+          sessionId: SESSION.id,
+          data: {
+            id: 'wamid.live',
+            chatId: ALICE.id,
+            from: ALICE.id,
+            to: 'me',
+            body: 'news from alice',
+            type: 'text',
+            fromMe: false,
+            timestamp: AT + 60,
+          },
+        },
+      }),
+    );
+    await waitFor(() => assert.equal(rowCount(thread), 41));
+    assert.equal(thread.scrollTop, maxTop(thread), 'the next message was not followed');
+  });
+}
+
+test('a reader who scrolls back to the top during a refresh gets the older messages and those the chat missed', async () => {
+  const { fireEvent, waitFor } = rtl;
+  storedCount = 150;
+  const { cache, thread } = await openAlice(130);
+  held = true;
+  void cache.invalidateQueries({ queryKey: ['messages'] });
+  await waitFor(() => assert.equal(cache.isFetching({ queryKey: ['messages'] }), 1));
+
+  held = false;
+  storedCount = 152;
+  thread.scrollTop = 0;
+  fireEvent.scroll(thread);
+  await waitFor(() => assert.equal(rowCount(thread), 182));
+});

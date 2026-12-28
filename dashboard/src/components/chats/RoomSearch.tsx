@@ -4,6 +4,8 @@ import { ArrowLeft, Search, X } from 'lucide-react';
 import { searchApi, type SearchHit } from '../../services/api';
 import { buildSearchParams, dayBoundsMs, renderHighlightedSnippet } from '../../utils/search-highlight';
 import { isComposingKey } from '../../utils/composition';
+import { isPictureBody } from '../../utils/chatMessages';
+import { messageTypeLabelKey } from '../../utils/enumLabels';
 import { contactSnippet } from '../../utils/vcard';
 import './RoomSearch.css';
 
@@ -308,9 +310,11 @@ export function RoomSearch({ sessionId, chatId, onClose, onHit, onJumpToDate }: 
                     <div className="room-search-hit-snippet">
                       {h.type === 'contact'
                         ? contactSnippet(h.body, t('chats.media.contact'))
-                        : renderHighlightedSnippet(h.snippet).map((seg, i) =>
-                            seg.marked ? <mark key={i}>{seg.text}</mark> : <span key={i}>{seg.text}</span>,
-                          )}
+                        : h.type !== 'text' && isPictureBody(h.body)
+                          ? t(messageTypeLabelKey(h.type), { defaultValue: h.type })
+                          : renderHighlightedSnippet(h.snippet).map((seg, i) =>
+                              seg.marked ? <mark key={i}>{seg.text}</mark> : <span key={i}>{seg.text}</span>,
+                            )}
                     </div>
                   </button>
                 ))}

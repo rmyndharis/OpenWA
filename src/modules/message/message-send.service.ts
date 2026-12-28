@@ -20,6 +20,7 @@ import {
 import { warmFind } from '../../database/off-thread-reads';
 import { SessionService, linkPreviewDefault } from '../session/session.service';
 import { MessageProjector } from '../session/message-projector.service';
+import { quotedText } from '../session/message-projector-types';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { AlbumPartialSendError } from './album-partial-send.error';
 import {
@@ -1307,9 +1308,9 @@ export class MessageSendService {
           ? { sessionId, chatId: In([...new Set([chatId, ...expanded])]), waMessageId: quotedMessageId }
           : { sessionId, waMessageId: quotedMessageId },
         // Only what is stored ahead of the inline media, so the media is not read.
-        select: { id: true, body: true },
+        select: { id: true, type: true, body: true },
       });
-      return quoted?.body || '';
+      return quoted ? quotedText(quoted) : '';
     } catch (err) {
       this.logger.warn(`Failed to resolve quoted message ${quotedMessageId}`, { error: String(err) });
       return '';

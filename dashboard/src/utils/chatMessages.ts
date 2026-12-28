@@ -6,7 +6,7 @@ export type { EngineHistoryMessage };
 // Message types whose history rows carry media. History is fetched WITHOUT media (footprint), so such
 // a row arrives with no payload — surface it as the omitted placeholder (📎 Media) instead of an empty
 // bubble. The DB copy of a recent message still wins in mergeChatMessages, so its real media is kept.
-const HISTORY_MEDIA_TYPES = new Set(['image', 'video', 'audio', 'voice', 'sticker', 'document']);
+export const HISTORY_MEDIA_TYPES = new Set(['image', 'video', 'audio', 'voice', 'sticker', 'document']);
 
 // Normalize an engine history message into the shape the thread renders. The engine history carries
 // no delivery state, so a row known only from it has no `status` and draws no tick; real status for
@@ -116,6 +116,13 @@ function underStoredKeys(history: ChatMessageView[], db: ChatMessageView[]): Cha
   });
 }
 
+/**
+ * Whether a body is a picture (a base64 JPEG or PNG) and no text: the map of a location on whatsapp-web.js, and in rows
+ * stored before 0.42.1 the preview of a business prompt or of a file.
+ */
+export const isPictureBody = (body: string | null | undefined): boolean =>
+  /^(\/9j\/|iVBORw0KGgo)[\w+/]*=*$/.test(body ?? '');
+
 // Merge persisted DB messages with engine history into one ascending thread. The engine fills the
 // backfill (history from before the gateway captured anything); the DB copy wins on conflict so the
 // real delivery status survives. Deduped by the wweb.js serialized id (engine `id` == DB `waMessageId`).
@@ -132,6 +139,16 @@ export function mergeChatMessages(db: ChatMessageView[], history: ChatMessageVie
     let merged = hist?.author && !m.author ? { ...m, author: hist.author } : m;
     if (m.type === 'poll' && !m.metadata?.poll && hist?.metadata?.poll) {
       merged = { ...merged, metadata: { ...merged.metadata, poll: hist.metadata.poll } };
+    }
+    // A message without a file that was stored without its text, or with a picture for it, takes the one the engine
+    // reads now.
+    if (hist?.body && m.type !== 'text' && !m.metadata?.media && (!m.body || isPictureBody(m.body))) {
+      merged = { ...merged, body: hist.body };
+    }
+    const quoted = m.metadata?.quotedMessage;
+    if (quoted && isPictureBody(quoted.body)) {
+      const quotedMessage = { ...quoted, body: hist?.metadata?.quotedMessage?.body ?? '' };
+      merged = { ...merged, metadata: { ...merged.metadata, quotedMessage } };
     }
     if (m.type === 'revoked' || hist?.type === 'revoked') {
       merged = { ...merged, type: 'revoked', body: '', metadata: undefined };
@@ -453,17 +470,15 @@ export function liveMessageMetadata(msg: {
 
 // Delivery ticks only ADVANCE, never regress. Live websocket events (incl. a replayed message.sent on
 // reconnect) and engine acks can arrive out of order, so a late/duplicate lower status must not visually
-// downgrade a row already shown as delivered/read. Mirrors the backend transition rules:
-// pending<sent<delivered<read advances by rank; `failed` only applies from pending/sent and is terminal.
-const DELIVERY_RANK: Record<string, number> = { pending: 0, sent: 1, delivered: 2, read: 3 };
+// downgrade a row already shown as delivered/read. Mirrors the backend transition rules: a message reported as failed
+// moves on once its recipient has it, and a failure takes nothing back from one that arrived.
+const DELIVERY_RANK: Record<string, number> = { pending: 0, sent: 1, failed: 2, delivered: 3, read: 4 };
 export function mergeDeliveryStatus(
   current: ChatMessageView['status'] | undefined,
   incoming: ChatMessageView['status'] | undefined,
 ): ChatMessageView['status'] | undefined {
   if (!incoming) return current;
   if (!current) return incoming;
-  if (current === 'failed') return 'failed'; // terminal — nothing advances from failed
-  if (incoming === 'failed') return current === 'pending' || current === 'sent' ? 'failed' : current;
   if (!(incoming in DELIVERY_RANK)) return current; // unknown status — ignore
   if (!(current in DELIVERY_RANK)) return incoming;
   return DELIVERY_RANK[incoming] >= DELIVERY_RANK[current] ? incoming : current;

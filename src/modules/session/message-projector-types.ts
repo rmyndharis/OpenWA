@@ -180,7 +180,18 @@ export interface InboundPersistOutcome {
  */
 export type InboundMessageData = { [K in keyof IncomingMessage]: IncomingMessage[K] };
 
-export const quoteOf = (m: Pick<IncomingMessage, 'chatId' | 'body'>) => ({ chatId: m.chatId, body: m.body });
+/**
+ * What a quote of a message says. The body of a location is its map picture on whatsapp-web.js (a base64 JPEG or PNG),
+ * and rows of earlier versions hold the preview of other kinds there: nothing anybody wrote. A hook can also leave a
+ * body that is no text.
+ */
+export const quotedText = ({ type, body }: { type?: string; body?: unknown }): string =>
+  typeof body !== 'string' || (type !== 'text' && /^(\/9j\/|iVBORw0KGgo)[\w+/]*=*$/.test(body)) ? '' : body;
+
+export const quoteOf = (m: Pick<IncomingMessage, 'chatId' | 'body' | 'type'>) => ({
+  chatId: m.chatId,
+  body: quotedText(m),
+});
 
 /**
  * What a hook chain cannot take from a message, by leaving it out of a rewrite, returning it as null or removing
@@ -227,6 +238,7 @@ export const deletedPlaceholder = (message: InboundMessageData): InboundMessageD
     isForwarded,
     forwardingScore,
     adReferral,
+    isAiGenerated,
     ...kept
   } = message;
   /* eslint-enable @typescript-eslint/no-unused-vars */

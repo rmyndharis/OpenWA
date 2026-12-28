@@ -49,7 +49,7 @@ function makeMessaging(stored: unknown = STORED): {
     normalizedSelfJid: () => '628177@s.whatsapp.net',
     getEphemeralExpiration: () => undefined,
     toUnixSeconds: () => 1,
-    loadLib: () => Promise.resolve({} as never),
+    loadLib: () => Promise.resolve({ proto: { Message: { fromObject: (content: unknown) => content } } } as never),
     getStoredMessage,
     wasDeletedForEveryone: () => false,
     pendingEditOf: () => undefined,
@@ -106,7 +106,7 @@ describe('BaileysMessaging — a quote rides along with every content kind', () 
     await send(messaging);
 
     expect(sock.sendMessage).toHaveBeenCalledTimes(1);
-    expect(optionsOf(sock).quoted).toBe(STORED);
+    expect(optionsOf(sock).quoted).toEqual(STORED);
   });
 
   // Known-negative control. Without it an implementation that attached the quote unconditionally —

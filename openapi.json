@@ -6383,7 +6383,7 @@
             }
           },
           "404": {
-            "description": "No such message: the id is outside the engine's lookup window (roughly the last hundred messages of the chat, or absent from the Baileys store) or the message was revoked.",
+            "description": "No such message: the id is outside the engine's lookup window (on whatsapp-web.js the 600 newest entries of the chat, on Baileys the message store) or the message was revoked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6515,7 +6515,7 @@
             }
           },
           "404": {
-            "description": "No such message: the id is outside the engine's lookup window (roughly the last hundred messages of the chat, or absent from the Baileys store) or the message was revoked.",
+            "description": "No such message: the id is outside the engine's lookup window (on whatsapp-web.js the 600 newest entries of the chat, on Baileys the message store) or the message was revoked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6646,7 +6646,7 @@
             }
           },
           "404": {
-            "description": "No such message: the id is outside the engine's lookup window (roughly the last hundred messages of the chat, or absent from the Baileys store) or the message was revoked.",
+            "description": "No such message: the id is outside the engine's lookup window (on whatsapp-web.js the 600 newest entries of the chat, on Baileys the message store) or the message was revoked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6778,7 +6778,7 @@
             }
           },
           "404": {
-            "description": "No such message: the id is outside the engine's lookup window (roughly the last hundred messages of the chat, or absent from the Baileys store) or the message was revoked.",
+            "description": "No such message: the id is outside the engine's lookup window (on whatsapp-web.js the 600 newest entries of the chat, on Baileys the message store) or the message was revoked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7175,7 +7175,7 @@
             }
           },
           "404": {
-            "description": "No such message: the id is outside the engine's lookup window (roughly the last hundred messages of the chat, or absent from the Baileys store) or the message was revoked.",
+            "description": "No such message: the id is outside the engine's lookup window (on whatsapp-web.js the 600 newest entries of the chat, on Baileys the message store) or the message was revoked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7498,7 +7498,7 @@
             }
           },
           "404": {
-            "description": "No such message: the id is outside the engine's lookup window (roughly the last hundred messages of the chat, or absent from the Baileys store) or the message was revoked.",
+            "description": "No such message: the id is outside the engine's lookup window (on whatsapp-web.js the 600 newest entries of the chat, on Baileys the message store) or the message was revoked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -23512,6 +23512,11 @@
             "type": "number",
             "description": "How many times the message has been forwarded. Set with `isForwarded`.",
             "example": 1
+          },
+          "isAiGenerated": {
+            "type": "boolean",
+            "description": "True when WhatsApp marks the message as written by the AI agent of a WhatsApp Business account. Absent otherwise, which does not say that a person wrote it.",
+            "example": true
           },
           "call": {
             "description": "Set for `call` messages.",

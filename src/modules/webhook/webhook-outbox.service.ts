@@ -213,6 +213,7 @@ export function redactedMessagePayload(payload: Record<string, unknown>): Record
     isForwarded,
     forwardingScore,
     adReferral,
+    isAiGenerated,
     edited,
     ...kept
   } = payload;
