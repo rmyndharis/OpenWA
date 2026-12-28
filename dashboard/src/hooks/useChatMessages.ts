@@ -449,9 +449,11 @@ async function askAboutSends(queryClient: QueryClient, key: MessagesQueryKey): P
     if (!thread.some(m => m.id === send.id)) continue;
     const stored = messages.find(m => m.id === send.id);
     if (stored && !beingSent(stored)) {
-      // Merged into the row it was read with, which holds the media this answer leaves out.
-      const [settled] = mergeOrAppend([{ ...send, waMessageId: stored.waMessageId }], stored);
-      upsertCachedMessage(queryClient, key, settled, { dropId: send.id });
+      // Merged into the row it was read with, which holds the media this answer leaves out. What the thread learned of it
+      // since, from an event or a refresh, is newer than the answer and is merged over that.
+      const since = stored.waMessageId ? thread.filter(byMessageId(stored.waMessageId)) : [];
+      const [settled] = [stored, ...since].reduce(mergeOrAppend, [{ ...send, waMessageId: stored.waMessageId }]);
+      upsertCachedMessage(queryClient, key, { ...settled, id: send.id }, { dropId: send.id });
     } else if (replaced(send)) {
       for (const message of lacking(thread).reverse()) upsertCachedMessage(queryClient, key, message);
       updateCachedMessages(queryClient, key, list => removeMessageById(list, send.id));

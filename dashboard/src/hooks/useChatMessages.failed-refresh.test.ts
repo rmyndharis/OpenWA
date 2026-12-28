@@ -57,7 +57,7 @@ const outgoing = (createdAt: number) => ({
   id: 'stored',
   waMessageId: undefined as string | undefined,
   direction: 'outgoing' as const,
-  status: 'pending' as 'pending' | 'sent' | 'failed',
+  status: 'pending' as 'pending' | 'sent' | 'delivered' | 'failed',
   type: 'text' as const,
   from: 'me',
   to: 'c1@c.us',
@@ -65,7 +65,12 @@ const outgoing = (createdAt: number) => ({
   createdAt: new Date(createdAt).toISOString(),
   mediaPath: undefined as string | undefined,
   metadata: undefined as
-    { media: { mimetype: string; data?: string; omitted?: boolean; archived?: boolean } } | undefined,
+    | {
+        media: { mimetype: string; data?: string; omitted?: boolean; archived?: boolean };
+        edited?: boolean;
+        reactions?: Record<string, string>;
+      }
+    | undefined,
 });
 
 const photo = { mimetype: 'image/png', data: 'AAAA' };
@@ -688,6 +693,36 @@ test('a picture whose own copy took its place is shown sent, though the read tha
   late[1]();
   await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
 });
+
+// What the thread learned of a message since is newer than the answer that says what became of it.
+for (const by of ['its events', 'a refresh']) {
+  test(`a message that ${by} changed while it was asked about does not go back to how it was sent`, async () => {
+    newest = [{ ...outgoing(Date.now()), metadata: { media: photo } }];
+    const { client, result } = await open(false);
+    unanswered = 0;
+    const sent = { ...newest[0], waMessageId: 'WA1', status: 'sent' as const };
+    newest = [sent];
+    await rtl.waitFor(() => assert.equal(late.length, 1));
+
+    const since = { body: 'edited', status: 'delivered' as const };
+    const marks = { edited: true, reactions: { '1@c.us': 'ok' } };
+    if (by === 'a refresh') {
+      unanswered = undefined;
+      newest = [{ ...sent, ...since, metadata: { media: photo, ...marks } }];
+      await rtl.act(() => client.invalidateQueries({ queryKey: KEY }));
+    } else {
+      rtl.act(() => upsertCachedMessage(client, KEY, { ...sent, ...since, id: 'WA1', metadata: marks }));
+    }
+    await rtl.act(async () => {
+      late[0]();
+      await moment();
+    });
+    assert.deepEqual(
+      result.current.data?.filter(m => m.direction === 'outgoing').map(m => [m.body, m.status, m.metadata]),
+      [['edited', 'delivered', { media: photo, ...marks }]],
+    );
+  });
+}
 
 test('the messages a thread has are not written over or shown twice by those read to ask about one being sent', async () => {
   const now = Date.now();
