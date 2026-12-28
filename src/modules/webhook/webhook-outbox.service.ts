@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { And, EntityManager, In, IsNull, LessThan, Not, QueryDeepPartialEntity, Raw, Repository } from 'typeorm';
 import { WebhookOutboxEvent, WebhookOutboxState } from './entities/webhook-outbox-event.entity';
 import type { MessageEngineRef } from '../message/entities/message.entity';
+import { messageIdWithoutChat } from '../../engine/identity/wa-id';
 import { createLogger } from '../../common/services/logger.service';
 import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 import { pruneInBatches } from '../../common/utils/batched-prune';
@@ -93,6 +94,14 @@ export function messageDeliveryKeys(
   const prefix = `msg_${sessionId}_${waMessageId}_`;
   return { pattern: `${prefix.replace(/[\\%_]/g, ch => `\\${ch}`)}%`, keyFor: webhookId => `${prefix}${webhookId}` };
 }
+
+/**
+ * The delivery key of a message less its webhook (see messageDeliveryKeys) as a change holds it: without the person's
+ * chat its id names, which moves from the phone number to the lid, so a change finds the deliveries under either id.
+ * The copies of a list message share it and wait together.
+ */
+const heldKey = (key: string): string =>
+  key.replace(/^(msg_[^_]*_)(.*)_$/, (_key, head: string, id: string) => `${head}${messageIdWithoutChat(id)}_`);
 
 /**
  * The keys of a message's message.edited deliveries, one per edit occurrence (`edit_<session>_<id><occurrence>` per
@@ -256,8 +265,8 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   // Row id to the time it may be read again, for rows whose stored payload could not be read.
   private readonly unreadableUntil = new Map<string, number>();
 
-  // The delivery key, less its webhook, of each message with a change kept on this node that touches its copies, and
-  // whether a revoke is among them.
+  // The delivery key (see heldKey) of each message with a change kept on this node that touches its copies, and whether
+  // a revoke is among them.
   private readonly heldMessages = new Map<string, MessageHold>();
   // By webhook, key and event, the deliveries whose outbox rows could not be written: their copy, which a change of the
   // message reaches as it reaches a row, read by their later attempts (direct or queued) and their failure record.
@@ -321,7 +330,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   /** Keep the index of queued copies by message (see queuedCopiesOf) as a copy is queued or let go. */
   private indexQueued(copy: UnwrittenCopy, add: boolean): void {
     if (copy.queued === undefined || copy.messageId === undefined) return;
-    const message = `${copy.sessionId}\u0000${copy.messageId}`;
+    const message = `${copy.sessionId}\u0000${messageIdWithoutChat(copy.messageId)}`;
     const jobs = this.queuedByMessage.get(message) ?? new Map<string, boolean>();
     if (add) jobs.set(copy.queued, MESSAGE_CHANGE_EVENTS.includes(copy.event));
     else jobs.delete(copy.queued);
@@ -350,7 +359,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
    * no attempt.
    */
   holdMessage(sessionId: string, waMessageId: string, held: MessageHold | false): void {
-    const key = messageDeliveryKeys(sessionId, waMessageId).keyFor('');
+    const key = heldKey(messageDeliveryKeys(sessionId, waMessageId).keyFor(''));
     if (held) this.heldMessages.set(key, held);
     else this.heldMessages.delete(key);
   }
@@ -366,14 +375,14 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     delivery?: { sessionId: string; event: string; data?: Record<string, unknown> | null },
   ): boolean {
     if (this.heldMessages.size === 0) return false;
-    if (idempotencyKey.endsWith(`_${webhookId}`) && this.heldMessages.has(idempotencyKey.slice(0, -webhookId.length))) {
+    if (
+      idempotencyKey.endsWith(`_${webhookId}`) &&
+      this.heldMessages.has(heldKey(idempotencyKey.slice(0, -webhookId.length)))
+    ) {
       return true;
     }
     const messageId = delivery && MESSAGE_CHANGE_EVENTS.includes(delivery.event) ? delivery.data?.messageId : undefined;
-    return (
-      typeof messageId === 'string' &&
-      this.heldMessages.get(messageDeliveryKeys(delivery!.sessionId, messageId).keyFor('')) === 'revoke'
-    );
+    return typeof messageId === 'string' && this.messageHold(delivery!.sessionId, messageId) === 'revoke';
   }
 
   /**
@@ -957,14 +966,17 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     this.queuedCopyChanged = listener;
   }
 
-  /** The jobs of the queued deliveries this node keeps a copy for that carry the message, each with whether it is an edit event's. */
+  /**
+   * The jobs of the queued deliveries this node keeps a copy for that carry the message under either of its ids (see
+   * heldKey), each with whether it is an edit event's.
+   */
   queuedCopiesOf(sessionId: string, waMessageId: string): Array<[string, boolean]> {
-    return [...(this.queuedByMessage.get(`${sessionId}\u0000${waMessageId}`) ?? [])];
+    return [...(this.queuedByMessage.get(`${sessionId}\u0000${messageIdWithoutChat(waMessageId)}`) ?? [])];
   }
 
   /** What a change kept on this node holds of the message's deliveries (see holdMessage), if any. */
   messageHold(sessionId: string, waMessageId: string): MessageHold | undefined {
-    return this.heldMessages.get(messageDeliveryKeys(sessionId, waMessageId).keyFor(''));
+    return this.heldMessages.get(heldKey(messageDeliveryKeys(sessionId, waMessageId).keyFor('')));
   }
 
   /** Whether this node keeps a copy for a delivery whose outbox row could not be written. */

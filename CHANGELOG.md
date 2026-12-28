@@ -196,6 +196,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answered `404`.
 - whatsapp-web.js: the stored copy of such a message follows its acks and an edit or a deletion of it, made in WhatsApp
   or through the API, and a reaction once the gateway knows the phone number of the lid. It kept its text and status.
+- whatsapp-web.js: a webhook delivery of such a message still waiting to go out takes an edit or a deletion of it too,
+  and waits for one the database refused. It went out with the earlier text.
 - whatsapp-web.js: `message.ack`, `poll.vote`, `message.edited` and `message.revoked` of such a message name its chat by
   the lid, as its id does. They named the phone number, so a webhook filter or an API key for the lid missed them. One
   for the phone number misses them while the gateway does not know that the lid belongs to it.

@@ -24,7 +24,7 @@ import { WebhookReconcilerService } from '../webhook/webhook-reconciler.service'
 import type { ParkedChange } from './message-change-park';
 import { MessageProjector, PARKED_CHANGE_MAX_AGE_MS, PARKED_VARIANTS_MAX } from './message-projector.service';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
-import { RECOVERY_MAX_BYTES, RECOVERY_MAX_RECORD_FAILURES } from '../../common/utils/recovery-queue';
+import { RECOVERY_MAX_BYTES, RECOVERY_MAX_RECORD_FAILURES, RecoveryQueue } from '../../common/utils/recovery-queue';
 import { SessionOwnershipService } from './session-ownership.service';
 import * as sharedConnection from '../../common/utils/shared-connection';
 import { EngineRegistry } from '../../engine/engine-registry.service';
@@ -1207,6 +1207,59 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       expect(handedOver).toEqual(['older: deleted']);
     });
 
+    it.each<[string, () => unknown, unknown[]]>([
+      ['an edit made on the phone', () => editOnPhone('edited text'), ['edited text']],
+      ['an edit through the API', () => editThroughApi(newer, 'edited text'), ['edited text']],
+      ['a delete through the API', () => deleteThroughApi(newer), ['']],
+    ])('holds the delivery stored under the older id while %s is kept', async (_what, change, sent) => {
+      await storeUnder(older);
+      outage = 'on';
+      void change();
+      await settle();
+      outage = 'off';
+
+      expect(heldOnThisNode(older)).toBe(true);
+      expect(await sweptBodies()).toEqual([]);
+      await recover();
+      expect(heldOnThisNode(older)).toBe(false);
+      expect(await sweptBodies()).toEqual(sent);
+    });
+
+    it('leaves the new text in the delivery stored under the older id when the row refuses the edit', async () => {
+      await storeUnder(older);
+      outage = 'refuse';
+      editOnPhone(REFUSED);
+      await settle();
+      for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await projector.retryParkedChanges();
+      await settle();
+
+      expect(changesLost()).toHaveLength(1);
+      expect(await rowOf(older)).toMatchObject({ body: 'first text' });
+      expect(await outboxOf(older)).toEqual([{ state: 'pending', body: REFUSED }]);
+    });
+
+    it('hands the text of an edit that names only the lid to one kept under the older id', async () => {
+      await storeUnder(newer);
+      outage = 'on';
+      await projector.recordOutboundMessageEdit(sessionId, older, 'first edit', {
+        kind: 'edit',
+        chatId: lid,
+        callerChatId: CHAT,
+        fromMe: true,
+      });
+      outage = 'off';
+      await projector.recordOutboundMessageEdit(sessionId, newer, 'second edit', {
+        kind: 'edit',
+        chatId: lid,
+        callerChatId: lid,
+        fromMe: true,
+      });
+      await recover();
+
+      expect(await rowOf(newer)).toMatchObject({ body: 'second edit' });
+      expect(handedOver).toEqual(['newer: second edit']);
+    });
+
     it.each([
       ['under the older id', [older], ['older: deleted']],
       ['under the newer id', [newer], ['newer: deleted']],
@@ -1255,6 +1308,113 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
         expect(handedOver).toEqual(['older: deleted']);
       },
     );
+  });
+
+  describe('a change that names a message by the lid alone', () => {
+    const older = `true_${CHAT}_3EB0`;
+    const newer = `true_${LID}_3EB0`;
+    const editOnPhone = (messageId: string, chatId: string, body: string): void =>
+      projector.applyMessageEditQueued(sessionId, {
+        messageId,
+        chatId,
+        from: '628222@c.us',
+        to: chatId,
+        body,
+        fromMe: true,
+      } as never);
+    const byLid = { chatId: LID, callerChatId: LID } as const;
+    const editByLid: Array<[string, () => unknown]> = [
+      ['an edit made on the phone', () => editOnPhone(newer, LID, 'second edit')],
+      [
+        'an edit through the API',
+        () =>
+          projector.recordOutboundMessageEdit(sessionId, newer, 'second edit', {
+            kind: 'edit',
+            ...byLid,
+            fromMe: true,
+          }),
+      ],
+    ];
+
+    it.each(editByLid)('takes the place of an edit kept before its chat moved: %s', async (_what, change) => {
+      await storeRow(older, CHAT, true);
+      outage = 'on';
+      editOnPhone(older, CHAT, 'first edit');
+      await settle();
+      outage = 'off';
+      void change();
+      await settle();
+
+      expect([...projector.recoveryQueue().records('change')]).toEqual([]);
+      expect(await rowOf(older)).toMatchObject({ body: 'second edit' });
+    });
+
+    // The number on file for a lid can be another contact's, whose copy of a list message has the same key.
+    describe.each<[string, () => unknown, Record<string, unknown>]>([
+      ['edit', () => editOnPhone(older, CHAT, 'edited there'), { type: 'text', body: 'edited there' }],
+      [
+        'delete through the API',
+        () => projector.recordRevoke(sessionId, older, { kind: 'revoke', chatId: CHAT }),
+        { type: 'revoked', body: '' },
+      ],
+    ])('leaves the %s kept for the copy of another contact', (_kept, changeThere, thereAfter) => {
+      it.each<[string, string, () => unknown, Record<string, unknown>, boolean]>(
+        [false, true].flatMap(stillOut =>
+          [
+            ...editByLid.map(([what, change]) => ({ what, change, after: { type: 'text', body: 'second edit' } })),
+            {
+              what: 'a delete through the API',
+              change: () => projector.recordRevoke(sessionId, newer, { kind: 'revoke', ...byLid }),
+              after: { type: 'revoked', body: '' },
+            },
+          ].map(({ what, change, after }): [string, string, () => unknown, Record<string, unknown>, boolean] => [
+            what,
+            stillOut ? 'is kept too' : 'lands',
+            change,
+            after,
+            stillOut,
+          ]),
+        ),
+      )('when %s %s', async (_what, _how, change, after, stillOut) => {
+        await storeRow(older, CHAT, true);
+        await storeRow(newer, LID, true);
+        outage = 'on';
+        void changeThere();
+        await settle();
+        if (!stillOut) outage = 'off';
+        void change();
+        await settle();
+        await recover();
+
+        expect(await rowOf(newer)).toMatchObject(after);
+        expect(await rowOf(older)).toMatchObject(thereAfter);
+      });
+    });
+  });
+
+  // The copies of a list message share the key of their ids, each in the chat of its recipient.
+  it('keeps the changes of every copy of a list message apart, however many there are', async () => {
+    const recipients = Array.from({ length: PARKED_VARIANTS_MAX + 2 }, (_, i) => `62811100${i}@c.us`);
+    const idIn = (chatId: string): string => `true_${chatId}_3EB0`;
+    for (const chatId of recipients) await storeRow(idIn(chatId), chatId, true);
+    const rejournaled = jest.spyOn(RecoveryQueue.prototype, 'remeasure');
+    outage = 'on';
+    for (const chatId of recipients) {
+      const messageId = idIn(chatId);
+      projector.applyMessageEditQueued(sessionId, { messageId, chatId, body: `for ${chatId}`, fromMe: true } as never);
+      projector.applyReactionQueued(sessionId, { messageId, chatId, senderId: chatId, reaction: 'liked' });
+      await settle();
+    }
+    // What is kept for one copy is not written to the journal again for a change of another.
+    expect(rejournaled).not.toHaveBeenCalled();
+    await recover();
+
+    for (const chatId of recipients) {
+      expect(await rowOf(idIn(chatId))).toMatchObject({
+        body: `for ${chatId}`,
+        metadata: { reactions: { [chatId]: 'liked' } },
+      });
+    }
   });
 
   it('keeps the latest reaction to a message that goes by two ids', async () => {

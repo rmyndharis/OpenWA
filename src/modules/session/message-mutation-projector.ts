@@ -269,6 +269,11 @@ export class MessageMutationProjector {
     return (await this.storedRowVerdict(sessionId, waMessageId, source)).reason;
   }
 
+  /** Settle what is kept of a message once a change of it landed, under its id and the one its row is stored under. */
+  private async settle(id: string, messageId: string, landed: ChangeSlots, storedId = messageId): Promise<void> {
+    for (const under of new Set([messageId, storedId])) await this.settled(id, under, landed);
+  }
+
   /** The ids a message a change names can be stored under, its own first (see {@link storedMessageIds}). */
   idsOf(waMessageId: string, source?: MutationSource): Promise<string[]> {
     return storedMessageIds(waMessageId, source, this.resolveLid);
@@ -426,7 +431,7 @@ export class MessageMutationProjector {
           verdict,
         );
         if (canPark && !canPark()) return;
-        await this.settled(id, event.messageId, kept);
+        await this.settle(id, event.messageId, kept, verdict.storedId);
       } catch (err) {
         if (canPark && !canPark()) return;
         if (isLive && !isLive()) {
@@ -513,7 +518,7 @@ export class MessageMutationProjector {
           null;
       }
       if (canPark && !canPark()) return;
-      await this.settled(id, message.messageId, { edit: slot });
+      await this.settle(id, message.messageId, { edit: slot }, verdict.storedId);
     } catch (err) {
       if (canPark && !canPark()) return;
       if (isLive && !isLive()) {
@@ -691,7 +696,7 @@ export class MessageMutationProjector {
           const slot: EditSlot = { body, judge: source, mark: 'always', announceText: true };
           try {
             await this.writeEdit(sessionId, messageId, slot, true, verdict);
-            await this.settled(sessionId, messageId, { edit: slot });
+            await this.settle(sessionId, messageId, { edit: slot }, verdict?.storedId);
           } catch (err) {
             await this.park(sessionId, messageId, { edit: slot }, err);
           }
