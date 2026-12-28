@@ -371,14 +371,55 @@ test('a video or voice note whose row holds its file can be saved, whether the b
     // Sent by its address: a browser ignores the name there, and would leave the dashboard for the file.
     ['video', { mimetype: 'video/mp4', data: 'https://files.example/clip' }, 'video-db-1', '_blank'],
     ['audio', { mimetype: 'audio/mpeg', data: 'https://files.example/song' }, 'audio-db-1', '_blank'],
+    // Under the id of whatsapp-web.js, whose dot a browser takes for the start of a file ending: it then adds none.
+    ['video', { mimetype: 'video/mp4', data: 'AAAA' }, 'video-false_15551234567@c_us_3EB0', null],
   ];
   for (const [type, media, name, target] of cases) {
-    const { container } = renderThread('operator', [{ ...PROMPT, type, body: '', metadata: { media } }]);
+    const id = name.includes('@') ? 'false_15551234567@c.us_3EB0' : PROMPT.id;
+    const { container } = renderThread('operator', [{ ...PROMPT, id, type, body: '', metadata: { media } }]);
     const link = rtl.screen.getByRole('link', { name: 'Download' });
     assert.equal(link.getAttribute('href'), container.querySelector('video, audio')?.getAttribute('src'));
     assert.equal(link.getAttribute('download'), name);
     assert.equal(link.getAttribute('target'), target);
     rtl.cleanup();
+  }
+});
+
+// WebKit saves nothing from a data link of 64 MB, and a row can hold a file of that size.
+test('the data of a row is saved as a file of its type, and a file elsewhere as its link', async () => {
+  const files: Blob[] = [];
+  const originals = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+  URL.createObjectURL = (blob: Blob) => `blob:file-${files.push(blob)}`;
+  URL.revokeObjectURL = () => {};
+  // Where the browser goes once the page has had the click.
+  const followed: Array<string | null> = [];
+  const follow = (event: Event) => {
+    followed.push((event.target as Element).closest('a')?.getAttribute('href') ?? null);
+    event.preventDefault();
+  };
+  document.addEventListener('click', follow);
+  try {
+    for (const data of ['AAAA', 'data:audio/ogg;codecs=opus;base64,AAAA', 'https://files.example/note']) {
+      renderThread('operator', [
+        { ...PROMPT, type: 'voice', body: '', metadata: { media: { mimetype: 'audio/ogg', data } } },
+      ]);
+      const link = rtl.screen.getByRole('link', { name: 'Download' });
+      const before = link.getAttribute('href');
+      rtl.fireEvent.click(link);
+      await rtl.waitFor(() => assert.equal(link.getAttribute('href'), before, 'the link does not keep a file let go'));
+      rtl.cleanup();
+    }
+    assert.deepEqual(followed, ['blob:file-1', 'blob:file-2', 'https://files.example/note']);
+    assert.deepEqual(
+      files.map(blob => [blob.type, blob.size]),
+      [
+        ['audio/ogg', 3],
+        ['audio/ogg', 3],
+      ],
+    );
+  } finally {
+    document.removeEventListener('click', follow);
+    Object.assign(URL, { createObjectURL: originals.create, revokeObjectURL: originals.revoke });
   }
 });
 

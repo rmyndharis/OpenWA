@@ -150,7 +150,7 @@ function ArchivedMediaPreview({
     );
   }
 
-  const save = <MediaSaveLink url={state.url} name={filename || `${kind}-${id}`} />;
+  const save = <MediaSaveLink url={state.url} filename={filename} fallbackName={`${kind}-${id}`} />;
 
   switch (kind) {
     case 'image':

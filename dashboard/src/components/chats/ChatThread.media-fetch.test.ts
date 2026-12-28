@@ -253,6 +253,12 @@ test('a document is saved under the name the gateway answers, which its card sho
   assert.deepEqual(calls, [`GET ${PATH}`, `POST ${PATH}`, `GET ${PATH}`, `GET ${PATH}`]);
 });
 
+test('a document without a name is saved under the id of its message, whose dot is no start of a file ending', async () => {
+  serve(file);
+  rtl.fireEvent.click(marker(renderThread(fromHistory('document'))));
+  await waitFor(() => assert.deepEqual(saved, ['wamid_old']));
+});
+
 // Stored by a version that kept no marker for a file it did not store.
 test('a row stored without a word on its file offers it too, and its card names it once it is fetched', async () => {
   serve(

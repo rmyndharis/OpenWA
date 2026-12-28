@@ -58,7 +58,7 @@ function StatusMedia({
   return (
     <>
       <Player className="channel-media" src={src} controls />
-      <MediaSaveLink url={src} name={`${type}-${statusId}`} />
+      <MediaSaveLink url={src} fallbackName={`${type}-${statusId}`} />
     </>
   );
 }

@@ -379,8 +379,8 @@ function ChatThread({
           const link = document.createElement('a');
           link.href = objectUrl;
           // The stored filename when there is one; the message id is a unique fallback that keeps two
-          // downloads from the same thread apart.
-          link.download = filename || messageId;
+          // downloads from the same thread apart. A dot in it would pass for a file ending (see MediaSaveLink).
+          link.download = filename || messageId.replaceAll('.', '_');
           link.click();
           handedOff = true;
           scheduleObjectUrlRevoke(objectUrl);
@@ -975,7 +975,7 @@ function ChatThread({
                       className="chat-video-media"
                       onLoadedData={onMediaLoad}
                     />
-                    <MediaSaveLink url={mediaSrc} name={mediaInfo.filename || `video-${msg.id}`} />
+                    <MediaSaveLink url={mediaSrc} filename={mediaInfo.filename} fallbackName={`video-${msg.id}`} />
                   </div>
                 );
               case 'audio':
@@ -983,7 +983,7 @@ function ChatThread({
                 return (
                   <div className="message-media-audio">
                     <audio src={mediaSrc} controls className="chat-audio-media" />
-                    <MediaSaveLink url={mediaSrc} name={mediaInfo.filename || `audio-${msg.id}`} />
+                    <MediaSaveLink url={mediaSrc} filename={mediaInfo.filename} fallbackName={`audio-${msg.id}`} />
                   </div>
                 );
               case 'document':
