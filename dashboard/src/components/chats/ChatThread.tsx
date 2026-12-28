@@ -127,10 +127,10 @@ interface ChatThreadProps {
 }
 
 /**
- * How long after the pointer last went down or came up a focus that is not :focus-visible still counts as the
- * pointer's. A click focuses its target in the same task as its pointerdown, and the lightbox's close button
+ * How long after the pointer last went down or came up a focus that is not :focus-visible, or a click, still counts as
+ * the pointer's. A click focuses its target in the same task as its pointerdown, and the lightbox's close button
  * gives focus back to the bubble that opened it as it goes away, on the release of the press however long it
- * was held; a focus long after the pointer's last event is a script's or an assistive technology's.
+ * was held; one long after the pointer's last event is a script's or an assistive technology's.
  */
 const POINTER_FOCUS_WINDOW_MS = 1000;
 const MAX_TRACKED_BUTTON_PROMPTS = 500;
@@ -1191,10 +1191,13 @@ function ChatThread({
                     <div
                       className="message-actions-menu"
                       // A tap opens the menu under the finger, and its click lands on what is there by then: Delete,
-                      // where the ticks were. Only a press that began in the menu counts, or a key's click (detail 0).
+                      // where the ticks were. A pointer's click counts only when its press began in the menu. A key's
+                      // has detail 0, and a screen reader's in Firefox detail 1 with no pointer just before it.
                       onClickCapture={event => {
                         const pressed = pressedRef.current as Node | null;
-                        if (event.detail > 0 && !event.currentTarget.contains(pressed)) event.stopPropagation();
+                        const byPointer =
+                          event.detail > 0 && performance.now() - pointerAtRef.current < POINTER_FOCUS_WINDOW_MS;
+                        if (byPointer && !event.currentTarget.contains(pressed)) event.stopPropagation();
                       }}
                     >
                       <button

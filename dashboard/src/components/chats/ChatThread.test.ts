@@ -1645,6 +1645,7 @@ test('a pointer press marks pointer use, a key press clears it, and focus reveal
 
 // A touch screen has no hover, so a tap opens the menu, and its click goes to what lies under the finger by then.
 test('the tap that opens the actions of a message presses none of them, and the next one does', () => {
+  const clock = holdClock();
   const pressed: string[] = [];
   const { container } = renderThread('operator', [{ ...PROMPT, direction: 'outgoing' }], CHAT, {
     onReply: () => pressed.push('reply'),
@@ -1655,6 +1656,9 @@ test('the tap that opens the actions of a message presses none of them, and the 
   assert.ok(ticks);
   const tap = (down: Element, under = down) => {
     rtl.fireEvent.pointerDown(down);
+    // Held for longer than the window, and released.
+    clock.advance(5_000);
+    rtl.fireEvent.pointerUp(down);
     rtl.fireEvent.click(under, { detail: 1 });
     return pressed.splice(0);
   };
@@ -1671,6 +1675,11 @@ test('the tap that opens the actions of a message presses none of them, and the 
     rtl.fireEvent.pointerDown(ticks);
     button.click();
     assert.deepEqual(pressed.splice(0), [action], `${action} takes no key`);
+    // Firefox gives a screen reader's press the events of a mouse, but not those of a pointer.
+    clock.advance(5_000);
+    rtl.fireEvent.mouseDown(button);
+    rtl.fireEvent.click(button, { detail: 1 });
+    assert.deepEqual(pressed.splice(0), [action], `${action} takes no press of a screen reader`);
   }
 });
 
