@@ -3758,6 +3758,12 @@ function scrollEvents(el: HTMLElement): () => void {
   };
 }
 
+/** The first row in view, and where. */
+function inView(): string {
+  const row = [...document.querySelectorAll('[data-id]')].find(r => r.getBoundingClientRect().bottom > 0);
+  return `${row?.getAttribute('data-id')} at ${row?.getBoundingClientRect().top}`;
+}
+
 // The commit without the panel writes where they are, and the event of the browser's own move to the new end is that write.
 test('a reader whom a wider room leaves at the bottom while an older page is on its way is kept there', () => {
   const { render, screen, fireEvent, cleanup } = rtl;
@@ -3798,6 +3804,58 @@ test('a reader whom a wider room leaves at the bottom while an older page is on 
     browser.restore();
   }
 });
+
+// What was between the message they were on and the one the longer text shows them now is not above them any more. A
+// browser tells of the room and of the images in the order in which each was first watched, and of a load before both.
+for (const first of ['room', 'images', 'loads'] as const) {
+  for (const what of ['grow in the same frame', 'grow later', 'get lower with it'] as const) {
+    test(`images that ${what} move no reader in a room that got narrower with an older page on its way, told of the ${first} first`, async () => {
+      const { render, screen, fireEvent, cleanup } = rtl;
+      cleanup();
+      const t: Thread = { rows: textRows('a', 46), top: 0 };
+      const restore = installRows(t);
+      const browser = installObserver(t);
+      const images = (img: number) => {
+        t.rows = t.rows.map((r, i) => (i === 20 || i === 22 ? { ...r, img } : r));
+      };
+      try {
+        if (first !== 'room') images(0);
+        const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+        const el = screen.getByTestId('thread');
+        fireEvent.scroll(el);
+        const scrolled = scrollEvents(el);
+        images(what === 'get lower with it' ? 200 : 0);
+        panelMoves(t, 500, 100);
+        rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+        browser.draw();
+        el.scrollTop = 3050;
+        scrolled();
+        hook().onOlderMessagesRequested();
+        rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+
+        panelMoves(t, 300, 200);
+        const seen = inView();
+        if (what === 'grow later') browser.draw();
+        scrolled();
+        images(what === 'get lower with it' ? 150 : 200);
+        if (first === 'loads') {
+          container.querySelectorAll('img').forEach(currentTarget => hook().onMediaLoad({ currentTarget }));
+          await nextFrame();
+        }
+        browser.draw();
+        scrolled();
+        assert.equal(inView(), seen);
+
+        t.rows = [...textRows('p', 20, 200), ...t.rows];
+        rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+        assert.equal(inView(), seen, 'the older page moved them');
+      } finally {
+        restore();
+        browser.restore();
+      }
+    });
+  }
+}
 
 for (const what of ['the composer grows', 'the room gets narrower']) {
   test(`a thread at its bottom keeps the message the page went to in view when ${what}`, async () => {

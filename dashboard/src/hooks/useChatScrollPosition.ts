@@ -385,31 +385,6 @@ export function useChatScrollPosition(
     [followBottom, onItsWay, rememberPosition, writeScrollTop],
   );
 
-  // The container changes size under a thread that does not: the composer below it grows a line with its draft, a
-  // banner opens above the composer, the room gets narrower and its text wraps anew. scrollTop stays where it was,
-  // so the newest message of a thread at its bottom would end under the composer, and a message the thread is kept on
-  // would leave the view, only to come back with the next image. Both are put back when the box is not the one last seen;
-  // the first look at a container only records it. Any other reader further back keeps their offset from the top, and an
-  // older page is held by a row's place in the content, which a write of scrollTop does not move.
-  const followBox = useCallback(
-    (el: HTMLDivElement) => {
-      const box = boxRef.current;
-      const resized = box?.el === el && (box.width !== el.clientWidth || box.height !== el.clientHeight);
-      boxRef.current = { el, width: el.clientWidth, height: el.clientHeight };
-      if (resized && loadedRef.current) keepPlace(el);
-    },
-    [keepPlace],
-  );
-
-  // jsdom and old browsers have no ResizeObserver: there the scroll listener below is the only caller.
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(() => followBox(el));
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [activeChatId, followBox]);
-
   // Holds the reader through the media that got higher or lower or whose load arrived since this last ran (see
   // settleMedia): sorted by document order, each element is read, re-seeded and counted before the next, so every one is
   // classified against where what grew above it leaves the reader. With an older page out, what is corrected for here
@@ -468,6 +443,35 @@ export function useChatScrollPosition(
     olderAnchorRef.current = readingAnchor(el);
     awaitingOlderRowsRef.current = true;
   }, [applyMediaGrowth]);
+
+  // The container changes size under a thread that does not: the composer below it grows a line with its draft, a
+  // banner opens above the composer, the room gets narrower and its text wraps anew. scrollTop stays where it was,
+  // so the newest message of a thread at its bottom would end under the composer, and a message the thread is kept on
+  // would leave the view, only to come back with the next image. Both are put back when the box is not the one last seen;
+  // the first look at a container only records it. Any other reader further back keeps their offset from the top.
+  const followBox = useCallback(
+    (el: HTMLDivElement) => {
+      const box = boxRef.current;
+      const resized = box?.el === el && (box.width !== el.clientWidth || box.height !== el.clientHeight);
+      boxRef.current = { el, width: el.clientWidth, height: el.clientHeight };
+      if (!resized || !loadedRef.current) return;
+      keepPlace(el);
+      if (!awaitingOlderRowsRef.current) return;
+      // In text that wraps anew they see another message, and what is to land is measured from that one.
+      olderAnchorRef.current = null;
+      onOlderMessagesRequested();
+    },
+    [keepPlace, onOlderMessagesRequested],
+  );
+
+  // jsdom and old browsers have no ResizeObserver: there the scroll listener below is the only caller.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => followBox(el));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeChatId, followBox]);
 
   // Track pin state from scroll geometry: any scroll that lands at the bottom (ours or the user's)
   // pins; any scroll away (only ever the user's) unpins. The SAME listener saves the visible
@@ -697,13 +701,14 @@ export function useChatScrollPosition(
   // decode has no request event to hang a snapshot on, so each element is read against the height
   // `measureMedia` seeded at insertion (applyMediaGrowth), and that says whether the reader moved at all.
   const settleMedia = useCallback(() => {
-    applyMediaGrowth();
     const el = containerRef.current;
+    if (el) followBox(el);
+    applyMediaGrowth();
     if (!el) return;
     keepPlace(el);
     // What grew in view moved the rows below it, which a page still out is measured by.
     if (awaitingOlderRowsRef.current) onOlderMessagesRequested();
-  }, [applyMediaGrowth, keepPlace, onOlderMessagesRequested]);
+  }, [applyMediaGrowth, followBox, keepPlace, onOlderMessagesRequested]);
 
   const stopWatching = useCallback((media: Element) => {
     loadingMediaRef.current.delete(media);
@@ -723,6 +728,8 @@ export function useChatScrollPosition(
       loadingMediaRef.current.add(el);
       if (typeof ResizeObserver !== 'undefined') {
         mediaObserverRef.current ??= new ResizeObserver(() => {
+          // The room can have changed with them, and a browser may tell of that only after this.
+          if (containerRef.current) followBox(containerRef.current);
           // With nothing higher, a page still out stays measured from where the reader was.
           const grew = [...loadingMediaRef.current].some(media => grownBy(media, mediaHeights.current) > 0);
           if (grew || pinnedRef.current || pendingRestoreRef.current) settleMedia();
@@ -732,7 +739,7 @@ export function useChatScrollPosition(
       }
       return () => stopWatching(el);
     },
-    [applyMediaGrowth, settleMedia, stopWatching],
+    [applyMediaGrowth, followBox, settleMedia, stopWatching],
   );
 
   const onMediaLoad = useCallback(
