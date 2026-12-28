@@ -86,18 +86,19 @@ test('they are not asked for in a tab nobody looks at, nor for a channel that wa
   assert.equal(reads, asked, 'asked for a closed channel');
 });
 
-for (const [when, first, reached] of [
-  ['at once', () => json({ message: 'down' }, 503), 2],
-  ['once the page is back', reloading, 3],
-] as const) {
-  test(`posts refused for another reason ${when} show the failure`, async () => {
-    answer = first;
-    const { result } = open();
-    await rtl.waitFor(() => assert.ok(reads >= reached - 1));
-    answer = () => json({ message: 'down' }, 503);
-    await rtl.waitFor(() => assert.equal((result.current.error as { status?: number } | null)?.status, 503));
-    const asked = reads;
-    await moment();
-    assert.equal(reads, asked);
-  });
-}
+test('posts refused for another reason are asked for once more, then show the failure', async () => {
+  answer = () => json({ message: 'down' }, 503);
+  const { result } = open();
+  await rtl.waitFor(() => assert.equal((result.current.error as { status?: number } | null)?.status, 503));
+  assert.equal(reads, 2);
+});
+
+test('posts refused for another reason once the page is back show the failure', async () => {
+  answer = reloading;
+  const { result } = open();
+  await rtl.waitFor(() => assert.ok(reads > 1));
+  const asked = reads;
+  answer = () => json({ message: 'down' }, 503);
+  await rtl.waitFor(() => assert.equal((result.current.error as { status?: number } | null)?.status, 503));
+  assert.equal(reads, asked + 1);
+});

@@ -2107,41 +2107,49 @@ function comeBack(t: Thread, rerender: (ui: ReturnType<typeof createElement>) =>
 }
 
 // The chat is shown again with its images not decoded, and the refresh lands before they are: what the gap brought takes
-// rows from the top, images among them.
-test('a refresh that lands before the images of a reopened chat leaves the reader on the message they left', async () => {
-  const { render, screen, fireEvent, cleanup } = rtl;
-  cleanup();
-  const t: Thread = { rows: textRows('a', 46).map(r => ({ ...r, wa: `W${r.id}` })), top: 0 };
-  for (const i of [2, 5, 12, 15]) t.rows[i] = { ...t.rows[i], img: 300 };
-  const restore = installRows(t);
-  try {
-    const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
-    const el = screen.getByTestId('thread');
-    fireEvent.scroll(el);
-    readerScrollsTo(el, 3050); // 50px into a18
-    const onA18 = () => assert.equal(container.querySelector('[data-id="a18"]')?.getBoundingClientRect().top, -50);
-    onA18();
-    comeBack(
-      t,
-      rerender,
-      t.rows.map(r => (r.img === undefined ? r : { ...r, img: 0 })),
-    );
-    onA18();
-    t.rows = [...t.rows.slice(10), ...textRows('n', 10)];
-    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
-    fireEvent.scroll(el);
-    onA18();
-    for (const id of ['a12', 'a15']) {
-      t.rows = t.rows.map(r => (r.id === id ? { ...r, img: 300 } : r));
-      hook().onMediaLoad({ currentTarget: container.querySelector(`img[data-img="${id}"]`) });
-      await nextFrame();
+// rows from the top, images among them. With the images at the end, the thread is too short at first to go to that message.
+for (const [what, images, at, left] of [
+  ['', ['a2', 'a5', 'a12', 'a15'], 3050, 'a18'],
+  [' that the thread was too short to show', ['a43', 'a44', 'a45'], 4350, 'a43'],
+] as const) {
+  test(`a refresh that lands before the images of a reopened chat leaves the reader on the message they left${what}`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const draw = (rows: Row[], img: number, ids: readonly string[] = images) =>
+      rows.map(r => (ids.includes(r.id) ? { ...r, img } : r));
+    const t: Thread = {
+      rows: draw(
+        textRows('a', 46).map(r => ({ ...r, wa: `W${r.id}` })),
+        300,
+      ),
+      top: 0,
+    };
+    const restore = installRows(t);
+    try {
+      const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
       fireEvent.scroll(el);
-      onA18();
+      readerScrollsTo(el, at);
+      const place = () => container.querySelector(`[data-id="${left}"]`)?.getBoundingClientRect().top;
+      assert.equal(place(), -50);
+      comeBack(t, rerender, draw(t.rows, 0));
+      assert.equal(place() === -50, !what);
+      t.rows = [...t.rows.slice(10), ...textRows('n', 10)];
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+      fireEvent.scroll(el);
+      assert.equal(place(), -50);
+      for (const id of images.filter(image => t.rows.some(r => r.id === image))) {
+        t.rows = draw(t.rows, 300, [id]);
+        hook().onMediaLoad({ currentTarget: container.querySelector(`img[data-img="${id}"]`) });
+        await nextFrame();
+        fireEvent.scroll(el);
+        assert.equal(place(), -50);
+      }
+    } finally {
+      restore();
     }
-  } finally {
-    restore();
-  }
-});
+  });
+}
 
 // The message they left is in the history, which is refused for now: an older page lands first.
 test('older rows that land without the message of a saved spot hold the reader on what they see', async () => {

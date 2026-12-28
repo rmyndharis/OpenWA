@@ -637,29 +637,45 @@ for (const chat of ['a long chat', 'a chat with no other message']) {
 }
 
 test('the messages a thread has are not written over or shown twice by those read to ask about one being sent', async () => {
-  newest = [outgoing(Date.now())];
+  const now = Date.now();
+  const other = (n: number, body: string) => ({
+    ...outgoing(now - n),
+    id: `other_${n}`,
+    waMessageId: `OTHER${n}`,
+    status: 'sent' as const,
+    body,
+  });
+  const known = other(2, 'as it was sent');
+  newest = [outgoing(now), known];
   const { client, result } = await open(false);
   // The composer shows what the reader sends under an id of its own, and keeps it for what was not sent.
   const own = (['failed', 'pending'] as const).map((status, n) => ({
-    ...outgoing(Date.now() + n),
+    ...outgoing(now + 1 + n),
     body: 'mine',
     status,
   }));
   rtl.act(() => {
-    updateCachedMessages(client, KEY, list => list.map(m => (m.id === 'm0' ? { ...m, body: 'edited' } : m)));
+    updateCachedMessages(client, KEY, list => list.map(m => (m.id === known.id ? { ...m, body: 'edited' } : m)));
     own.forEach(m => upsertCachedMessage(client, KEY, { ...m, id: `temp_${m.status}` }));
   });
   const echo = { ...newest[0], id: 'echo', waMessageId: 'WA1', status: 'sent' as const };
-  newest = [...own.map(m => ({ ...m, id: `stored_${m.status}` })).reverse(), echo];
+  newest = [...own.map(m => ({ ...m, id: `stored_${m.status}` })).reverse(), echo, other(1, 'missed'), known];
   await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
   assert.deepEqual(
-    result.current.data?.slice(-4).map(m => [m.body, m.status]),
+    result.current.data?.slice(-5).map(m => [m.body, m.status]),
     [
-      ['edited', undefined],
+      ['edited', 'sent'],
+      ['missed', 'sent'],
       ['on its way', 'sent'],
       ['mine', 'failed'],
       ['mine', 'pending'],
     ],
+  );
+  const page = client.getQueryData<{ pages: Array<{ db: Array<{ body: string }> }> }>(KEY)?.pages[0].db;
+  assert.deepEqual(
+    page?.slice(-2).map(m => m.body),
+    ['missed', 'on its way'],
+    'not added oldest first',
   );
 });
 
