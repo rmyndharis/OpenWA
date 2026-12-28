@@ -1001,7 +1001,7 @@ export class MessageService implements PluginMessagePort {
           ),
         );
       }
-      if (archived) await this.chatMediaArchive?.archive({ id, sessionId, metadata, mediaPath: undefined });
+      if (archived) await this.chatMediaArchive?.archive({ ...row, metadata, mediaPath: undefined });
       return {
         mimetype: media.mimetype,
         sizeBytes: Buffer.byteLength(media.data, 'base64'),
