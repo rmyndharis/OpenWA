@@ -377,7 +377,9 @@ function Probe({
   useEffect(() => {
     hookRef.current = result;
   });
-  return createElement('div', { ref: result.containerRef, 'data-testid': 'thread' });
+  // An image that is still to load, as jsdom leaves any that has a source.
+  const image = createElement('img', { ref: result.measureMedia, src: 'image.png' });
+  return createElement('div', { ref: result.containerRef, 'data-testid': 'thread' }, image);
 }
 
 const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
@@ -1154,7 +1156,15 @@ test('a decode after an older page landed does not apply the saved spot from bef
 // decodes, under its text or (imgFirst) above it. Positions are what a browser would report for them at the current
 // scrollTop.
 
-type Row = { id: string; h: number; img?: number; anchor?: false; imgFirst?: true; wa?: string };
+type Row = {
+  id: string;
+  h: number;
+  img?: number;
+  as?: 'video' | 'preview';
+  anchor?: false;
+  imgFirst?: true;
+  wa?: string;
+};
 type Thread = { rows: Row[]; top: number; client?: number };
 
 const rowsHeight = (t: Thread) => t.rows.reduce((sum, r) => sum + r.h + (r.img ?? 0), 0);
@@ -1215,7 +1225,11 @@ function RowsProbe({ chatId, rows, fetching = false }: { chatId: string; rows: R
           'data-wa-message-id': r.wa,
           ...(r.anchor === false ? {} : { 'data-scroll-anchor': r.id }),
         },
-        r.img === undefined ? null : createElement('img', { ref: result.measureMedia, 'data-img': r.id }),
+        r.img === undefined
+          ? null
+          : r.as === 'preview' // of an archived image, which is drawn once it is fetched
+            ? createElement('div', { 'aria-busy': 'true' })
+            : createElement(r.as ?? 'img', { ref: result.measureMedia, 'data-img': r.id, src: 'image.png' }),
       ),
     ),
   );
@@ -3510,6 +3524,180 @@ for (const reopened of [false, true]) {
     }
   });
 }
+
+/** The reader leaves A this far above its end, and B further back. A is then drawn again, in a room of `client` px. */
+function leaveAndComeBack(
+  t: Thread,
+  rerender: (ui: ReturnType<typeof createElement>) => void,
+  { above = 60, client = CLIENT_HEIGHT, rows = t.rows, fetching = false } = {},
+): void {
+  const el = rtl.screen.getByTestId('thread');
+  rtl.fireEvent.scroll(el);
+  readerScrollsTo(el, rowsMax(t) - above);
+  t.rows = textRows('b', 46);
+  rerender(createElement(RowsProbe, { chatId: 'B', rows: t.rows }));
+  rtl.fireEvent.scroll(el);
+  readerScrollsTo(el, 1000);
+  t.client = client;
+  t.rows = rows;
+  rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching }));
+  rtl.fireEvent.scroll(el);
+}
+
+function messageArrives(t: Thread, rerender: (ui: ReturnType<typeof createElement>) => void, fetching = false): void {
+  const el = rtl.screen.getByTestId('thread');
+  const was = el.scrollTop;
+  hook().onMessageAppended('incoming');
+  t.rows = [...t.rows, { id: `new${t.rows.length}`, h: 37 }];
+  rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching }));
+  if (el.scrollTop !== was) rtl.fireEvent.scroll(el);
+}
+
+// Someone leaves a chat 60 px above its end. With a room that is 81 px taller when they are back, as without the draft of
+// five lines it had or the panel beside it, that place is past the end.
+for (const what of [
+  'is taller when they are back',
+  'gets taller once they are back',
+  'gets taller once they are back, and lower with a new draft',
+  'is taller when they are back, with a refresh on its way',
+  'is as it was',
+]) {
+  test(`new messages are followed in a chat opened again near its end, in a room that ${what}`, () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const small = what === 'is as it was' ? CLIENT_HEIGHT : CLIENT_HEIGHT - 81;
+    const t: Thread = { rows: textRows('a', 46), top: 0, client: small };
+    const restore = installRows(t);
+    const room = (client: number) => {
+      t.client = client;
+      fireEvent.scroll(screen.getByTestId('thread'));
+    };
+    try {
+      const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      const fetching = what.endsWith('on its way');
+      leaveAndComeBack(t, rerender, { client: what.startsWith('gets') ? small : CLIENT_HEIGHT, fetching });
+      if (what.startsWith('gets')) {
+        assert.equal(el.scrollTop, 4221, 'the chat did not open at the place they left');
+        room(CLIENT_HEIGHT);
+      }
+      if (what.endsWith('new draft')) {
+        room(small);
+        assert.equal(el.scrollTop, rowsMax(t), 'the newest message is under the draft');
+      }
+      if (fetching) {
+        messageArrives(t, rerender, true);
+        assert.equal(el.scrollTop, 4200, 'the place was given up with the refresh on its way');
+        rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      }
+      for (const message of ['first', 'second']) {
+        messageArrives(t, rerender);
+        assert.equal(el.scrollTop, rowsMax(t), `the ${message} message is below the fold`);
+      }
+      t.rows = textRows('b', 46);
+      rerender(createElement(RowsProbe, { chatId: 'B', rows: t.rows }));
+      assert.equal(el.scrollTop, 1000, 'the other chat lost its place');
+    } finally {
+      restore();
+    }
+  });
+}
+
+// The image above them is an archived one, whose preview is not as high.
+test('a new message moves no reader further back in a chat opened again, and leaves them the place they are kept on', async () => {
+  const { render, screen, cleanup } = rtl;
+  cleanup();
+  const rowsOfA = (over: Partial<Row>): Row[] => textRows('a', 46).map(r => (r.id === 'a2' ? { ...r, ...over } : r));
+  const t: Thread = { rows: rowsOfA({ img: 200 }), top: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    leaveAndComeBack(t, rerender, { above: 160, rows: rowsOfA({ img: 40, as: 'preview' }) });
+    messageArrives(t, rerender);
+    assert.equal(el.scrollTop, 4080);
+    for (const img of [0, 200]) {
+      t.rows = [...rowsOfA({ img }), ...t.rows.slice(46)];
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    }
+    hook().onMediaLoad({ currentTarget: container.querySelector('[data-img]') });
+    await nextFrame();
+    assert.equal(el.scrollTop, 4240, 'they are not on the place they left');
+  } finally {
+    restore();
+  }
+});
+
+// What is still to get its height from the message they were on down brings a place past the end within reach.
+for (const { what, at, row = {}, media = {}, kept } of [
+  { what: 'an image below their message is not loaded', at: 44, kept: true },
+  { what: 'the image above the text of their message is not loaded', at: 42, row: { imgFirst: true }, kept: true },
+  { what: 'an archived image below their message is not fetched', at: 44, row: { as: 'preview' }, kept: true },
+  { what: 'a video below their message is not loaded', at: 44, row: { as: 'video' }, kept: true },
+  { what: 'an image below their message has failed', at: 44, media: { complete: true }, kept: false },
+  {
+    what: 'a video below their message has its size',
+    at: 44,
+    row: { as: 'video' },
+    media: { readyState: 1 },
+    kept: false,
+  },
+  { what: 'a video below their message has failed', at: 44, row: { as: 'video' }, media: { error: {} }, kept: false },
+  { what: 'an image above their message is not loaded', at: 41, kept: false },
+  { what: 'an archived image above their message is not fetched', at: 2, row: { as: 'preview' }, kept: false },
+] as Array<{ what: string; at: number; row?: Partial<Row>; media?: object; kept: boolean }>) {
+  test(`a place past the end of a chat opened again is ${kept ? 'kept' : 'given up for new messages'} when ${what}`, async () => {
+    const { render, screen, cleanup } = rtl;
+    cleanup();
+    const rowsOfA = (over: Partial<Row>): Row[] => textRows('a', 46).map((r, i) => (i === at ? { ...r, ...over } : r));
+    const t: Thread = { rows: rowsOfA({ img: 0, ...row }), top: 0, client: CLIENT_HEIGHT - 81 };
+    const restore = installRows(t);
+    try {
+      const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      leaveAndComeBack(t, rerender);
+      for (const [name, value] of Object.entries(media)) {
+        Object.defineProperty(container.querySelector('[data-img]'), name, { value });
+      }
+      messageArrives(t, rerender);
+      assert.equal(el.scrollTop, kept ? 4200 : 4237);
+      if (!kept) return;
+      for (const img of [0, 200]) {
+        t.rows = [...rowsOfA({ ...row, as: undefined, img }), ...t.rows.slice(46)];
+        rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      }
+      hook().onMediaLoad({ currentTarget: container.querySelector('[data-img]') });
+      await nextFrame();
+      assert.equal(el.scrollTop, 4221, 'they are not on the place they left');
+    } finally {
+      restore();
+    }
+  });
+}
+
+// The last image that was to come has made too little room: that is the end of the thread for good.
+test('a chat opened again whose last image leaves the place they left past its end is at its bottom', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const rowsOfA = (img: number): Row[] => textRows('a', 46).map(r => (r.id === 'a44' ? { ...r, img } : r));
+  const t: Thread = { rows: rowsOfA(200), top: 0, client: CLIENT_HEIGHT - 81 };
+  const restore = installRows(t);
+  try {
+    const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    leaveAndComeBack(t, rerender, { rows: rowsOfA(0) });
+    t.rows = rowsOfA(200);
+    hook().onMediaLoad({ currentTarget: container.querySelector('[data-img]') });
+    await nextFrame();
+    assert.equal(el.scrollTop, 4400);
+    fireEvent.scroll(el);
+    t.client = CLIENT_HEIGHT - 81;
+    fireEvent.scroll(el);
+    assert.equal(el.scrollTop, rowsMax(t), 'the newest message is under the draft');
+  } finally {
+    restore();
+  }
+});
 
 // The panel beside the chat makes its room narrower and its text longer. When that closes, the thread is shorter and the
 // browser moves a reader near the end to the new one: where they are put back from there has its own event a frame later.

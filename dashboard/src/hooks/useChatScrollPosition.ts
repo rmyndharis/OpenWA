@@ -209,6 +209,12 @@ function savedSpotTop(container: HTMLElement, spot: ScrollAnchor): number {
 const grownBy = (media: Element, heights: WeakMap<Element, number>): number =>
   media.getBoundingClientRect().height - (heights.get(media) ?? 0);
 
+/** Whether an image or a video is still to get its height. One that failed keeps the box it has. */
+const isLoading = (media: Element): boolean =>
+  media instanceof HTMLImageElement
+    ? !media.complete
+    : media instanceof HTMLVideoElement && !media.error && media.readyState === 0;
+
 export function useChatScrollPosition(
   activeChatId: string | null,
   isLoaded: boolean,
@@ -340,9 +346,22 @@ export function useChatScrollPosition(
     else scrollMap.current.set(chatId, place ?? readingAnchor(el));
   }, []);
 
+  // Whether the thread can still get longer from the message of a saved spot down, which is what brings a spot past its
+  // end within reach: rows are due, or an image has no height yet (an archived one is not drawn before it is fetched).
+  // What is above that message moves it and the end alike.
+  const onItsWay = useCallback((el: HTMLDivElement): boolean => {
+    if (awaitingOlderRowsRef.current) return true;
+    const rows = anchorRows(el);
+    const held = heldRow(rows, pendingRestoreRef.current);
+    const toCome = [...el.querySelectorAll('[aria-busy="true"]'), ...[...loadingMediaRef.current].filter(isLoading)];
+    return toCome.some(
+      media => !(held && rows[held.at].compareDocumentPosition(media) & Node.DOCUMENT_POSITION_PRECEDING),
+    );
+  }, []);
+
   // Puts the reader back where they are kept after something moved the thread: on their spot, else at its bottom. A thread
   // at its bottom that a message the page went to has kept from the new one, with that message at the top edge, is not at
-  // its bottom any more.
+  // its bottom any more. One that stays too short for a saved spot, as in a room that got taller since, is.
   const keepPlace = useCallback(
     (el: HTMLDivElement) => {
       const spot = pendingRestoreRef.current;
@@ -350,12 +369,17 @@ export function useChatScrollPosition(
         if (pinnedRef.current) followBottom(el);
         return;
       }
-      writeScrollTop(el, savedSpotTop(el, spot));
+      const top = savedSpotTop(el, spot);
+      if (top > el.scrollHeight - el.clientHeight && !atFoundRowRef.current && !onItsWay(el)) {
+        followBottom(el);
+        return;
+      }
+      writeScrollTop(el, top);
       if (!pinnedRef.current || prevChatIdRef.current === null) return;
       pinnedRef.current = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
       rememberPosition(prevChatIdRef.current, el, spot);
     },
-    [followBottom, rememberPosition, writeScrollTop],
+    [followBottom, onItsWay, rememberPosition, writeScrollTop],
   );
 
   // The container changes size under a thread that does not: the composer below it grows a line with its draft, a
@@ -633,26 +657,32 @@ export function useChatScrollPosition(
     if (el.scrollHeight - el.clientHeight - el.scrollTop <= 1) programmaticTopRef.current = el.scrollTop;
   });
 
-  const onMessageAppended = useCallback((direction: ScrollDirection) => {
-    const el = containerRef.current;
-    // A chat that has not rendered its thread has nothing to follow: the restore decides where it opens. Nor has one
-    // that is still on its way to a saved spot, for a message that arrives: the short, undecoded thread reads as at
-    // the bottom, and following it would drop the saved spot the next decode puts the reader back on. A message the
-    // reader sends themselves always scrolls, saved spot or not, and one sent while the thread loads opens it there.
-    if (!el || !loadedRef.current) {
-      if (direction === 'outgoing') sentWhileLoadingRef.current = prevChatIdRef.current;
-      return;
-    }
-    if (direction === 'incoming' && pendingRestoreRef.current !== null && !atFoundRowRef.current) return;
-    const geometry = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
-    if (decideScroll(direction, geometry) === 'preserve') return;
-    pendingFollowRef.current = {
-      chat: prevChatIdRef.current,
-      direction,
-      geometry,
-      duringPage: awaitingOlderRowsRef.current,
-    };
-  }, []);
+  const onMessageAppended = useCallback(
+    (direction: ScrollDirection) => {
+      const el = containerRef.current;
+      // A chat that has not rendered its thread has nothing to follow: the restore decides where it opens. Nor has one
+      // that is still on its way to a saved spot, for a message that arrives: the short, undecoded thread reads as at
+      // the bottom, and following it would drop the saved spot the next decode puts the reader back on. A message the
+      // reader sends themselves always scrolls, saved spot or not, and one sent while the thread loads opens it there.
+      if (!el || !loadedRef.current) {
+        if (direction === 'outgoing') sentWhileLoadingRef.current = prevChatIdRef.current;
+        return;
+      }
+      const restoring = direction === 'incoming' && pendingRestoreRef.current !== null && !atFoundRowRef.current;
+      if (restoring && onItsWay(el)) return;
+      const geometry = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+      if (decideScroll(direction, geometry) === 'preserve') return;
+      // With nothing left to come, a chat opened again is one like any other, and near its end done with the spot.
+      if (restoring) pendingRestoreRef.current = null;
+      pendingFollowRef.current = {
+        chat: prevChatIdRef.current,
+        direction,
+        geometry,
+        duringPage: awaitingOlderRowsRef.current,
+      };
+    },
+    [onItsWay],
+  );
 
   // Media has no layout box before it decodes. While pinned, each decode re-pins to the bottom;
   // while a 'saved' restore is pending, each decode RE-APPLIES the saved scrollTop (the first write

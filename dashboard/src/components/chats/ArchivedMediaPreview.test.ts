@@ -238,6 +238,8 @@ test('an archived video placeholder reserves the box a video element has before 
   const placeholder = container.querySelector('.message-media-archived-loading');
   assert.ok(placeholder, 'the placeholder did not render');
   assert.ok(placeholder.classList.contains('message-media-archived-loading-video'));
+  // The thread reads from it that a message is still to get its height (see onItsWay in useChatScrollPosition).
+  assert.equal(placeholder.getAttribute('aria-busy'), 'true');
   // A video element is 150px tall until it knows its size. An 18px placeholder swapped for it pushed the
   // text a reader was on down by 140px for every video above them.
   const css = readFileSync(new URL('../../pages/Chats.css', import.meta.url), 'utf8');
