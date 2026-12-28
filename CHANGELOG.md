@@ -282,6 +282,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an invoice in a template. Only the text was reported.
 - An announcement of WhatsApp itself arrives with its picture or video, on both engines. WhatsApp keeps such a file at a
   static address, which neither of them read.
+- Baileys: a product arrives with its picture, as on whatsapp-web.js.
+- Baileys: a file in the history WhatsApp sends after linking is reported with its kind, its name and its size, also one
+  above the text of a WhatsApp Business message.
 - A location that carries no coordinates is reported without `location`. On Baileys it was a place at 0, 0.
 - Baileys: an instant photo or video, which disappears within a day, arrives as type `image` or `video` with its caption
   and its file, as on whatsapp-web.js. It was `unknown`, with neither.

@@ -109,23 +109,26 @@ function unwrapForMediaDownload(b: Pick<typeof BaileysLib, 'normalizeMessageCont
   return unwrapped && unwrapped !== raw ? { ...msg, message: unwrapped } : msg;
 }
 
-/** The picture, video, document or place in the header of a business prompt, as content of its own. */
-function headerContentOf(content: NonNullable<WAMessage['message']>): WAMessage['message'] {
+/**
+ * What stands above the text of a business prompt, or the picture of a product, as content of its own. Nothing for a
+ * message that is a file itself.
+ */
+function headerContentOf(
+  content: NonNullable<WAMessage['message']>,
+  contentType: string | undefined,
+): WAMessage['message'] {
+  if (contentType && BAILEYS_MEDIA_TYPES.has(contentType)) return undefined;
   const template = content.templateMessage;
-  const headers = [
-    content.buttonsMessage,
-    content.interactiveMessage?.header,
-    template?.hydratedFourRowTemplate,
-    template?.hydratedTemplate,
-    template?.interactiveMessageTemplate?.header,
-  ];
+  const prompt = content.interactiveMessage?.header ?? template?.interactiveMessageTemplate?.header;
+  const headers = [content.buttonsMessage, template?.hydratedFourRowTemplate, template?.hydratedTemplate, prompt];
   for (const header of headers) {
     if (header?.imageMessage) return { imageMessage: header.imageMessage };
     if (header?.videoMessage) return { videoMessage: header.videoMessage };
     if (header?.documentMessage) return { documentMessage: header.documentMessage };
     if (header?.locationMessage) return { locationMessage: header.locationMessage };
   }
-  return undefined;
+  const picture = (prompt ?? content).productMessage?.product?.productImage;
+  return picture ? { imageMessage: picture } : undefined;
 }
 
 /**
@@ -136,7 +139,8 @@ function asFetched(
   b: Pick<typeof BaileysLib, 'extractMessageContent' | 'getContentType' | 'normalizeMessageContent'>,
   msg: WAMessage,
 ): WAMessage {
-  const inHeader = headerContentOf(normalizeBaileysContent(msg.message, b.normalizeMessageContent) ?? {});
+  const content = normalizeBaileysContent(msg.message, b.normalizeMessageContent) ?? {};
+  const inHeader = headerContentOf(content, contentTypeOf(content, b.getContentType));
   const message = inHeader ?? msg.message;
   const media = unwrapMediaContent(b, message);
   if (media?.node.staticUrl && !media.node.url && !media.node.directPath) {
@@ -271,19 +275,20 @@ function isExpiredMediaAddress(error: unknown): boolean {
   return status === 404 || status === 410;
 }
 
-/** Whether normalized content of this type has a file to download: its own, or one in the header of a business prompt. */
+/** Whether normalized content of this type has a file to download: its own, or one {@link headerContentOf} finds. */
 export function hasBaileysFile(
   normalized: WAMessage['message'],
   contentType: string | undefined,
 ): normalized is NonNullable<WAMessage['message']> {
   if (!normalized) return false;
-  const inHeader = headerContentOf(normalized);
+  const inHeader = headerContentOf(normalized, contentType);
   return inHeader ? !inHeader.locationMessage : !!contentType && BAILEYS_MEDIA_TYPES.has(contentType);
 }
 
 /** The media sub-message of normalized content: its mimetype and declared size. */
-export function mediaSubMessage(normalized: NonNullable<WAMessage['message']>) {
-  const inner = headerContentOf(normalized) ?? normalized.documentWithCaptionMessage?.message ?? normalized;
+export function mediaSubMessage(normalized: NonNullable<WAMessage['message']>, contentType: string | undefined) {
+  const inner =
+    headerContentOf(normalized, contentType) ?? normalized.documentWithCaptionMessage?.message ?? normalized;
   return (
     inner.imageMessage ??
     inner.instantImageMessage ??
@@ -294,6 +299,18 @@ export function mediaSubMessage(normalized: NonNullable<WAMessage['message']>) {
     inner.documentMessage ??
     inner.stickerMessage
   );
+}
+
+/** The marker of a file that is not fetched: what its message says of it. */
+export function omittedFile(normalized: NonNullable<WAMessage['message']>, contentType: string | undefined) {
+  const file = mediaSubMessage(normalized, contentType) as
+    { mimetype?: string | null; fileName?: string | null; fileLength?: unknown } | null | undefined;
+  return {
+    mimetype: file?.mimetype ?? '',
+    filename: file?.fileName ?? undefined,
+    omitted: true,
+    sizeBytes: coerceDeclaredSize(file?.fileLength),
+  };
 }
 
 /** Whether the session drops `msg` under STORE_EPHEMERAL_MESSAGES=false, by the timer its content carries. */
@@ -323,12 +340,13 @@ export class BaileysInboundMedia {
   plannedMediaDownload(b: typeof BaileysLib | undefined, msg: WAMessage): boolean {
     if (!b) return true;
     const normalized = normalizeBaileysContent(msg.message, b.normalizeMessageContent);
+    const contentType = contentTypeOf(normalized, b.getContentType);
     return (
-      hasBaileysFile(normalized, contentTypeOf(normalized, b.getContentType)) &&
+      hasBaileysFile(normalized, contentType) &&
       !isDroppedStatus(msg) &&
       !dropsAsEphemeral(msg, extractBaileysContext(normalized ?? {}).ephemeralDuration) &&
       isMediaDownloadEnabled() &&
-      coerceDeclaredSize(mediaSubMessage(normalized)?.fileLength) <= inboundMediaMaxBytes()
+      omittedFile(normalized, contentType).sizeBytes <= inboundMediaMaxBytes()
     );
   }
 
@@ -352,7 +370,7 @@ export class BaileysInboundMedia {
 
     // Body: text first, then media caption, then WhatsApp Business interactive shapes (#562).
     const body = extractBaileysBody(normalized);
-    const inHeader = headerContentOf(normalized);
+    const inHeader = headerContentOf(normalized, contentType);
     const location = inHeader?.locationMessage
       ? extractBaileysLocation(inHeader, 'locationMessage')
       : extractBaileysLocation(normalized, contentType);
@@ -667,10 +685,7 @@ export class BaileysInboundMedia {
     if (!hasBaileysFile(normalizedContent, contentType)) {
       return undefined;
     }
-    const subMessage = mediaSubMessage(normalizedContent);
-    const mimetype = subMessage?.mimetype ?? '';
-    const filename = (subMessage as { fileName?: string | null } | undefined)?.fileName ?? undefined;
-    const declared = coerceDeclaredSize(subMessage?.fileLength);
+    const { mimetype, filename, sizeBytes: declared } = omittedFile(normalizedContent, contentType);
 
     // The outbound "sent" echo passes skipMediaDownload: the API caller already holds the media and
     // the REST send path persists it, so re-downloading it here would buy nothing. This is where

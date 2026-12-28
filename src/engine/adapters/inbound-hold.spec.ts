@@ -1170,6 +1170,14 @@ describe('Baileys inbound messages held for storage', () => {
       false,
     ],
     [
+      'a product with its picture',
+      {
+        ...text('A', 'c@s.whatsapp.net'),
+        message: { productMessage: { product: { productId: 'P1', productImage: { fileLength: 3 } } } },
+      },
+      true,
+    ],
+    [
       'a business message with a title in its header',
       { ...text('A', 'c@s.whatsapp.net'), message: { interactiveMessage: { header: { title: 'Bill' } } } },
       false,

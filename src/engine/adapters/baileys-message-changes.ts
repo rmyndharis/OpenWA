@@ -385,7 +385,9 @@ export class BaileysMessageChanges {
         const normalizedEdited = normalizeBaileysContent(pm.editedMessage, b.normalizeMessageContent) ?? {};
         const editedContentType = b.getContentType(normalizedEdited);
         const editedSubMessage =
-          normalizedEdited.extendedTextMessage ?? mediaSubMessage(normalizedEdited) ?? normalizedEdited.locationMessage;
+          normalizedEdited.extendedTextMessage ??
+          mediaSubMessage(normalizedEdited, editedContentType) ??
+          normalizedEdited.locationMessage;
         const contextInfo = editedSubMessage?.contextInfo;
         const base = buildIncomingMessageFromBaileys(
           {

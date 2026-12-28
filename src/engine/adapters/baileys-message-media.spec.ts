@@ -239,6 +239,35 @@ describe('downloading the file of a message found on Baileys', () => {
     });
   });
 
+  it.each<[string, string, object]>([
+    ['a product', 'product', {}],
+    ['a business message with a product above its text', 'text', { interactiveMessage: { body: { text: 'New' } } }],
+    [
+      'a template that holds one',
+      'text',
+      { templateMessage: { interactiveMessageTemplate: { body: { text: 'New' } } } },
+    ],
+  ])('hands over the picture of %s, as it arrives and later', async (_what, type, prompt) => {
+    const picture = image().imageMessage;
+    const productMessage = { product: { productId: 'P1', title: 'Shoe', productImage: picture } };
+    const message = JSON.parse(JSON.stringify(prompt)) as {
+      interactiveMessage?: object;
+      templateMessage?: { interactiveMessageTemplate: object };
+    };
+    const holder = message.interactiveMessage ?? message.templateMessage?.interactiveMessageTemplate;
+    Object.assign(holder ?? message, holder ? { header: { productMessage } } : { productMessage });
+    const { events, download, downloadMediaMessage } = await found(message);
+    downloadMediaMessage.mockResolvedValueOnce(streamOf('IMG')).mockResolvedValueOnce(streamOf('IMG'));
+
+    const file = { mimetype: 'image/jpeg', data: Buffer.from('IMG').toString('base64') };
+    await expect(download()).resolves.toMatchObject(file);
+    const arrived = await events.mapMessage(stored('SHOE', message), Object.keys(message)[0]);
+
+    expect(arrived).toMatchObject({ type, media: file });
+    const handed = downloadMediaMessage.mock.calls.map(([m]: [WAMessage]) => m.message);
+    expect(handed).toEqual([{ imageMessage: picture }, { imageMessage: picture }]);
+  });
+
   it('reports no place for a message whose place has no coordinates', async () => {
     const { events } = wire([]);
     const nowhere = { locationMessage: { jpegThumbnail: 'AAAA' } };
@@ -251,6 +280,17 @@ describe('downloading the file of a message found on Baileys', () => {
     expect(plain.location).toBeUndefined();
     expect(above).toMatchObject({ type: 'text', body: 'Pick one' });
     expect(above.location).toBeUndefined();
+  });
+
+  it('keeps the file of a message that is one, whatever else came with it', async () => {
+    const message = { ...image(), buttonsMessage: { locationMessage: { degreesLatitude: 1, degreesLongitude: 2 } } };
+    const { events, downloadMediaMessage } = wire([]);
+    downloadMediaMessage.mockResolvedValue(streamOf('IMG'));
+
+    const arrived = await events.mapMessage(stored('BOTH', message), 'imageMessage');
+
+    expect(arrived).toMatchObject({ type: 'image', media: { data: Buffer.from('IMG').toString('base64') } });
+    expect(arrived.location).toBeUndefined();
   });
 
   it('refuses a static address on a host that is not of WhatsApp, and fetches nothing', async () => {
