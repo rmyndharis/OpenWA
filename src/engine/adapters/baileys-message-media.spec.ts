@@ -282,15 +282,30 @@ describe('downloading the file of a message found on Baileys', () => {
     expect(above.location).toBeUndefined();
   });
 
-  it('keeps the file of a message that is one, whatever else came with it', async () => {
-    const message = { ...image(), buttonsMessage: { locationMessage: { degreesLatitude: 1, degreesLongitude: 2 } } };
+  // The library would open the prompt first, and fetch what stands in its header or nothing at all.
+  it.each<[string, object]>([
+    ['a place', { locationMessage: { degreesLatitude: 1, degreesLongitude: 2 } }],
+    ['another file', { documentMessage: invoice }],
+    ['a text', { contentText: 'Pick one' }],
+  ])('keeps the file of a message that a prompt with %s came with', async (_what, prompt) => {
     const { events, downloadMediaMessage } = wire([]);
     downloadMediaMessage.mockResolvedValue(streamOf('IMG'));
 
-    const arrived = await events.mapMessage(stored('BOTH', message), 'imageMessage');
+    const arrived = await events.mapMessage(stored('BOTH', { ...image(), buttonsMessage: prompt }), 'imageMessage');
 
-    expect(arrived).toMatchObject({ type: 'image', media: { data: Buffer.from('IMG').toString('base64') } });
+    expect(arrived).toMatchObject({ type: 'image', media: { mimetype: 'image/jpeg' } });
+    expect(arrived.media?.data).toBe(Buffer.from('IMG').toString('base64'));
     expect(arrived.location).toBeUndefined();
+    expect(downloadMediaMessage.mock.calls.map(([m]: [WAMessage]) => m.message)).toEqual([image()]);
+  });
+
+  it('reports a place at 0, 0 that is one', async () => {
+    const { events } = wire([]);
+    const origin = { locationMessage: { degreesLatitude: 0, degreesLongitude: 0 } };
+
+    const arrived = await events.mapMessage(stored('ORIGIN', origin), 'locationMessage');
+
+    expect(arrived.location).toMatchObject({ latitude: 0, longitude: 0 });
   });
 
   it('refuses a static address on a host that is not of WhatsApp, and fetches nothing', async () => {

@@ -62,11 +62,13 @@ describe('history chat previews', () => {
 });
 
 describe('files of the imported history', () => {
-  it.each<[string, Record<string, unknown>, string]>([
+  const bill = { mimetype: 'application/pdf', filename: 'bill.pdf', omitted: true, sizeBytes: 9 };
+  it.each<[string, Record<string, unknown>, string, object | undefined]>([
     [
       'a document',
       { documentMessage: { mimetype: 'application/pdf', fileName: 'bill.pdf', fileLength: 9 } },
       'document',
+      bill,
     ],
     [
       'a business message with one above its text',
@@ -79,10 +81,12 @@ describe('files of the imported history', () => {
         },
       },
       'text',
+      bill,
     ],
+    ['a text, which has none', { conversation: 'hi' }, 'text', undefined],
   ])(
-    'says the kind, the name and the size of the file of %s, which it does not fetch',
-    async (_what, message, type) => {
+    'says the kind, the name and the size of the file of %s, and does not fetch it',
+    async (_what, message, type, media) => {
       const handed: unknown[] = [];
       const host = {
         loadLib: () =>
@@ -108,12 +112,8 @@ describe('files of the imported history', () => {
         },
       ]);
 
-      expect(handed).toEqual([
-        expect.objectContaining({
-          type,
-          media: { mimetype: 'application/pdf', filename: 'bill.pdf', omitted: true, sizeBytes: 9 },
-        }),
-      ]);
+      expect(handed).toEqual([expect.objectContaining({ type })]);
+      expect((handed[0] as { media?: unknown }).media).toEqual(media);
     },
   );
 });

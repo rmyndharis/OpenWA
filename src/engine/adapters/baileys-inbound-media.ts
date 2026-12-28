@@ -132,21 +132,26 @@ function headerContentOf(
 }
 
 /**
- * A message as Baileys fetches its file: a file in a header on its own, and the static address at which WhatsApp keeps
- * the file of its own announcements as the URL, since Baileys reads the other two addresses alone.
+ * A message as Baileys fetches its file: a file in a header on its own, and so the file of a message that a prompt came
+ * with, as Baileys would open the prompt instead. The static address at which WhatsApp keeps the file of its own
+ * announcements stands as the URL, since Baileys reads the other two addresses alone.
  */
 function asFetched(
   b: Pick<typeof BaileysLib, 'extractMessageContent' | 'getContentType' | 'normalizeMessageContent'>,
   msg: WAMessage,
 ): WAMessage {
   const content = normalizeBaileysContent(msg.message, b.normalizeMessageContent) ?? {};
-  const inHeader = headerContentOf(content, contentTypeOf(content, b.getContentType));
-  const message = inHeader ?? msg.message;
+  const contentType = contentTypeOf(content, b.getContentType);
+  const beside = content.buttonsMessage ?? content.templateMessage ?? content.interactiveMessage;
+  const alone =
+    headerContentOf(content, contentType) ??
+    (beside && contentType ? { [contentType]: content[contentType as keyof typeof content] } : undefined);
+  const message = alone ?? msg.message;
   const media = unwrapMediaContent(b, message);
   if (media?.node.staticUrl && !media.node.url && !media.node.directPath) {
     return { ...msg, message: { [media.type]: { ...media.node, url: media.node.staticUrl } } };
   }
-  return inHeader ? { ...msg, message } : msg;
+  return alone ? { ...msg, message } : msg;
 }
 
 function hasNonEmptyBytes(value: unknown): boolean {
