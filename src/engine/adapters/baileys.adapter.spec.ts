@@ -3140,6 +3140,8 @@ describe('BaileysAdapter messaging', () => {
     const error: unknown = await adapter.sendTextMessage('628111@s.whatsapp.net', 'hello').catch((e: unknown) => e);
     expect(sentNothing(error)).toBe(false);
     expect(countsTowardSendBreaker(error)).toBe(false);
+    // The message itself was not written, which is all a batch says of it.
+    expect(wasNeverWritten(error)).toBe(true);
   });
 
   // The library's own write timeout (promiseTimeout) carries statusCode 408 and an object data, not a numeric
@@ -3157,15 +3159,16 @@ describe('BaileysAdapter messaging', () => {
   // Such as the lookup of a group the account has left. The error itself propagates, so the answer stays what it was,
   // the breaker goes on counting it, and the admission and the Idempotency-Key stay held.
   describe.each([
-    ['any other WhatsApp refusal', new Boom('forbidden', { data: 403 })],
-    ['a failure to encrypt', new Boom('All encryptions failed', { statusCode: 500, data: { failed: [] } })],
-  ])('%s', (_failure, raised) => {
+    ['any other WhatsApp refusal', () => new Boom('forbidden', { data: 403 })],
+    ['a failure to encrypt', () => new Boom('All encryptions failed', { statusCode: 500, data: { failed: [] } })],
+  ])('%s', (_failure, raise) => {
     it.each<[string, (adapter: BaileysAdapter) => Promise<unknown>]>([
       ['a person', adapter => adapter.sendTextMessage('628111@s.whatsapp.net', 'hello')],
       ['a group', adapter => adapter.sendTextMessage('120363000000000001@g.us', 'hello')],
       ['a status', adapter => adapter.postTextStatus('hello', { recipients: ['628111@c.us'] })],
     ])('of a send to %s propagates untouched, as one that wrote nothing', async (_to, send) => {
       const adapter = await readyAdapter();
+      const raised = raise();
       fakeSock.sendMessage.mockRejectedValue(raised);
       const error: unknown = await send(adapter).catch((e: unknown) => e);
       expect(error).toBe(raised);
