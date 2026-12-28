@@ -194,6 +194,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: such a message is found by the id stored for it, which names the phone number: for its receipts, as
   the `quotedMessageId` of a send, and to answer, forward, react to, vote in, pin, star, edit or delete it. Each
   answered `404`.
+- whatsapp-web.js: the stored file of such a message is served by
+  `GET /api/sessions/:sessionId/messages/:chatId/:messageId/media` under the id it has now too. It answered `404`:
+  only the id it was stored under found the file.
 - whatsapp-web.js: the stored copy of such a message follows its acks and an edit or a deletion of it, made in WhatsApp
   or through the API, and a reaction once the gateway knows the phone number of the lid. It kept its text and status.
 - whatsapp-web.js: a webhook delivery of such a message still waiting to go out takes an edit or a deletion of it too,
@@ -201,10 +204,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: `message.ack`, `poll.vote`, `message.edited` and `message.revoked` of such a message name its chat by
   the lid, as its id does. They named the phone number, so a webhook filter or an API key for the lid missed them. One
   for the phone number misses them while the gateway does not know that the lid belongs to it.
-- A webhook delivery still waiting to go out no longer takes the text of an edit kept from a database outage over a
-  newer edit or a deletion of the message that lands at the same moment.
+- An edit kept from a database outage no longer replaces a newer edit or a deletion of its message in a webhook
+  delivery still waiting to go out.
 - A message deleted while an edit of it was still being written no longer gets a `message.edited` after its
   `message.revoked`. It brought the deleted text back.
+- whatsapp-web.js: an edit made on the phone right after one through `POST /api/sessions/:sessionId/messages/edit` is
+  kept when the request named the message by its key id alone. The gateway stored the text of the request a second
+  time over it.
+- A plugin that keeps a copy of the messages, as a search index does, no longer keeps the old text of a message that
+  was edited or deleted while it was being stored. The change could reach the plugin before the message.
 - Dashboard: a chat opened after a reconnect loads the messages it missed also when a new one, or older ones asked for
   before, came in first. Either counted as that load, and a new one took the retry of a failed load from an open chat.
 - Dashboard: a chat that loads what it missed during a reconnect while its reader scrolls back for older messages gets
@@ -217,6 +225,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refresh changes what is above. It moved by as much, and one at the newest message no longer followed the next.
 - Dashboard: a chat cleared while its reader is further back shows the messages that come next. They stayed below the
   fold.
+- Dashboard: a message opened from a search or an alert, and the place a chat opens again at, stay in view when the
+  contact panel opens, the window changes its size or a picture above fails to load. The chat moved away from them.
+- Dashboard: a chat opened again near its end follows the next message. It came in below the fold.
+- Dashboard: every video and voice note, in a chat and in the status tab, has a Download link under its player. The
+  player of Chrome offers no download for a file it cannot play, so such a file could not be saved.
+- Dashboard: the status tab stays at the newest post of a contact while their pictures, videos and voice notes load.
+  It was left at the oldest one.
+- Dashboard: on whatsapp-web.js a downloaded file that has no name of its own is saved with its file ending. Chrome
+  and Safari took a part of the message's id for one and added none.
+- Dashboard: messages below a voice note no longer move up in Firefox and Safari when its file has loaded.
+- Dashboard: a chat opened by its number shows what the contact answers when WhatsApp keeps the chat under their lid.
+  The answer appeared in the chat list alone.
+- Dashboard: on whatsapp-web.js a message from before WhatsApp moved its chat to the contact's lid is drawn once. It
+  showed twice, from the store and from the history.
 - whatsapp-web.js: a status is deleted also while WhatsApp Web has not loaded the statuses of the account yet, as right
   after a start. The request answered `200`, and the status stayed.
 - whatsapp-web.js: the status backfill of `STATUS_SEED_ON_READY` is repeated when WhatsApp Web reloads its page
@@ -264,8 +286,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Development: `npm run check:sdk-coverage`, `npm run check:chart` and the script specs give the same verdicts on a
   Windows checkout with CRLF line endings, where the SDK coverage check reported query parameters that are sent as
   missing. Thanks @Sandeepsharmawagle.
-- Messages: `message.edited` no longer follows `message.revoked` when a message is deleted for everyone while its edit is
-  still being written. A receiver got the deleted text back.
 
 ### Security
 
