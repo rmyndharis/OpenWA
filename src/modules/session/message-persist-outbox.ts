@@ -5,6 +5,7 @@ import { Message, MessageDirection, MessageStatus, type MessageEngineRef } from 
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { EventsGateway } from '../events/events.gateway';
 import { type PreparedWebhookDelivery, WebhookService } from '../webhook/webhook.service';
+import { editedMessagePayload } from '../webhook/webhook-outbox.service';
 import { HookManager } from '../../core/hooks';
 import { LoggerService } from '../../common/services/logger.service';
 import { SessionLidResolver } from './session-lid-resolver.service';
@@ -1061,10 +1062,17 @@ export class MessagePersistOutbox {
               ...(editedSince ? {} : { body }),
             },
           );
+          const taken = await repository.findOneByOrFail({ id: rowId });
           if (prepared.length > 0) {
+            // They were made before the edit of the row was known, and the sweep sends them as they stand here.
+            if (taken.metadata?.edited) {
+              for (const { outboxRow } of prepared) {
+                outboxRow.payload = editedMessagePayload(outboxRow.payload, taken.body);
+              }
+            }
             openedDeliveries = (await this.webhookService.openPreparedDeliveries(prepared, manager)) ?? [];
           }
-          return repository.findOneByOrFail({ id: rowId });
+          return taken;
         });
         // A read of the row carries no engine ref.
         if (row) Object.assign(delivered, row, { engineRef });
