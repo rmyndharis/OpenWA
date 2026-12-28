@@ -35,6 +35,10 @@ const seed = () => ({
     ...{ id, instanceId: id, pluginId: 'p', sessionScope: null, config: null, enabled: true, ingressUrls: [] },
     ...times,
   })),
+  plugins: named(id => ({
+    ...{ id, name: id, version: '1.0.0', type: 'extension', status: 'enabled', config: {}, sessionConfig: {} },
+    ...{ builtIn: false, provides: [], ingressCapable: false, sessionScoped: false, activeSessions: ['*'] },
+  })),
 });
 let rows: Record<string, { id: string; isActive?: boolean; status?: string }[]> = seed();
 /** The requests the gateway refuses, by method and path. */
@@ -53,9 +57,10 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
   const [, list, id, change] =
     path.match(new RegExp(`/(${Object.keys(rows).join('|')})(?:/([^/]+))?(/revoke)?$`)) ?? [];
   if (path.endsWith('/regenerate-secret')) return json({ secret: 'new-secret', ingressUrls: [] });
-  if (!list) return json([]);
+  if (!list || path.endsWith('/plugins/catalog')) return json([]);
   if (method === 'DELETE') {
     rows[list] = rows[list].filter(row => row.id !== id);
+    if (list === 'plugins') return json({ success: true, message: `Plugin ${id} uninstalled successfully` });
     return new Response(null, { status: 204 });
   }
   if (change) rows[list] = rows[list].map(row => (row.id === id ? { ...row, isActive: false } : row));
@@ -97,6 +102,7 @@ const pages: Record<string, () => Promise<ComponentType>> = {
   Templates: async () => (await import('./Templates.tsx')).Templates,
   Webhooks: async () => (await import('./Webhooks.tsx')).Webhooks,
   'API Keys': async () => (await import('./ApiKeys.tsx')).ApiKeys,
+  Plugins: async () => (await import('./Plugins.tsx')).default,
   // Inside the dialog of their plugin, which the focus must not leave.
   'Plugin instances': async () => {
     const { PluginInstances } = await import('../components/PluginInstances.tsx');
@@ -137,11 +143,12 @@ function focused(action = 'Delete'): string {
 }
 
 for (const page of Object.keys(pages)) {
-  test(`${page}: the focus is on Delete of the next row once a row is deleted`, async () => {
-    await show(page);
-    await answerDialog(buttons('Delete')[1], 'Delete');
-    await rtl.waitFor(() => assert.equal(buttons('Delete').length, 2));
-    await rtl.waitFor(() => assert.equal(focused(), 'Delete of row 2 of 2'));
+  const action = page === 'Plugins' ? 'Uninstall' : 'Delete';
+  test(`${page}: the focus is on ${action} of the next row once a row is deleted`, async () => {
+    await show(page, action);
+    await answerDialog(buttons(action)[1], action);
+    await rtl.waitFor(() => assert.equal(buttons(action).length, 2));
+    await rtl.waitFor(() => assert.equal(focused(action), `${action} of row 2 of 2`));
   });
 }
 

@@ -768,6 +768,9 @@ export default function Plugins() {
   const { catalog, catalogLoading, catalogError, loadCatalog } = useCatalog();
   const [catalogSearch, setCatalogSearch] = useState('');
   const [installingId, setInstallingId] = useState<string | null>(null);
+  // The plugin its Uninstall button asks about.
+  const [uninstallTarget, setUninstallTarget] = useState<Plugin | null>(null);
+  const uninstalling = uninstallTarget !== null && actionLoading.has(uninstallTarget.id);
   const installModalBusy = installing || installingId !== null;
   const configModalBusy = savingConfig || childBusyCount > 0;
 
@@ -985,7 +988,6 @@ export default function Plugins() {
 
   const handleUninstall = async (plugin: Plugin) => {
     if (actionLoadingRef.current.has(plugin.id)) return;
-    if (!window.confirm(t('plugins.uninstallConfirm', { name: localizePlugin(plugin, i18n.language).name }))) return;
     startAction(plugin.id);
     try {
       const res = await pluginsApi.uninstall(plugin.id);
@@ -1011,6 +1013,7 @@ export default function Plugins() {
       refetchAll();
       void loadCatalog();
       endAction(plugin.id);
+      setUninstallTarget(null);
     }
   };
 
@@ -1208,7 +1211,7 @@ export default function Plugins() {
                         <button
                           className="btn-action btn-action-danger"
                           title={t('plugins.uninstall', 'Uninstall')}
-                          onClick={() => void handleUninstall(plugin)}
+                          onClick={() => setUninstallTarget(plugin)}
                           disabled={isLoading}
                         >
                           <Trash2 size={16} />
@@ -1229,6 +1232,32 @@ export default function Plugins() {
           <h3>{t('plugins.empty.title')}</h3>
           <p>{t('plugins.empty.description')}</p>
         </div>
+      )}
+
+      {uninstallTarget && (
+        <Modal
+          open
+          onClose={() => !actionLoadingRef.current.has(uninstallTarget.id) && setUninstallTarget(null)}
+          hideCloseButton={uninstalling}
+          title={t('plugins.uninstall')}
+          closeLabel={t('common.close')}
+          footer={
+            <>
+              <button className="btn-secondary" onClick={() => setUninstallTarget(null)} disabled={uninstalling}>
+                {t('common.cancel')}
+              </button>
+              <button
+                className="btn-danger"
+                onClick={() => void handleUninstall(uninstallTarget)}
+                disabled={uninstalling}
+              >
+                {uninstalling ? <Loader2 size={16} className="animate-spin" /> : t('plugins.uninstall')}
+              </button>
+            </>
+          }
+        >
+          <p>{t('plugins.uninstallConfirm', { name: localizePlugin(uninstallTarget, i18n.language).name })}</p>
+        </Modal>
       )}
 
       {showInstallModal && (

@@ -51,6 +51,8 @@ let pluginListFails = false;
 // What DELETE /api/plugins/:id answers; the plain answer is the one for a complete removal.
 const UNINSTALLED = `Plugin ${PLUGIN.id} uninstalled successfully`;
 let deleteReply: { success: boolean; message: string } = { success: true, message: UNINSTALLED };
+// When set, it answers only once this settles.
+let deleteGate: Promise<void> | undefined;
 let configUiHtml: string | null = null;
 // Whether a request that changes something gets no answer: the gateway may have done it or not.
 let changesUnanswered = false;
@@ -82,7 +84,7 @@ function installFetchStub(): void {
     }
     if (method === 'POST' && path === '/api/plugins/install') return Promise.resolve(jsonResponse(PLUGIN));
     if (method === 'DELETE' && path === `/api/plugins/${PLUGIN.id}`) {
-      return Promise.resolve(jsonResponse(deleteReply));
+      return (deleteGate ?? Promise.resolve()).then(() => jsonResponse(deleteReply));
     }
     if (method === 'GET' && path === '/api/sessions') return Promise.resolve(jsonResponse([SESSION, SESSION_2]));
     if (method === 'PUT' && path === `/api/plugins/${PLUGIN.id}/config`) {
@@ -148,6 +150,7 @@ afterEach(() => {
   disableGate = undefined;
   pluginListFails = false;
   deleteReply = { success: true, message: UNINSTALLED };
+  deleteGate = undefined;
   configUiHtml = null;
   changesUnanswered = false;
   requested.length = 0;
@@ -305,38 +308,62 @@ test('a catalog prefetch that fails after the Catalog tab opened shows the error
   assert.equal(screen.queryByText('No plugins in the catalog.') === null, true);
 });
 
-test('uninstalling a plugin reloads the catalog, whose installed flags it changed', async () => {
-  const { screen, fireEvent, waitFor } = rtl;
-  const realConfirm = window.confirm;
-  window.confirm = () => true;
-  try {
-    renderPlugins();
-    await waitFor(() => assert.equal(catalogReads, 1));
-    fireEvent.click(await screen.findByTitle('Uninstall'));
-    await screen.findByText('Plugin uninstalled');
-    await waitFor(() => assert.equal(catalogReads, 2));
-  } finally {
-    window.confirm = realConfirm;
-  }
+/** Press Uninstall on the plugin's card, and then in the dialog that asks. */
+async function uninstall(): Promise<HTMLElement> {
+  rtl.fireEvent.click(await rtl.screen.findByTitle('Uninstall'));
+  const dialog = await rtl.screen.findByRole('dialog', { name: 'Uninstall' });
+  rtl.fireEvent.click(rtl.within(dialog).getByRole('button', { name: 'Uninstall' }));
+  return dialog;
+}
+
+test('uninstalling a plugin asks first, and its dialog stays until the gateway has answered', async () => {
+  const { screen, fireEvent, waitFor, within } = rtl;
+  const sent = () => requested.filter(path => path === `/api/plugins/${PLUGIN.id}`).length;
+  let release!: () => void;
+  deleteGate = new Promise(resolve => (release = resolve));
+  renderPlugins();
+
+  fireEvent.click(await screen.findByTitle('Uninstall'));
+  const asked = screen.getByRole('dialog');
+  within(asked).getByText('Uninstall "Greeter"? This deletes its files.');
+  fireEvent.click(within(asked).getByRole('button', { name: 'Cancel' }));
+  assert.equal(asked.isConnected, false);
+  assert.equal(sent(), 0);
+
+  const dialog = await uninstall();
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+  assert.equal(dialog.isConnected, true, 'the dialog closed on a request that is still on its way');
+  assert.deepEqual(
+    within(dialog)
+      .getAllByRole<HTMLButtonElement>('button')
+      .map(button => button.disabled),
+    [true, true],
+  );
+  release();
+  await waitFor(() => assert.equal(dialog.isConnected, false));
+  assert.equal(sent(), 1);
 });
 
-/** Click Uninstall, wait for the toast titled `title` and for the refetches the uninstall started to settle. */
+test('uninstalling a plugin reloads the catalog, whose installed flags it changed', async () => {
+  const { screen, waitFor } = rtl;
+  renderPlugins();
+  await waitFor(() => assert.equal(catalogReads, 1));
+  await uninstall();
+  await screen.findByText('Plugin uninstalled');
+  await waitFor(() => assert.equal(catalogReads, 2));
+});
+
+/** Uninstall the plugin, wait for the toast titled `title` and for the refetches the uninstall started to settle. */
 async function uninstallAndReadToast(title: string): Promise<Element> {
-  const { screen, fireEvent, waitFor } = rtl;
-  const realConfirm = window.confirm;
-  window.confirm = () => true;
-  try {
-    renderPlugins();
-    await waitFor(() => assert.equal(catalogReads, 1));
-    fireEvent.click(await screen.findByTitle('Uninstall'));
-    const toast = (await screen.findByText(title)).closest('.toast');
-    assert.ok(toast, `no toast titled ${title}`);
-    await waitFor(() => assert.equal(catalogReads, 2));
-    await waitFor(() => assert.equal(queryClient?.isFetching(), 0));
-    return toast;
-  } finally {
-    window.confirm = realConfirm;
-  }
+  const { screen, waitFor } = rtl;
+  renderPlugins();
+  await waitFor(() => assert.equal(catalogReads, 1));
+  await uninstall();
+  const toast = (await screen.findByText(title)).closest('.toast');
+  assert.ok(toast, `no toast titled ${title}`);
+  await waitFor(() => assert.equal(catalogReads, 2));
+  await waitFor(() => assert.equal(queryClient?.isFetching(), 0));
+  return toast;
 }
 
 // A complete removal names the plugin as the operator's language shows it, not the server's English sentence.
@@ -367,7 +394,7 @@ test('an uninstall that kept its registry entry warns with the answer that says 
 
 // The mount prefetch can still be in flight when a later read starts; its older answer must not replace the newer one.
 test('a catalog read that finishes after a newer one does not replace it', async () => {
-  const { screen, fireEvent, waitFor, act } = rtl;
+  const { screen, waitFor, act } = rtl;
   const entry = (updateAvailable: boolean) => ({
     id: PLUGIN.id,
     name: 'Greeter',
@@ -382,22 +409,16 @@ test('a catalog read that finishes after a newer one does not replace it', async
     catalogReads === 1
       ? new Promise(resolve => (releaseFirst = () => resolve(jsonResponse([entry(true)]))))
       : Promise.resolve(jsonResponse([entry(false)]));
-  const realConfirm = window.confirm;
-  window.confirm = () => true;
-  try {
-    renderPlugins();
-    await waitFor(() => assert.equal(catalogReads, 1));
-    fireEvent.click(await screen.findByTitle('Uninstall'));
-    await waitFor(() => assert.equal(catalogReads, 2));
-    await screen.findByText('Plugin uninstalled');
-    await act(async () => {
-      releaseFirst();
-      await new Promise(resolve => setTimeout(resolve, 20));
-    });
-    assert.equal(document.querySelector('.plugin-update-chip') === null, true, 'the older read replaced the newer');
-  } finally {
-    window.confirm = realConfirm;
-  }
+  renderPlugins();
+  await waitFor(() => assert.equal(catalogReads, 1));
+  await uninstall();
+  await waitFor(() => assert.equal(catalogReads, 2));
+  await screen.findByText('Plugin uninstalled');
+  await act(async () => {
+    releaseFirst();
+    await new Promise(resolve => setTimeout(resolve, 20));
+  });
+  assert.equal(document.querySelector('.plugin-update-chip') === null, true, 'the older read replaced the newer');
 });
 
 test('uploading a plugin .zip reloads the catalog, whose installed flags it changed', async () => {
@@ -728,10 +749,7 @@ const changes: Record<string, () => Promise<void>> = {
   'Saving the sessions it runs for': () => configure('Sessions').then(() => press('Save activation')),
   'Saving an override': () => overrideMain().then(() => press('Save override')),
   'Clearing an override': () => overrideMain().then(() => press('Clear override')),
-  'Uninstalling a plugin': async () => {
-    window.confirm = () => true;
-    rtl.fireEvent.click(await rtl.screen.findByTitle('Uninstall'));
-  },
+  'Uninstalling a plugin': async () => void (await uninstall()),
   'Uploading a plugin': async () => {
     await press('Install plugin1');
     const file = new File(['zip'], 'greeter.zip', { type: 'application/zip' });
@@ -745,7 +763,6 @@ const changes: Record<string, () => Promise<void>> = {
 // What the page shows may be out of date by a change nobody answered for, as by one that went through.
 for (const [change, make] of Object.entries(changes)) {
   test(`${change} without an answer reads the plugins again`, async () => {
-    const realConfirm = window.confirm;
     catalogReply = () => Promise.resolve(jsonResponse([ECHO, OUTDATED]));
     changesUnanswered = true;
     renderPlugins();
@@ -753,16 +770,12 @@ for (const [change, make] of Object.entries(changes)) {
     await rtl.screen.findByTitle('Configure');
     const lists = () => requested.filter(path => path === '/api/plugins').length;
     assert.equal(lists(), 1);
-    try {
-      await make();
-      await rtl.waitFor(() => assert.equal(lists(), 2));
-      // Whether a plugin is installed, and in which version, is a part of what the catalog answers.
-      const flags = /install|uploading|updating/i.test(change);
-      await rtl.waitFor(() => assert.equal(catalogReads, flags ? 2 : 1));
-      await rtl.waitFor(() => assert.equal(queryClient?.isFetching(), 0));
-    } finally {
-      window.confirm = realConfirm;
-    }
+    await make();
+    await rtl.waitFor(() => assert.equal(lists(), 2));
+    // Whether a plugin is installed, and in which version, is a part of what the catalog answers.
+    const flags = /install|uploading|updating/i.test(change);
+    await rtl.waitFor(() => assert.equal(catalogReads, flags ? 2 : 1));
+    await rtl.waitFor(() => assert.equal(queryClient?.isFetching(), 0));
   });
 }
 
