@@ -1,8 +1,10 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Post, Put, Res } from '@nestjs/common';
 import { ApiBody, ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Capability, RequireRole } from '../auth/decorators/auth.decorators';
 import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKeyRole } from '../auth/entities/api-key.entity';
+import type { Response } from 'express';
+import { automationQuotaStatus } from './automation-quota';
 import { AutomationRulesService } from './automation-rules.service';
 import { AutomationRuleResponseDto, CreateAutomationRuleDto, UpdateAutomationRuleDto } from './dto/automation-rule.dto';
 
@@ -41,8 +43,14 @@ export class AutomationRuleController {
     type: AutomationRuleResponseDto,
     isArray: true,
   })
-  async findAll(@Param('sessionId') sessionId: string): Promise<AutomationRuleResponseDto[]> {
-    return (await this.automationRules.findAll(sessionId)).map(rule => AutomationRuleResponseDto.fromEntity(rule));
+  async findAll(
+    @Param('sessionId') sessionId: string,
+    @Res({ passthrough: true }) response?: Response,
+  ): Promise<AutomationRuleResponseDto[]> {
+    const rules = await this.automationRules.findAll(sessionId);
+    // No new public operation: this read-only compatibility signal is consumed by the SaaS proxy.
+    if (response) response.setHeader('x-openwa-automation-quota', await automationQuotaStatus(sessionId));
+    return rules.map(rule => AutomationRuleResponseDto.fromEntity(rule));
   }
 
   @Capability(ApiKeyCapability.AUTOMATION_READ)
