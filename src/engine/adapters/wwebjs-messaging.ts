@@ -1095,6 +1095,23 @@ export class WwebjsMessaging {
   }
 
   /**
+   * A send that can quote a message. When the page does not know the quoted id, it is made once more with the id the
+   * message goes by now, found as {@link findByEitherId} finds it: a row stored before WhatsApp moved the chat to the
+   * lid names the phone number. The page refuses a quote before it sends, so nothing goes out twice.
+   */
+  private async sendQuoting(...[to, content, options]: Parameters<Client['sendMessage']>): Promise<Message> {
+    try {
+      return await this.client().sendMessage(to, content, options);
+    } catch (error) {
+      const quoted = options?.quotedMessageId ?? '';
+      if (!isQuoteUnresolvedError(error) || !canBeEarlierId(quoted, to)) throw error;
+      const { message } = await this.findByEitherId(to, quoted, 'sendMessage');
+      if (!message) throw error;
+      return this.client().sendMessage(to, content, { ...options, quotedMessageId: readWid(message.id) });
+    }
+  }
+
+  /**
    * Resolve `chatId` and run `send` against the resolved id. If the send fails with `No LID for user`
    * — the signature of a contact whose cached/resolved id is stale (typically a `@c.us` for a contact
    * that has since migrated to `@lid`) — drop the mapping, re-resolve once, and retry only if the
@@ -1241,9 +1258,7 @@ export class WwebjsMessaging {
     const msg = await this.sendResolved(
       chatId,
       to =>
-        Object.keys(sendOptions).length
-          ? this.client().sendMessage(to, text, sendOptions)
-          : this.client().sendMessage(to, text),
+        Object.keys(sendOptions).length ? this.sendQuoting(to, text, sendOptions) : this.client().sendMessage(to, text),
       options?.quotedMessageId,
       handed,
     );
@@ -1300,7 +1315,7 @@ export class WwebjsMessaging {
     const msg = await this.sendResolved(
       chatId,
       to =>
-        this.client().sendMessage(to, messageMedia, {
+        this.sendQuoting(to, messageMedia, {
           caption: media.caption,
           ...(media.mentions?.length ? { mentions: neutralMentions(media.mentions) } : {}),
           // sendAudioAsVoice only for audio, sendMediaAsDocument only for documents;
@@ -1332,7 +1347,7 @@ export class WwebjsMessaging {
     const handed: { to?: string } = {};
     const msg = await this.sendResolved(
       chatId,
-      to => this.client().sendMessage(to, loc, this.quoteOptions(location.quotedMessageId)),
+      to => this.sendQuoting(to, loc, this.quoteOptions(location.quotedMessageId)),
       location.quotedMessageId,
       handed,
     );
@@ -1350,7 +1365,7 @@ export class WwebjsMessaging {
     const msg = await this.sendResolved(
       chatId,
       to =>
-        this.client().sendMessage(to, vcard, {
+        this.sendQuoting(to, vcard, {
           parseVCards: true,
           ...this.quoteOptions(contact.quotedMessageId),
         }),
@@ -1393,7 +1408,7 @@ export class WwebjsMessaging {
     const msg = await this.sendResolved(
       chatId,
       to =>
-        this.client().sendMessage(to, messageMedia, {
+        this.sendQuoting(to, messageMedia, {
           sendMediaAsSticker: true,
           ...this.quoteOptions(media.quotedMessageId),
           // Same options bag every other media send uses, so the library tags a sticker exactly as it
@@ -1483,11 +1498,7 @@ export class WwebjsMessaging {
     const msg = await this.sendResolved(
       chatId,
       to =>
-        this.client().sendMessage(
-          to,
-          new Poll(poll.name, poll.options, pollOptions),
-          this.quoteOptions(poll.quotedMessageId),
-        ),
+        this.sendQuoting(to, new Poll(poll.name, poll.options, pollOptions), this.quoteOptions(poll.quotedMessageId)),
       poll.quotedMessageId,
       handed,
     );
