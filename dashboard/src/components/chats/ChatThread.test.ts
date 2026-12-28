@@ -1626,6 +1626,37 @@ test('a pointer press marks pointer use, a key press clears it, and focus reveal
   }
 });
 
+// A touch screen has no hover, so a tap opens the menu, and its click goes to what lies under the finger by then.
+test('the tap that opens the actions of a message presses none of them, and the next one does', () => {
+  const pressed: string[] = [];
+  const { container } = renderThread('operator', [{ ...PROMPT, direction: 'outgoing' }], CHAT, {
+    onReply: () => pressed.push('reply'),
+    onReact: () => pressed.push('react'),
+    onDelete: () => pressed.push('delete'),
+  });
+  const ticks = container.querySelector('.message-status-icon');
+  assert.ok(ticks);
+  const tap = (down: Element, under = down) => {
+    rtl.fireEvent.pointerDown(down);
+    rtl.fireEvent.click(under, { detail: 1 });
+    return pressed.splice(0);
+  };
+  for (const [selector, action] of [
+    ['.action-btn', 'reply'],
+    ['.reaction-quick-popover button', 'react'],
+    ['.delete-btn', 'delete'],
+  ]) {
+    const button = container.querySelector<HTMLElement>(selector);
+    assert.ok(button);
+    assert.deepEqual(tap(ticks, button), [], `the tap that opened the menu took ${action}`);
+    assert.deepEqual(tap(button), [action]);
+    // The click of the keyboard and of a screen reader, after a pointer was used elsewhere.
+    rtl.fireEvent.pointerDown(ticks);
+    button.click();
+    assert.deepEqual(pressed.splice(0), [action], `${action} takes no key`);
+  }
+});
+
 // The button is a child of the scroller. Absolutely positioned there it moves with the content, which put it
 // at the bottom of the first screen of the thread and off screen whenever it was shown. Sticky, as the last
 // child, it holds to the bottom of the visible pane. jsdom has no layout, so the declarations are pinned:

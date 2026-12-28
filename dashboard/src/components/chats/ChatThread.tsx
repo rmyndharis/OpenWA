@@ -253,9 +253,12 @@ function ChatThread({
   // focus it gives back is one. The release counts as well as the press: a click acts on release, so a press
   // that was held for longer than the window would otherwise be over before its own focus arrived.
   const pointerAtRef = useRef<number>(Number.NEGATIVE_INFINITY);
+  // What the pointer last went down on, for the actions menu.
+  const pressedRef = useRef<EventTarget | null>(null);
   useEffect(() => {
-    const notePointer = () => {
+    const notePointer = (event: PointerEvent) => {
       pointerAtRef.current = performance.now();
+      if (event.type === 'pointerdown') pressedRef.current = event.target;
     };
     const types = ['pointerdown', 'pointerup'] as const;
     for (const type of types) document.addEventListener(type, notePointer, true);
@@ -1182,7 +1185,15 @@ function ChatThread({
                     id, so an optimistic bubble still on its local temp_ id (pending, or failed for
                     good) offers none: the gateway could never resolve it. */}
                   {canWrite && !isRevoked && Boolean(msg.waMessageId) && (
-                    <div className="message-actions-menu">
+                    <div
+                      className="message-actions-menu"
+                      // A tap opens the menu under the finger, and its click lands on what is there by then: Delete,
+                      // where the ticks were. Only a press that began in the menu counts, or a key's click (detail 0).
+                      onClickCapture={event => {
+                        const pressed = pressedRef.current as Node | null;
+                        if (event.detail > 0 && !event.currentTarget.contains(pressed)) event.stopPropagation();
+                      }}
+                    >
                       <button
                         type="button"
                         className="action-btn"
