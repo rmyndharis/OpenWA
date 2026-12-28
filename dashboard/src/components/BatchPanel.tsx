@@ -28,17 +28,19 @@ export interface SentBatch {
   stopOnError: boolean;
 }
 
+/** A batch as far as the page can tell: it runs, this key may no longer read it, or it is over. */
+export type BatchState = 'running' | 'untracked' | 'ended';
+
 interface BatchPanelProps {
   batch: SentBatch;
   /** Whether the key may read messages; without that a batch shows its Cancel alone. */
   canRead: boolean;
   readEveryMs: number;
-  /** The batch has ended, or there is nothing left of it to follow or cancel. */
-  onEnd: (batchId: string) => void;
+  onState: (batchId: string, state: BatchState) => void;
 }
 
 /** One bulk batch: its progress, the result for every recipient, and its cancel. */
-export function BatchPanel({ batch, canRead, readEveryMs, onEnd }: BatchPanelProps) {
+export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelProps) {
   const { t } = useTranslation();
   const labelId = useId();
   const { batchId, sessionId, recipients, stopOnError } = batch;
@@ -57,9 +59,9 @@ export function BatchPanel({ batch, canRead, readEveryMs, onEnd }: BatchPanelPro
   const show = useCallback(
     (answer: Partial<BatchStatusResponse> & { status: BatchStatus }) => {
       setStatus(prev => ({ ...prev, ...answer }));
-      if (TERMINAL_BATCH_STATUSES.includes(answer.status)) onEnd(batchId);
+      if (TERMINAL_BATCH_STATUSES.includes(answer.status)) onState(batchId, 'ended');
     },
-    [batchId, onEnd],
+    [batchId, onState],
   );
 
   // A cancel suspends the reads, and one that was under way by then is dropped: it holds the batch as it was before.
@@ -87,7 +89,7 @@ export function BatchPanel({ batch, canRead, readEveryMs, onEnd }: BatchPanelPro
         if (code !== 404 && code !== 403) return;
         setReadsDone(true);
         setError(message);
-        if (code === 404) onEnd(batchId);
+        onState(batchId, code === 404 ? 'ended' : 'untracked');
       } finally {
         inFlight = false;
       }
@@ -96,7 +98,7 @@ export function BatchPanel({ batch, canRead, readEveryMs, onEnd }: BatchPanelPro
       stopped = true;
       clearInterval(timer);
     };
-  }, [canRead, readsDone, cancelling, readEveryMs, sessionId, batchId, show, onEnd]);
+  }, [canRead, readsDone, cancelling, readEveryMs, sessionId, batchId, show, onState]);
 
   const cancel = async () => {
     if (cancellingRef.current) return;
@@ -108,7 +110,7 @@ export function BatchPanel({ batch, canRead, readEveryMs, onEnd }: BatchPanelPro
     } catch (err) {
       setError(err instanceof Error ? err.message : t('messageTester.sendFailed'));
       // It had ended already, it is gone, or this key may not cancel it.
-      if ([400, 403, 404].includes((err as { status?: number }).status ?? 0)) onEnd(batchId);
+      if ([400, 403, 404].includes((err as { status?: number }).status ?? 0)) onState(batchId, 'ended');
     } finally {
       cancellingRef.current = false;
       setCancelling(false);

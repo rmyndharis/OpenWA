@@ -22,7 +22,7 @@ import {
 } from '../utils/bulkMedia';
 import { PageHeader } from '../components/PageHeader';
 import { GroupPicker } from '../components/GroupPicker';
-import { BatchPanel, type SentBatch } from '../components/BatchPanel';
+import { BatchPanel, type BatchState, type SentBatch } from '../components/BatchPanel';
 import { groupLabel, isGatewayRefusal, planGroupSend } from '../utils/groupSelection';
 import { normalizePhoneDigits } from '../utils/phone';
 import { sendSequentially } from '../utils/sendSequentially';
@@ -54,6 +54,12 @@ interface ApiResponse {
     // The status that stopped the run; absent when a fetch got no answer at all.
     refusedWith?: number;
   };
+}
+
+/** What a bulk send was made of: its fields as one text, and the content of its file. */
+interface SentForm {
+  form: string;
+  file?: string;
 }
 
 const GROUP_SEND_DELAY_MS = 3000;
@@ -206,10 +212,10 @@ export function MessageTester() {
   const [response, setResponse] = useState<ApiResponse | null>(null);
   // The batches on the page, the newest first. A send takes away the ones that have ended; one that still runs keeps
   // its progress and its Cancel beside the answer to whatever is sent next.
-  const [batches, setBatches] = useState<(SentBatch & { ended?: boolean })[]>([]);
-  const endBatch = useCallback(
-    (batchId: string) =>
-      setBatches(prev => prev.map(batch => (batch.batchId === batchId ? { ...batch, ended: true } : batch))),
+  const [batches, setBatches] = useState<(SentBatch & SentForm & { state: BatchState })[]>([]);
+  const setBatchState = useCallback(
+    (batchId: string, state: BatchState) =>
+      setBatches(prev => prev.map(batch => (batch.batchId === batchId ? { ...batch, state } : batch))),
     [],
   );
 
@@ -308,25 +314,38 @@ export function MessageTester() {
     () => JSON.stringify([contentFingerprint, recipient, selectedGroups]),
     [contentFingerprint, recipient, selectedGroups],
   );
-  const bulkFingerprint = useMemo(
+  const bulkRecipientList = useMemo(() => parseBulkRecipients(bulkRecipients), [bulkRecipients]);
+  // Only what a bulk send uses: a location typed in between, or a line break below the list, leaves it the same send.
+  const bulkForm = useMemo(
     () =>
       JSON.stringify([
-        contentFingerprint,
-        bulkRecipients,
+        session,
+        content,
+        mediaUrl,
+        mediaFile?.filename,
+        mediaFile?.mimetype,
+        bulkRecipientList,
         bulkDelay,
         bulkRandomizeDelay,
         bulkStopOnError,
         bulkMediaKind,
       ]),
-    [contentFingerprint, bulkRecipients, bulkDelay, bulkRandomizeDelay, bulkStopOnError, bulkMediaKind],
+    [
+      session,
+      content,
+      mediaUrl,
+      mediaFile,
+      bulkRecipientList,
+      bulkDelay,
+      bulkRandomizeDelay,
+      bulkStopOnError,
+      bulkMediaKind,
+    ],
   );
+  const isSameBulkSend = (sent: SentForm) => sent.form === bulkForm && sent.file === mediaFile?.base64;
   const retrySendKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const retryGroupKeysRef = useRef<{ fingerprint: string; keys: Map<string, string> } | null>(null);
-  const retryBatchRef = useRef<{
-    fingerprint: string;
-    file: { base64: string; mimetype: string; filename: string } | null;
-    batchId: string;
-  } | null>(null);
+  const retryBatchRef = useRef<(SentForm & { batchId: string }) | null>(null);
   useEffect(() => {
     retrySendKeyRef.current = null;
   }, [sendFingerprint]);
@@ -335,7 +354,7 @@ export function MessageTester() {
   }, [contentFingerprint]);
   useEffect(() => {
     retryBatchRef.current = null;
-  }, [bulkFingerprint, mediaFile]);
+  }, [bulkForm, mediaFile]);
 
   useEffect(() => {
     unmountedRef.current = false;
@@ -410,7 +429,6 @@ export function MessageTester() {
   };
 
   const isMediaMessageType = mediaMessageTypes.includes(messageType);
-  const bulkRecipientList = useMemo(() => parseBulkRecipients(bulkRecipients), [bulkRecipients]);
   const pollOptionsFilled = pollOptions.map(o => o.trim()).filter(o => o.length > 0);
   const lat = parseFloat(latitude);
   const lng = parseFloat(longitude);
@@ -497,9 +515,17 @@ export function MessageTester() {
   // A personal recipient is only the default chat a forward is taken from, so a forward from a named chat uses none.
   const recipientUnused = messageType === 'forward' && recipientType !== 'group' && forwardFrom.trim().length > 0;
 
+  // The gateway takes the same list twice, so another press would reach everybody in it again. A key without
+  // messages:read never sees its batch end, and is not held.
+  const sameBatchRuns =
+    messageType === 'bulk' &&
+    canReadMessages &&
+    batches.some(batch => batch.state === 'running' && isSameBulkSend(batch));
+
   const isSendDisabled =
     !canWrite ||
     isLoading ||
+    sameBatchRuns ||
     !session ||
     !formValid ||
     (messageType !== 'bulk' &&
@@ -599,7 +625,7 @@ export function MessageTester() {
     };
     setIsLoading(true);
     setResponse(null);
-    setBatches(prev => prev.filter(batch => !batch.ended));
+    setBatches(prev => prev.filter(batch => batch.state !== 'ended'));
 
     try {
       // For a personal recipient, let the engine resolve the number to its canonical chat id rather
@@ -647,10 +673,9 @@ export function MessageTester() {
 
       // Bulk is a batch, not a single send: 202 + batchId, then poll progress until terminal.
       if (messageType === 'bulk') {
+        const sentForm: SentForm = { form: bulkForm, file: mediaFile?.base64 };
         const reusedBatch =
-          retryBatchRef.current?.fingerprint === bulkFingerprint && retryBatchRef.current.file === mediaFile
-            ? retryBatchRef.current
-            : null;
+          retryBatchRef.current && isSameBulkSend(retryBatchRef.current) ? retryBatchRef.current : null;
         const batchId = reusedBatch ? reusedBatch.batchId : mintIdempotencyKey();
         retryBatchRef.current = null;
         const messages = buildBulkMessages(bulkRecipientList, content, bulkAttachment);
@@ -677,21 +702,25 @@ export function MessageTester() {
             // A refused retry says nothing about the first attempt, so its ID stays until an answer names the batch.
             const unsettled = reusedBatch !== null || isUncertainSendOutcome(err);
             if (isCurrent() && unsettled && !(status === 503 && message.includes(batchId))) {
-              retryBatchRef.current = { fingerprint: bulkFingerprint, file: mediaFile, batchId };
+              retryBatchRef.current = { ...sentForm, batchId };
             }
             throw err;
           }
         }
         assertCurrent();
         setResponse({ success: true, timestamp: new Date().toISOString(), batchId: acceptedBatchId });
-        const sent: SentBatch = {
-          batchId: acceptedBatchId,
-          sessionId: session,
-          recipients: bulkRecipientList,
-          total: totalMessages,
-          stopOnError: bulkStopOnError,
-        };
-        setBatches(prev => [sent, ...prev]);
+        setBatches(prev => [
+          {
+            ...sentForm,
+            batchId: acceptedBatchId,
+            sessionId: session,
+            recipients: bulkRecipientList,
+            total: totalMessages,
+            stopOnError: bulkStopOnError,
+            state: 'running',
+          },
+          ...prev,
+        ]);
         return;
       }
 
@@ -1470,12 +1499,25 @@ export function MessageTester() {
             )}
           </fieldset>
 
-          <button className="send-btn" onClick={handleSend} disabled={isSendDisabled}>
+          <button
+            className="send-btn"
+            // A send can be answered before the second click of a double click comes.
+            onClick={event => {
+              if (event.detail < 2) handleSend();
+            }}
+            disabled={isSendDisabled}
+          >
             {isLoading ? <Loader2 className="animate-spin" size={18} /> : <Send size={18} />}
             {isLoading ? t('messageTester.sending') : canWrite ? t('messageTester.send') : t('messageTester.viewOnly')}
           </button>
           <div className="group-send-status">
-            <span role="status">{groupSendProgress ? t('messageTester.sendingProgress', groupSendProgress) : ''}</span>
+            <span role="status">
+              {groupSendProgress
+                ? t('messageTester.sendingProgress', groupSendProgress)
+                : sameBatchRuns
+                  ? t('messageTester.sending')
+                  : ''}
+            </span>
             {isGroupSending && (
               <button
                 type="button"
@@ -1594,7 +1636,7 @@ export function MessageTester() {
               canRead={canReadMessages}
               // The gateway allows a client 100 requests a minute, so several batches share the pace of one.
               readEveryMs={2000 * batches.length}
-              onEnd={endBatch}
+              onState={setBatchState}
             />
           ))}
 

@@ -375,6 +375,21 @@ async function sendBatch(t: TestContext, gateway: ReturnType<typeof stubGateway>
 }
 
 const [ANN, BEN, CAT, DAN] = [1, 2, 3, 4].map(n => `1555000000${n}@c.us`);
+const cancelButtons = () => rtl.screen.queryAllByRole('button', { name: 'Cancel Batch' });
+/** Whether Send can be pressed, and what the page says beneath it. */
+const sendState = () => [
+  sendButton().disabled ? 'held' : 'free',
+  document.querySelector('.group-send-status [role="status"]')?.textContent,
+];
+
+/** Pick a media file of this content, in place of the one that is there. */
+async function attach(name: string, content: string): Promise<void> {
+  const remove = rtl.screen.queryByRole('button', { name: 'Remove file' });
+  if (remove) rtl.fireEvent.click(remove);
+  const picker = document.querySelector('input[accept="*/*"]')!;
+  rtl.fireEvent.change(picker, { target: { files: [new window.File([content], name, { type: 'image/png' })] } });
+  await rtl.screen.findByText(name);
+}
 
 test('every recipient is listed with its result, and the list stays once the batch has ended', async t => {
   const gateway = stubGateway({
@@ -614,7 +629,6 @@ test('the failed recipients can be copied, one per line, for the recipients box'
   await rtl.screen.findByRole('button', { name: 'Could not copy to clipboard' });
 });
 
-const cancelButtons = () => rtl.screen.queryAllByRole('button', { name: 'Cancel Batch' });
 const progressLines = () => Array.from(document.querySelectorAll('.batch-progress-line'), line => line.textContent);
 
 test('a running batch stays on the page beside a refused file and beside another message, an ended one leaves', async t => {
@@ -668,4 +682,106 @@ test('an edited list sent while a batch runs is followed beside it, at the pace 
     batchReads(gateway.requests),
     [ids[1], ids[0]].map(id => `GET /s1/messages/batch/${id}`),
   );
+});
+
+test('Send is held for the form of a batch that runs, and says why', async t => {
+  const gateway = stubGateway({
+    batch: [batch('processing', 2, [sentTo(ANN)]), batch('completed', 2, [sentTo(ANN), sentTo(BEN)])],
+  });
+  await renderBulk();
+  const { poll } = await sendBatch(t, gateway, [ANN, BEN]);
+  assert.deepEqual(sendState(), ['held', 'Sending...']);
+
+  // What another type is made of leaves the bulk form as it was.
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Location' }));
+  type(rtl.screen.getByLabelText('Latitude'), '1');
+  openBulk();
+  assert.deepEqual(sendState(), ['held', 'Sending...']);
+
+  type(recipients(), [ANN, CAT].join('\n'));
+  assert.deepEqual(sendState(), ['free', '']);
+  type(recipients(), `${ANN}\n${BEN}\n`);
+  assert.deepEqual(sendState(), ['held', 'Sending...'], 'a line break below the list changes nobody in it');
+
+  await poll();
+  assert.deepEqual(sendState(), ['held', 'Sending...']);
+  await poll();
+  assert.deepEqual(sendState(), ['free', '']);
+});
+
+test('the content of the picked file is part of that form', async t => {
+  const gateway = stubGateway();
+  await renderBulk();
+  // The two differ in their last byte alone.
+  await attach('promo.png', `${'A'.repeat(63)}1`);
+  await sendBatch(t, gateway, [ANN]);
+  assert.deepEqual(sendState(), ['held', 'Sending...']);
+  await attach('promo.png', `${'A'.repeat(63)}2`);
+  assert.deepEqual(sendState(), ['free', '']);
+  await attach('promo.png', `${'A'.repeat(63)}1`);
+  assert.deepEqual(sendState(), ['held', 'Sending...']);
+});
+
+test('a cancel frees Send once it is answered', async t => {
+  const gateway = stubGateway({ batch: [batch('processing', 2, [])], cancel: batch('cancelled', 2, []) });
+  await renderBulk();
+  await sendBatch(t, gateway, [ANN, BEN]);
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Cancel Batch' }));
+  assert.equal(sendState()[0], 'held');
+  await rtl.waitFor(() => assert.deepEqual(sendState(), ['free', '']));
+});
+
+// A batch that is gone leaves with the next send. One the key may no longer read may still run, so its Cancel stays.
+for (const [status, cancels] of [
+  [404, 1],
+  [403, 2],
+] as const) {
+  test(`a batch that a read answers with ${status} holds Send no longer`, async t => {
+    const gateway = stubGateway({ batch: [{ status, body: { message: 'No such batch' } }] });
+    await renderBulk();
+    const { poll } = await sendBatch(t, gateway, [ANN, BEN]);
+    await poll();
+    rtl.screen.getByText('No such batch');
+    assert.deepEqual(sendState(), ['free', '']);
+
+    await send(gateway.bodies, 2);
+    await rtl.waitFor(() => assert.equal(cancelButtons().length, cancels));
+  });
+}
+
+test('a key that may not read messages keeps every Cancel until it is used, and can send again', async () => {
+  const gateway = stubGateway({ cancel: { status: 400, body: { message: 'This batch is already completed' } } });
+  await renderBulk('operator', ['messages:read']);
+  type(recipients(), ANN);
+  type(message(), 'hi');
+  await send(gateway.bodies, 1);
+  await rtl.waitFor(() => assert.equal(cancelButtons().length, 1));
+  assert.deepEqual(sendState(), ['free', '']);
+  await send(gateway.bodies, 2);
+  await rtl.waitFor(() => assert.equal(cancelButtons().length, 2));
+
+  rtl.fireEvent.click(cancelButtons()[0]);
+  await rtl.screen.findByText('This batch is already completed');
+  await send(gateway.bodies, 3);
+  await rtl.waitFor(() => assert.equal(rtl.screen.queryByText('This batch is already completed'), null));
+  await rtl.waitFor(() => assert.equal(cancelButtons().length, 2));
+});
+
+test('the second click of a double click sends nothing', async () => {
+  const gateway = stubGateway();
+  await renderBulk('operator', ['messages:read']);
+  type(recipients(), ANN);
+  type(message(), 'hi');
+  for (const [detail, sends] of [
+    [1, 1],
+    [2, 1],
+    [1, 2],
+  ]) {
+    await rtl.waitFor(() => assert.deepEqual(sendState(), ['free', '']));
+    await rtl.act(async () => {
+      rtl.fireEvent.click(sendButton(), { detail });
+      await new Promise(resolve => setTimeout(resolve, 20));
+    });
+    assert.equal(gateway.bodies.length, sends);
+  }
 });
