@@ -47,7 +47,10 @@ import type { BaileysEventsHost } from './baileys-event-types';
  */
 const MAX_UNANSWERED_REUPLOADS = 5;
 
-/** How many of those may be requests for a file, be it the same one. The rest is left to the messages that arrive. */
+/**
+ * How many of those may be requests for a file, even when both are for the same one. The rest is left to the messages
+ * that arrive.
+ */
 const MAX_UNANSWERED_REQUESTED_REUPLOADS = 2;
 
 const BAILEYS_MEDIA_TYPES = new Set([

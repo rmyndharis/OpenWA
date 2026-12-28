@@ -1101,7 +1101,9 @@ link and came with the chat history, it arrived while `MEDIA_DOWNLOAD_ENABLED` w
 `MEDIA_DOWNLOAD_MAX_BYTES`, the download failed or passed `MEDIA_DOWNLOAD_TIMEOUT_MS`, or `CHAT_MEDIA_ARCHIVE_TTL_DAYS`
 has removed the only copy.
 
-**Solution:** have the gateway fetch the file, with an OPERATOR key. `GET` on the same path serves it from then on.
+**Solution:** have the gateway fetch the file, with an OPERATOR key. In the dashboard a press on `Media`, or on the card
+of a document, does that and says why when it cannot; a read-only key still gets "Media unavailable". Over the API it is
+the `POST` below, and `GET` on the same path serves the file from then on.
 
 ```bash
 curl -X POST -H "X-API-Key: $API_KEY" \

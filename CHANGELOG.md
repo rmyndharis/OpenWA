@@ -258,6 +258,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Development: `npm run check:sdk-coverage`, `npm run check:chart` and the script specs give the same verdicts on a
   Windows checkout with CRLF line endings, where the SDK coverage check reported query parameters that are sent as
   missing. Thanks @Sandeepsharmawagle.
+- Messages: `message.edited` no longer follows `message.revoked` when a message is deleted for everyone while its edit is
+  still being written. A receiver got the deleted text back.
 
 ### Security
 
