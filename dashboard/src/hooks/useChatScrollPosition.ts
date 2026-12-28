@@ -135,7 +135,7 @@ interface AnchorRow {
   above: number;
 }
 
-/** Where a reader is: what the thread was scrolled to, and its rows from the top edge down. */
+/** Where a reader is: what the thread was scrolled to, and its rows from the top edge down, then the one above it. */
 interface ScrollAnchor {
   scrollTop: number;
   rows: AnchorRow[];
@@ -170,22 +170,20 @@ function heldRow(rows: Element[], anchor: ScrollAnchor | null): { row: AnchorRow
  * while the rows are still to come is not counted as the content moving.
  *
  * All from the top edge down, since the first of them can be gone by then: a refresh takes the oldest away, and one that
- * was being sent, or that was deleted for everyone and only the history had, is drawn anew under other ids.
+ * was being sent, or that was deleted for everyone and only the history had, is drawn anew under other ids. A reader inside
+ * the last message has nothing else in view, so the one above it comes last.
  */
 function readingAnchor(container: HTMLElement): ScrollAnchor {
   const { top } = container.getBoundingClientRect();
   const rows: AnchorRow[] = [];
+  let passed: AnchorRow[] = [];
   anchorRows(container).forEach((row, above) => {
     const box = row.getBoundingClientRect();
-    if (box.bottom <= top) return;
-    rows.push({
-      key: row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE),
-      wa: waIdOf(row),
-      top: box.top - top,
-      above,
-    });
+    const place = { key: row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE), wa: waIdOf(row), top: box.top - top, above };
+    if (box.bottom <= top) passed = [place];
+    else rows.push(place);
   });
-  return { scrollTop: container.scrollTop, rows };
+  return { scrollTop: container.scrollTop, rows: [...rows, ...passed] };
 }
 
 /**

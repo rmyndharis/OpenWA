@@ -2363,6 +2363,25 @@ for (const elsewhere of [false, true]) {
   });
 }
 
+// That message is all they had in view, and it is drawn anew under its WhatsApp id: the one above it is still there.
+test('a reader inside a tall message they sent is back there when it was delivered while they were away', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: [...textRows('a', 10), { id: 'temp', h: 2000 }], top: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 1000 + 700);
+    // The older page they had asked for landed as well.
+    comeBack(t, rerender, [...textRows('p', 10), ...textRows('a', 10), { id: 'sent', wa: 'WS', h: 2000 }]);
+    assert.equal(el.scrollTop, 1000 + 1000 + 700);
+  } finally {
+    restore();
+  }
+});
+
 // On the way back the picture has no height yet, so what they see is further down than what they left.
 test('a chat left on a picture being sent is back on it when older rows land as it is drawn anew', async () => {
   const { render, screen, fireEvent, cleanup } = rtl;
