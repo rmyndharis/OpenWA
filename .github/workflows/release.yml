@@ -442,8 +442,32 @@ jobs:
       # without it the toggled render exits 1 on a resource whose schema is not in the catalogue.
       - name: Validate rendered manifests
         run: |
-          docker run --rm -v "$PWD/rendered:/w:ro" ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
-            -strict -ignore-missing-schemas -summary /w/default.yaml /w/toggled.yaml
+          # Keep downloaded schemas for the duration of this job. Kubeconform's
+          # immediate HTTP retries can all fail during a short GitHub outage.
+          # Retry schema downloads with backoff, never ignore invalid manifests.
+          cache_dir=$(mktemp -d)
+          trap 'rm -rf "$cache_dir"' EXIT
+          for delay in 0 10 30 60; do
+            if [ "$delay" -gt 0 ]; then
+              echo "Schema retrieval failed; retrying in ${delay}s"
+              sleep "$delay"
+            fi
+            if docker run --rm --user "$(id -u):$(id -g)" \
+              -v "$PWD/rendered:/w:ro" -v "$cache_dir:/schema-cache" \
+              ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
+              -cache /schema-cache -strict -ignore-missing-schemas -summary /w/default.yaml /w/toggled.yaml \
+              > "$cache_dir/validation.log" 2>&1; then
+              cat "$cache_dir/validation.log"
+              exit 0
+            fi
+            cat "$cache_dir/validation.log"
+            # A manifest validation error or any other failure must remain red.
+            if ! grep -q 'failed downloading schema' "$cache_dir/validation.log" ||
+               ! grep -Eq 'Invalid: 0, Errors: [1-9][0-9]*,' "$cache_dir/validation.log"; then
+              exit 1
+            fi
+          done
+          exit 1
 
       # What the rendered chart would DO in a cluster, which neither helm lint nor kubeconform can
       # see: config changes roll the pods, the startup budget exceeds the liveness budget, the
