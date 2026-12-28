@@ -163,12 +163,12 @@ const indexOfAnchor = (rows: Element[], anchor: ScrollAnchor | null): number =>
  * counted as the content moving.
  *
  * From the top edge down it is the first with a WhatsApp id: that one is still found once it is drawn anew, which a
- * message that was being sent is not. Where none has one it is the first of them, and past the last row that row.
+ * message that was being sent is not. Where none has one it is the first of them.
  */
 function readingAnchor(container: HTMLElement): ScrollAnchor | null {
   const { top } = container.getBoundingClientRect();
   const rows = anchorRows(container);
-  const below = rows.slice(rows.findIndex(row => row.getBoundingClientRect().bottom > top)); // -1 is the last row
+  const below = rows.filter(row => row.getBoundingClientRect().bottom > top);
   const row = below.find(waIdOf) ?? below[0];
   return row
     ? {
