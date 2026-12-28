@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createElement, createRef, type ComponentProps } from 'react';
 import type { Chat } from '../../services/api.ts';
-import type { ChatMessageView } from '../../utils/chatMessages.ts';
+import type { ChatMessageView, MessageMedia } from '../../utils/chatMessages.ts';
 
 type RTL = typeof import('@testing-library/react');
 
@@ -1773,6 +1773,32 @@ test('the older-page indicator stacks over the bubbles and not over their action
   const menu = Number(declarationsOf(chatsCss, '.chats-page .message-actions-menu')['z-index']);
   assert.ok(indicator > 0, `the indicator has a positive z-index: ${indicator}`);
   assert.ok(indicator <= menu, `the indicator is not above the actions menu: ${indicator} against ${menu}`);
+});
+
+// The menu opens over the top corner of its bubble. What a click fetches, downloads or plays is there, and a message
+// whose file is not here is no wider than the menu, which then took every press: those get it in the bottom corner.
+test('the actions menu opens clear of the media button, the document card and the player of its message', () => {
+  const rule = /\.chats-page\s+([^{}]*\.message-actions-menu)\s*\{\s*top:\s*auto;\s*bottom:\s*0;\s*\}/.exec(chatsCss);
+  assert.ok(rule, 'no rule opens the menu in the bottom corner');
+  const omitted = { mimetype: '', omitted: true };
+  const cases: Array<[ChatMessageView['type'], MessageMedia | undefined, boolean]> = [
+    ['image', omitted, true],
+    ['document', omitted, true],
+    ['document', { mimetype: 'application/pdf', data: 'eA==' }, true],
+    ['voice', { mimetype: 'audio/ogg', data: 'eA==' }, true],
+    ['image', { mimetype: 'image/jpeg', data: 'eA==' }, false],
+    ['text', undefined, false],
+  ];
+  for (const [type, media, below] of cases) {
+    const { container } = renderThread('operator', [{ ...PROMPT, type, metadata: { media } }]);
+    assert.ok(container.querySelector('.message-actions-menu'));
+    assert.equal(
+      container.querySelector(rule[1].trim()) !== null,
+      below,
+      `${type}, ${media?.omitted ? 'left out' : 'held'}`,
+    );
+    rtl.cleanup();
+  }
 });
 
 // The text of the indicator clips, for its ellipsis and for the limit on the failure's lines, and a line box is
