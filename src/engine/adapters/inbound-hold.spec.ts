@@ -52,8 +52,10 @@ function heldProjector(options: { unique?: boolean; sqlite?: boolean } = {}) {
     if (condition.type === 'or') return (operand as unknown[]).some(c => holds(value, c));
     return true;
   };
-  // A row is found by its key when a write names one, else by the message id.
+  // A row is found by its key when a write names one, else by the message id. None was written by a request for its
+  // file, which is what a condition on `engineRef` asks for here.
   const keyed = (r: Row, where: Row): boolean =>
+    where.engineRef === undefined &&
     (where.id !== undefined ? r.id === where.id : r.waMessageId === where.waMessageId) &&
     holds(r.body, where.body) &&
     holds(r.type, where.type);
