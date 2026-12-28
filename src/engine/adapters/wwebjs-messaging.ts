@@ -698,6 +698,13 @@ export async function toMessageMedia(
 }
 
 /**
+ * The chat WhatsApp Web keeps a message in: the one the message's own key names. When WhatsApp moved a person's chat to
+ * the lid it renamed the keys of the older messages and left the phone number in their `to` and `from`, so those say
+ * where a message is only when its key names no chat.
+ */
+const chatOf = (message: Message): string => readWid(message.id.remote) ?? (message.fromMe ? message.to : message.from);
+
+/**
  * Build the `MessageResult` for a send from whatever whatsapp-web.js hands back.
  *
  * `client.sendMessage()` can RESOLVE with `undefined` instead of throwing, and it collapses two
@@ -1709,12 +1716,11 @@ export class WwebjsMessaging {
   }
 
   /**
-   * Whether a message sits in the named chat: `to` for one this account sent, else `from`, as
-   * buildIncomingMessageBase reads it. A 1:1 chat WhatsApp Web keeps under its `@lid` can be named by the
-   * contact's `@c.us`, so a name that differs is resolved through the chat WhatsApp Web opens for it.
+   * Whether a message sits in the named chat (see {@link chatOf}). A 1:1 chat WhatsApp Web keeps under its `@lid` can
+   * be named by the contact's `@c.us`, so a name that differs is resolved through the chat WhatsApp Web opens for it.
    */
   private async isInChat(message: Message, chatId: string, context: string): Promise<boolean> {
-    const own = message.fromMe ? message.to : message.from;
+    const own = chatOf(message);
     // A message that names no chat belongs to none; without this, a missing chat on both sides would compare equal.
     if (!own) return false;
     if (toNeutralJid(own) === toNeutralJid(chatId)) return true;
@@ -1736,9 +1742,8 @@ export class WwebjsMessaging {
       const found = await this.findByEitherId(chatId, messageId, context);
       if (!found || found.type === MessageTypes.REVOKED) throw this.notFound(since, messageId, chatId);
       if (!found.hasMedia) throw noFileError(messageId);
-      // Filed as a live message is: in the chat WhatsApp Web keeps it in, whichever form of it was named.
-      const own = found.fromMe ? found.to : found.from;
-      const message = await this.describe(found, own, since, context);
+      // Filed in the chat WhatsApp Web keeps it in, as the chat history does, whichever name of it was asked for.
+      const message = await this.describe(found, chatOf(found), since, context);
       message.media = declaredOnlyMedia(found);
       if (found.fromMe && found.ack !== undefined) message.deliveryStatus = wwebjsAckToDeliveryStatus(found.ack);
       if (await this.marksOwnAgent([found], since)) message.isAiGenerated = true;

@@ -179,6 +179,43 @@ describe('finding one message for its file on whatsapp-web.js', () => {
     expect(message).toMatchObject({ id: `false_${LID}_3EB0OLD`, chatId: LID });
   });
 
+  // The move renames the key of every message the chat holds, and leaves `from` and `to` as they were.
+  describe('sent before WhatsApp moved the chat to the lid', () => {
+    const OTHER_LID = '11223344556677@lid';
+    const received = (lid: string) => ({ id: `false_${lid}_3EB0OLD`, fields: { from: CHAT, to: OWN } });
+    const own = (lid: string) => ({ id: `true_${lid}_3EB0OLD`, fields: { fromMe: true, from: OWN, to: CHAT } });
+    const holding = (message: { id: string; fields: Record<string, unknown> }, lid: string) => {
+      const w = wire();
+      w.client.getChatById.mockResolvedValue({ id: { _serialized: LID }, fetchMessages: jest.fn() });
+      w.hold(message.id, { ...message.fields, id: { _serialized: message.id, remote: lid } });
+      return w;
+    };
+
+    it.each([
+      ['a received one by the lid', received, LID],
+      ['a received one by the phone number', received, CHAT],
+      ['an own one by the lid', own, LID],
+      ['an own one by the phone number', own, CHAT],
+    ])('finds %s, in the chat its key names', async (_what, sent, asked) => {
+      const message = sent(LID);
+      const { adapter } = holding(message, LID);
+
+      const found = await adapter.findMessageMedia(asked, message.id);
+
+      expect(found.message).toMatchObject({ id: message.id, chatId: LID, kind: 'individual', ...message.fields });
+    });
+
+    it.each([
+      ['the lid', LID],
+      ['the phone number', CHAT],
+    ])('refuses one whose key names another chat, asked for by %s', async (_name, asked) => {
+      const message = received(OTHER_LID);
+      const { adapter } = holding(message, OTHER_LID);
+
+      await expect(adapter.findMessageMedia(asked, message.id)).rejects.toBeInstanceOf(MessageNotFoundError);
+    });
+  });
+
   describe('in a chat named by phone number that WhatsApp Web keeps under the lid', () => {
     const asked = async (reported: string | null) => {
       const order: string[] = [];

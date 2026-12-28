@@ -172,6 +172,35 @@ describe('WwebjsMessaging.getMessageReceipts', () => {
     expect(getChatById).toHaveBeenCalledWith('628222222222@c.us');
   });
 
+  // WhatsApp Web renamed the key of the message when it moved the chat to the lid, and left `to` as it was.
+  describe('of a message sent before its chat moved to the lid', () => {
+    const phone = '628222222222@c.us';
+    const lid = '99887766554433@lid';
+    const opened = () => jest.fn().mockResolvedValue({ id: { _serialized: lid } });
+    const sentTo = (chat: string) => {
+      const id = `true_${chat}_BEFORE`;
+      return { id, message: { ...ownMessage(id, phone), id: { _serialized: id, remote: chat } } };
+    };
+
+    it.each([
+      ['the lid', lid],
+      ['the phone number', phone],
+    ])('are found by %s', async (_name, asked) => {
+      const { id, message } = sentTo(lid);
+      const { messaging } = makeMessaging({ [id]: message }, opened());
+
+      await expect(messaging.getMessageReceipts(asked, id)).resolves.toMatchObject({ readRemaining: 1 });
+    });
+
+    it('stay a 404 when its key names another chat', async () => {
+      const { id, message } = sentTo('11223344556677@lid');
+      const { messaging } = makeMessaging({ [id]: message }, opened());
+
+      await expect(messaging.getMessageReceipts(phone, id)).rejects.toBeInstanceOf(MessageNotFoundError);
+      expect(message.getInfo).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([
     '3EB0ABCDEF',
     `true_${GROUP}_A_B_C`,

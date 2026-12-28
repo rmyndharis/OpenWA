@@ -181,6 +181,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: an edit, a pin, a vote, a reaction, the reactions or receipts of a message and the deletion of a
   status answer that `409` too when the page reloads under them. They could answer `403`, `404`, an empty list or
   success with nothing done. A vote or a reaction can have gone through before the reload; a repeat changes nothing.
+- whatsapp-web.js: the receipts of a message sent before WhatsApp moved its chat to the contact's lid are found by the
+  lid too. They answered `404`: only the phone number found them.
 - Dashboard: a chat opened after a reconnect loads the messages it missed also when a new one, or older ones asked for
   before, came in first. Either counted as that load, and a new one took the retry of a failed load from an open chat.
 - Dashboard: a chat that loads what it missed during a reconnect while its reader scrolls back for older messages gets
