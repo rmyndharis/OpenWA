@@ -12,4 +12,3 @@ and reservation identifiers, not message content or phone numbers. The rules-lis
 exposes a read-only `X-OpenWA-Automation-Quota` readiness signal for the hosted proxy.
 On a shared engine, unowned sessions cannot use hosted automatic replies until a billing
 owner is configured; ordinary manual sends and unconfigured standalone engines are unchanged.
-
