@@ -274,6 +274,7 @@ const editsOf = m => m.FILES.map(([relative, edits]) => [relative, edits.map(([,
 for (const [name, library, filesOf] of [
   ['patch-baileys-own-catalog.js', '@whiskeysockets/baileys', editsOf],
   ['patch-baileys-receipts.js', '@whiskeysockets/baileys', editsOf],
+  ['patch-baileys-ai-mark.js', '@whiskeysockets/baileys', editsOf],
   ['patch-wwebjs-message-order.js', 'whatsapp-web.js', m => m.FILES.map(relative => [relative, m.ANCHOR])],
 ]) {
   const patcher = require(`./${name}`);
