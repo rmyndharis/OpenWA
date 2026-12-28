@@ -2990,6 +2990,85 @@ test('a thread the page went to the end of follows the next message', async () =
   }
 });
 
+// Near the end of a chat the page goes to its bottom, and that is followed as far as the message stays in view.
+for (const [img, top, next] of [
+  [150, 4350, 4450],
+  [300, 4400, 4400],
+]) {
+  for (const [how, due, commit] of [
+    ['', false, false],
+    [', with older rows due', true, false],
+    [', with older rows due and a commit before its load event', true, true],
+  ] as const) {
+    test(`a message the page went to near the end of a thread is in view after an image below it grew by ${img}${how}`, async () => {
+      const { render, screen, fireEvent, cleanup } = rtl;
+      cleanup();
+      const rowsOfA = (height: number): Row[] =>
+        textRows('a', 46).map(r => (r.id === 'a45' ? { ...r, img: height } : r));
+      const t: Thread = { rows: rowsOfA(0), top: 0 };
+      const restore = installRows(t);
+      try {
+        const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: due }));
+        const el = screen.getByTestId('thread');
+        fireEvent.scroll(el);
+        pageGoesTo(t, 'a44');
+        assert.equal(el.scrollTop, 4200);
+        fireEvent.scroll(el);
+        t.rows = rowsOfA(img);
+        if (commit) rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: due }));
+        hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+        await nextFrame();
+        assert.equal(el.scrollTop, top);
+        fireEvent.scroll(el);
+
+        // Whoever is at the bottom still sees the next message, and whoever is not stays.
+        hook().onMessageAppended('incoming');
+        t.rows = [...t.rows, { id: 'new', h: 100 }];
+        rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: due }));
+        assert.equal(el.scrollTop, next);
+      } finally {
+        restore();
+      }
+    });
+  }
+}
+
+// With that message at the top edge the thread is not at its bottom any more.
+for (const next of ['the composer grows', 'the chat is opened again']) {
+  test(`a thread that left its bottom for a message the page went to stays on it when ${next}`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const rowsOfA = (height: number): Row[] => textRows('a', 46).map(r => (r.id === 'a45' ? { ...r, img: height } : r));
+    const t: Thread = { rows: rowsOfA(0), top: 0 };
+    const restore = installRows(t);
+    try {
+      const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      const imageLoads = async () => {
+        t.rows = rowsOfA(300);
+        hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+        await nextFrame();
+      };
+      fireEvent.scroll(el);
+      pageGoesTo(t, 'a44');
+      fireEvent.scroll(el);
+      await imageLoads();
+      assert.equal(el.scrollTop, 4400);
+      fireEvent.scroll(el);
+      if (next === 'the composer grows') {
+        Object.defineProperty(el, 'clientHeight', { configurable: true, value: CLIENT_HEIGHT - 20 });
+        fireEvent.scroll(el);
+      } else {
+        comeBack(t, rerender, rowsOfA(0));
+        await imageLoads();
+      }
+      assert.equal(el.scrollTop, 4400);
+    } finally {
+      restore();
+    }
+  });
+}
+
 test('a chat only its history fills opens at its saved spot when that lands', async () => {
   const { render, screen, fireEvent, cleanup } = rtl;
   cleanup();

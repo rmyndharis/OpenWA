@@ -227,7 +227,7 @@ export function useChatScrollPosition(
   onOlderMessagesRequested: () => void;
   /**
    * Scrolls a row of the thread to its middle, as a search hit does. Whether the reader is at the bottom is then read
-   * from where the jump left them; anywhere else the row stays where it was put until they scroll.
+   * from where the jump left them, and the row stays in view until they scroll.
    */
   showRow: (row: Element) => void;
 } {
@@ -243,7 +243,7 @@ export function useChatScrollPosition(
   // A 'saved' restore writes scrollTop BEFORE media decodes — the browser clamps the write to the
   // still-short scrollHeight and the thread lands at the top. The saved value lives here and is
   // re-applied on every media decode until the user scrolls (any genuine scroll cancels it). A row the page went to is
-  // kept in its place the same way (see showRow).
+  // kept in its place the same way; while pinned, it is how far the bottom is followed (see showRow).
   const pendingRestoreRef = useRef<ScrollAnchor | null>(null);
   // Where our own last write left the thread, so the scroll listener can skip the event it raised (a genuine
   // user scroll both updates the pin state / position map AND cancels pendingRestore; our writes must do
@@ -532,13 +532,13 @@ export function useChatScrollPosition(
     const spot = pendingRestoreRef.current;
     // A commit that made the thread shorter has had the browser clamp a reader near its bottom to the new one already.
     const clamped = el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
-    if (pinnedRef.current && isNearBottom(el.scrollTop, Math.min(height, el.scrollHeight), el.clientHeight)) {
+    if (spot && (landed || pinnedRef.current) && heldRow(rows, spot)) {
+      // On their way to a saved spot: that is theirs, also where the thread is too short to show it until the images
+      // decode. A message the page went to at the bottom is not to leave the view for what comes below it either.
+      writeScrollTop(el, savedSpotTop(el, spot));
+    } else if (pinnedRef.current && isNearBottom(el.scrollTop, Math.min(height, el.scrollHeight), el.clientHeight)) {
       // At the bottom of the thread as it was: there they stay, below whatever landed.
       if (el.scrollHeight > height) followBottom(el);
-    } else if (landed && spot && heldRow(rows, spot)) {
-      // On their way to a saved spot: that is theirs, also where the thread is too short to show it until the images
-      // decode.
-      writeScrollTop(el, savedSpotTop(el, spot));
     } else if (landed) {
       // With none of its messages left, the offset a pending restore wants is from before the rows; the reader is held on
       // what they see now, and a decode that applied it again would take them to the top of what just landed.
@@ -572,7 +572,7 @@ export function useChatScrollPosition(
     // and the chat is on its way to a saved spot.
     if (
       follow.chat !== prevChatIdRef.current ||
-      (follow.direction === 'incoming' && pendingRestoreRef.current !== null)
+      (follow.direction === 'incoming' && pendingRestoreRef.current !== null && !pinnedRef.current)
     ) {
       pendingFollowRef.current = null;
       return;
@@ -602,7 +602,7 @@ export function useChatScrollPosition(
       if (direction === 'outgoing') sentWhileLoadingRef.current = prevChatIdRef.current;
       return;
     }
-    if (direction === 'incoming' && pendingRestoreRef.current !== null) return;
+    if (direction === 'incoming' && pendingRestoreRef.current !== null && !pinnedRef.current) return;
     const geometry = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
     if (decideScroll(direction, geometry) === 'preserve') return;
     pendingFollowRef.current = {
@@ -629,11 +629,17 @@ export function useChatScrollPosition(
     const el = containerRef.current;
     if (!el) return;
     const spot = pendingRestoreRef.current;
-    if (spot) writeScrollTop(el, savedSpotTop(el, spot));
-    else if (pinnedRef.current) followBottom(el);
+    if (spot) {
+      writeScrollTop(el, savedSpotTop(el, spot));
+      if (pinnedRef.current && prevChatIdRef.current !== null) {
+        // With the row the page went to at the top edge, the thread is not at its bottom any more.
+        pinnedRef.current = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+        rememberPosition(prevChatIdRef.current, el, spot);
+      }
+    } else if (pinnedRef.current) followBottom(el);
     // What grew in view moved the rows below it, which a page still out is measured by.
     if (awaitingOlderRowsRef.current) onOlderMessagesRequested();
-  }, [applyMediaGrowth, followBottom, onOlderMessagesRequested, writeScrollTop]);
+  }, [applyMediaGrowth, followBottom, onOlderMessagesRequested, rememberPosition, writeScrollTop]);
 
   const stopWatching = useCallback((media: Element) => {
     loadingMediaRef.current.delete(media);
@@ -694,9 +700,9 @@ export function useChatScrollPosition(
   // A row the page scrolls to on purpose (a search hit). The reader is where the page sent them, which is the bottom
   // only if the row is there. Until the scroll event of this jump is handled the pin the restore made in the same
   // commit still says otherwise, and followBox, which looks at the box first, would put the thread back at its bottom.
-  // The pin is read after the jump, so a hit on the newest message still follows its box. Anywhere else the row is the
-  // spot the reader is kept on until they scroll: it is what they came for, and the images in view above it have no
-  // height yet, as in a chat that is opened for the hit.
+  // The pin is read after the jump, so a hit on the newest message still follows its box. The row is the spot the reader
+  // is kept on until they scroll: it is what they came for, and the images around it have no height yet, as in a chat that
+  // is opened for the hit. A thread at its bottom is followed there until the row is at the top edge.
   const showRow = useCallback(
     (row: Element) => {
       row.scrollIntoView({ block: 'center' });
@@ -704,10 +710,11 @@ export function useChatScrollPosition(
       const el = containerRef.current;
       if (!el) return;
       pinnedRef.current = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
-      if (pinnedRef.current) return;
       const spot = readingAnchor(el);
       const at = spot.rows.findIndex(({ key }) => key === row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE));
+      if (at === -1) return;
       spot.rows.splice(0, at);
+      if (pinnedRef.current) spot.rows[0].top = 0;
       pendingRestoreRef.current = spot;
       // The scroll event of the jump would end that as one of theirs, so what is left for it to do is done here.
       programmaticTopRef.current = el.scrollTop;
