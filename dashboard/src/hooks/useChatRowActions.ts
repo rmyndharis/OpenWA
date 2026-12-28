@@ -427,7 +427,9 @@ export function useChatRowActions({
               : 'chats.rowActions.deleteFailed';
       const also = kind === 'block' ? ['contacts-blocked', sessionId] : messagesQueryKey(sessionId, chat.id);
       failWith(failed, sessionId, also)(err);
-      if ((kind === 'leave' || kind === 'delete') && isUncertainSendOutcome(err) && stillOn(sessionId)) {
+      // A list that lacked the chat before cannot show that it went.
+      const wasListed = chats.some(c => c.id === chat.id);
+      if ((kind === 'leave' || kind === 'delete') && wasListed && isUncertainSendOutcome(err) && stillOn(sessionId)) {
         setUnanswered(started);
       }
     } finally {

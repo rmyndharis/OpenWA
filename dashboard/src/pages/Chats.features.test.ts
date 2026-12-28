@@ -2456,24 +2456,53 @@ test('the room and the dialog of a chat whose delete got no answer close once th
   assert.ok(!screen.queryByRole('dialog'), 'the dialog still asks to delete the chat');
 });
 
-test('the room of a chat whose delete got no answer stays while the chat list cannot be read', async () => {
-  const { screen, fireEvent, waitFor, within } = rtl;
-  failChats = true;
-  const { container } = renderPage();
-  await screen.findByRole('button', { name: 'Retry' });
+/** Open the chat of the typed number, which the gateway does not list yet. */
+async function openTypedNumber(container: HTMLElement): Promise<void> {
+  const { screen, fireEvent, waitFor } = rtl;
   fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
   fireEvent.change(screen.getByLabelText('Search name or number with country code'), {
     target: { value: TYPED_NUMBER },
   });
   fireEvent.click(screen.getByRole('button', { name: /^Start chat with/ }));
-  const room = () => container.querySelector('.room-header');
-  await waitFor(() => assert.ok(room(), 'the new chat did not open'));
-  loseAnswers = true;
+  await waitFor(() => assert.ok(container.querySelector('.room-header'), 'the new chat did not open'));
+}
+
+/** Delete the open chat from the menu of its room, which gets no answer. */
+async function deleteOpenChatInVain(container: HTMLElement): Promise<void> {
+  const { screen, fireEvent, within } = rtl;
   fireEvent.click(container.querySelector('.room-menu-trigger') as HTMLElement);
   const menu = container.querySelector('.room-menu-popover') as HTMLElement;
   fireEvent.click(within(menu).getByRole('button', { name: 'Delete chat' }));
   await confirmDialog('Delete chat');
   await screen.findByText('Could not delete the chat');
+}
+
+test('the room of a chat that the list does not have stays when its delete got no answer', async () => {
+  const { screen, waitFor } = rtl;
+  const { container } = renderPage();
+  await screen.findByText('Alice');
+  await openTypedNumber(container);
+  const rows = () => container.querySelectorAll('.chats-list [data-chat-id]').length;
+  assert.equal(rows(), 2);
+  // A change that got no answer has the list read again, without the number.
+  loseWrites = true;
+  pickRowAction('Alice', 'Pin chat');
+  await waitFor(() => assert.equal(rows(), 1));
+  await deleteOpenChatInVain(container);
+  await settle();
+  assert.ok(container.querySelector('.room-header'), 'the room closed though nothing says that the chat is gone');
+  assert.ok(screen.queryByRole('dialog'), 'the dialog closed as well');
+});
+
+test('the room of a chat whose delete got no answer stays while the chat list cannot be read', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  failChats = true;
+  const { container } = renderPage();
+  await screen.findByRole('button', { name: 'Retry' });
+  await openTypedNumber(container);
+  const room = () => container.querySelector('.room-header');
+  loseAnswers = true;
+  await deleteOpenChatInVain(container);
   // The list is read again in vain, which empties it.
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
   await waitFor(() => assert.ok(!screen.queryByRole('button', { name: 'Retry' })));
