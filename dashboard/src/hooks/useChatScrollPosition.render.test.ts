@@ -1500,6 +1500,10 @@ for (const scenario of [
   { name: 'when its load came just before the page was asked for', order: ['decode', 'request', 'frame', 'land'] },
   { name: 'when the page lands before its frame', order: ['request', 'decode', 'land', 'frame'] },
   { name: 'when the reader scrolls before its frame', order: ['request', 'decode', 'scroll', 'frame', 'land'] },
+  {
+    name: 'when it grows as the reader scrolls and its load comes after',
+    order: ['request', 'grow', 'scroll', 'decode', 'frame', 'land'],
+  },
   { name: 'when a commit comes before its frame', order: ['request', 'decode', 'commit', 'frame', 'land'] },
   {
     name: 'when a commit comes before its load and the page before its frame',
@@ -1571,6 +1575,33 @@ for (const scenario of [
     }
   });
 }
+
+test('an image that grows in view while a page is out does not count in how far the rows below it moved', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46), top: 0 };
+  t.rows[4] = { id: 'a4', h: 100, img: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 450); // on a4, with its image right below the text
+    hook().onOlderMessagesRequested();
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+    t.rows[4] = { ...t.rows[4], img: 300 };
+    hook().onMediaLoad({ currentTarget: container.querySelector('img[data-img="a4"]') });
+    await nextFrame();
+    assert.equal(el.scrollTop, 450);
+
+    // The page lands and a4 is gone, so a5 holds them: 350px under the top edge, as they saw it last.
+    t.rows = [...textRows('p', 10), ...t.rows.filter(r => r.id !== 'a4')];
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+    assert.equal(el.scrollTop, 1000 + 400 - 350);
+  } finally {
+    restore();
+  }
+});
 
 // A chat shown again with its page still out is held against where the restore put the reader, before the images of
 // the thread, mounted again, have decoded. One above the saved spot that decodes while the restore waits is absorbed
@@ -2374,9 +2405,69 @@ test('a reader inside a tall message they sent is back there when it was deliver
     const el = screen.getByTestId('thread');
     fireEvent.scroll(el);
     readerScrollsTo(el, 1000 + 700);
-    // The older page they had asked for landed as well.
-    comeBack(t, rerender, [...textRows('p', 10), ...textRows('a', 10), { id: 'sent', wa: 'WS', h: 2000 }]);
-    assert.equal(el.scrollTop, 1000 + 1000 + 700);
+    // A refresh took the oldest messages away as well.
+    comeBack(t, rerender, [...textRows('a', 10).slice(3), { id: 'sent', wa: 'WS', h: 2000 }]);
+    assert.equal(el.scrollTop, 700 + 700);
+  } finally {
+    restore();
+  }
+});
+
+test('a chat left with a page on its way and the one read after it are both back where their reader was last', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46), top: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    const show = (chatId: string, rows: Row[], fetching = false) => {
+      t.rows = rows;
+      rerender(createElement(RowsProbe, { chatId, rows, fetching }));
+      const { scrollTop } = el;
+      fireEvent.scroll(el);
+      return scrollTop;
+    };
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 500);
+    hook().onOlderMessagesRequested();
+    show('A', t.rows, true);
+    readerScrollsTo(el, 2000);
+    show('B', textRows('b', 30));
+    readerScrollsTo(el, 1200);
+    assert.deepEqual([show('A', textRows('a', 46), true), show('B', textRows('b', 30))], [2000, 1200]);
+  } finally {
+    restore();
+  }
+});
+
+// Where the page was held belongs to the visit it was asked for in: the images have no height yet in the next one.
+test('an image above a reader who left with a page on its way and is back after it failed does not move them', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const rowsOfA = (first: number, second: number) =>
+    textRows('a', 46).map(r => (r.id === 'a2' ? { ...r, img: first } : r.id === 'a5' ? { ...r, img: second } : r));
+  const t: Thread = { rows: rowsOfA(300, 200), top: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    hook().onOlderMessagesRequested();
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+    readerScrollsTo(el, 1500);
+    t.rows = textRows('b', 30);
+    rerender(createElement(RowsProbe, { chatId: 'B', rows: t.rows }));
+    fireEvent.scroll(el);
+    t.rows = rowsOfA(0, 0);
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    fireEvent.scroll(el);
+
+    readerScrollsTo(el, 650); // on a6, right under the image in a5
+    t.rows = rowsOfA(0, 200);
+    hook().onMediaLoad({ currentTarget: container.querySelector('img[data-img="a5"]') });
+    await nextFrame();
+    assert.equal(el.scrollTop, 650 + 200);
   } finally {
     restore();
   }

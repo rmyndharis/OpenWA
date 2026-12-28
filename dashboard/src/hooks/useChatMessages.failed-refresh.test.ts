@@ -718,8 +718,9 @@ for (const by of ['its events', 'a refresh']) {
       await moment();
     });
     assert.deepEqual(
-      result.current.data?.filter(m => m.direction === 'outgoing').map(m => [m.body, m.status, m.metadata]),
-      [['edited', 'delivered', { media: photo, ...marks }]],
+      result.current.data?.filter(m => m.direction === 'outgoing').map(m => [m.id, m.body, m.status, m.metadata]),
+      // Its row keeps the id it was read with, by which a reader on it is held.
+      [['stored', 'edited', 'delivered', { media: photo, ...marks }]],
     );
   });
 }

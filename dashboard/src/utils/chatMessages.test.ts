@@ -278,6 +278,12 @@ for (const [what, metadata] of [
   });
 }
 
+test('mergeOrAppend: a picture from the archive is drawn from the file its event brings', () => {
+  const metadata = { media: { mimetype: 'image/png', data: 'FRESH' } };
+  const [after] = mergeOrAppend([inArchive], msg({ id: 'm-1', type: 'image', metadata }));
+  assert.equal(after.metadata?.media?.data, 'FRESH');
+});
+
 test('mergeOrAppend: a picture whose copy the archive no longer has is not drawn from there', () => {
   const [after] = mergeOrAppend([inArchive], { ...inArchive, mediaPath: null });
   assert.equal(after.mediaPath, null);
