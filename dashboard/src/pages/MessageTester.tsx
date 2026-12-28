@@ -5,7 +5,12 @@ import { messageApi, contactApi, type SendMediaPayload, type MessageResponse } f
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useDeniedPermissions, useRole } from '../hooks/useRole';
 import { useSessionsQuery, useSessionGroupsQuery, useTemplatesQuery } from '../hooks/queries';
-import { parseBulkRecipients, BULK_MAX_RECIPIENTS, BULK_RECIPIENTS_FILE_MAX_BYTES } from '../utils/bulkRecipients';
+import {
+  countLinesLeftOut,
+  parseBulkRecipients,
+  BULK_MAX_RECIPIENTS,
+  BULK_RECIPIENTS_FILE_MAX_BYTES,
+} from '../utils/bulkRecipients';
 import {
   BULK_CAPTION_MAX_LENGTH,
   BULK_INLINE_MEDIA_MAX_BYTES,
@@ -376,7 +381,8 @@ export function MessageTester() {
     reader.onload = () => {
       const text = reader.result;
       if (typeof text !== 'string' || !text.trim()) return;
-      setBulkRecipients(prev => (prev.trim() ? `${prev.trimEnd()}\n` : '') + text.trim());
+      // An empty line above it keeps the header of the file apart from the recipients that are there already.
+      setBulkRecipients(prev => (prev.trim() ? `${prev.trimEnd()}\n\n` : '') + text.trim());
     };
     reader.onerror = () => {
       setResponse({ success: false, timestamp: new Date().toISOString(), error: t('messageTester.fileReadError') });
@@ -422,6 +428,7 @@ export function MessageTester() {
   };
 
   const isMediaMessageType = mediaMessageTypes.includes(messageType);
+  const linesLeftOut = useMemo(() => countLinesLeftOut(bulkRecipients), [bulkRecipients]);
   const pollOptionsFilled = pollOptions.map(o => o.trim()).filter(o => o.length > 0);
   const lat = parseFloat(latitude);
   const lng = parseFloat(longitude);
@@ -1375,6 +1382,14 @@ export function MessageTester() {
                   <span className="hint">
                     {t('messageTester.bulkRecipientsHint')} ·{' '}
                     {t('messageTester.bulkRecipientsCount', { count: bulkRecipientList.length })}
+                    {linesLeftOut > 0 && (
+                      <>
+                        {' · '}
+                        <span className="lines-left-out">
+                          {t('messageTester.bulkLinesLeftOut', { count: linesLeftOut })}
+                        </span>
+                      </>
+                    )}
                   </span>
                 </div>
                 {canUseTemplates && (

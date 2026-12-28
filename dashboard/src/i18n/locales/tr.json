@@ -1056,6 +1056,8 @@
     "bulkRecipientsPlaceholder": "+905XXXXXXXXX",
     "bulkRecipientsHint": "Her satıra bir telefon numarası veya sohbet ID'si (maks 100)",
     "bulkRecipientsCount": "Alıcılar: {{count}}",
+    "bulkLinesLeftOut": "{{count}} satır atlandı",
+    "bulkLinesLeftOut_other": "{{count}} satır atlandı",
     "bulkTemplate": "Kayıtlı bir şablon ekle",
     "bulkTemplateChoose": "Bir şablon seçin",
     "bulkDelay": "Mesajlar Arası Gecikme (ms)",

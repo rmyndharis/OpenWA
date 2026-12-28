@@ -192,6 +192,25 @@ test('a bulk send states the options the form shows, which start as the gateway 
   });
 });
 
+test('the lines that gave no recipient are counted beside the recipients', async () => {
+  stubGateway();
+  await renderBulk();
+  const hint = () => recipients().parentElement!.querySelector('.hint')?.textContent;
+  const rule = 'One phone number or chat ID per line (max 100)';
+  type(recipients(), '15550000001\n15550000002 15550000003\nann@example.com\n12345\n15550000004');
+  assert.equal(hint(), `${rule} · Recipients: 2 · 3 lines left out`);
+  type(recipients(), '15550000001\n12345');
+  assert.equal(hint(), `${rule} · Recipients: 1 · 1 line left out`);
+  type(recipients(), '15550000001');
+  assert.equal(hint(), `${rule} · Recipients: 1`);
+
+  // The header of an uploaded list is none of them, below recipients that were there before either.
+  const file = new window.File(['name,phone\nBen,15550000002'], 'list.csv');
+  rtl.fireEvent.change(document.querySelector('input[accept=".txt,.csv"]')!, { target: { files: [file] } });
+  await rtl.waitFor(() => assert.equal(hint(), `${rule} · Recipients: 2`));
+  assert.equal(recipients().value, '15550000001\n\nname,phone\nBen,15550000002');
+});
+
 test('a send whose answer was lost keeps its batch ID until an option changes', async () => {
   const { bodies } = stubGateway({ sendBulk: () => ({ status: 504, body: { message: 'Gateway Timeout' } }) });
   await renderBulk();

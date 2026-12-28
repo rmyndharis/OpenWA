@@ -1056,6 +1056,8 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "한 줄에 하나의 전화번호 또는 채팅 ID (최대 100개)",
     "bulkRecipientsCount": "수신자: {{count}}",
+    "bulkLinesLeftOut": "{{count}}줄 제외됨",
+    "bulkLinesLeftOut_other": "{{count}}줄 제외됨",
     "bulkTemplate": "저장된 템플릿 삽입",
     "bulkTemplateChoose": "템플릿 선택",
     "bulkDelay": "메시지 간 지연 (ms)",

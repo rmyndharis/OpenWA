@@ -332,6 +332,11 @@
   color: var(--error-text);
 }
 
+.message-tester .lines-left-out {
+  color: var(--warning-text);
+  white-space: nowrap;
+}
+
 .message-tester .form-group .hint:empty {
   margin-top: 0;
 }

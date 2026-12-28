@@ -1056,6 +1056,8 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "One phone number or chat ID per line (max 100)",
     "bulkRecipientsCount": "Recipients: {{count}}",
+    "bulkLinesLeftOut": "{{count}} line left out",
+    "bulkLinesLeftOut_other": "{{count}} lines left out",
     "bulkTemplate": "Insert a saved template",
     "bulkTemplateChoose": "Choose a template",
     "bulkDelay": "Delay Between Messages (ms)",

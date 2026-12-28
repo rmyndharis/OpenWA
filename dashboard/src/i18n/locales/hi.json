@@ -1056,6 +1056,8 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "प्रति पंक्ति एक फ़ोन नंबर या चैट ID (अधिकतम 100)",
     "bulkRecipientsCount": "प्राप्तकर्ता: {{count}}",
+    "bulkLinesLeftOut": "{{count}} पंक्ति छोड़ी गई",
+    "bulkLinesLeftOut_other": "{{count}} पंक्तियाँ छोड़ी गईं",
     "bulkTemplate": "सहेजा गया टेम्पलेट डालें",
     "bulkTemplateChoose": "टेम्पलेट चुनें",
     "bulkDelay": "संदेशों के बीच देरी (ms)",

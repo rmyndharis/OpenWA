@@ -1056,6 +1056,8 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "ఒక్కో లైన్‌లో ఒక ఫోన్ నంబర్ లేదా చాట్ ID (గరిష్టంగా 100)",
     "bulkRecipientsCount": "గ్రహీతలు: {{count}}",
+    "bulkLinesLeftOut": "{{count}} లైన్ వదిలివేయబడింది",
+    "bulkLinesLeftOut_other": "{{count}} లైన్లు వదిలివేయబడ్డాయి",
     "bulkTemplate": "సేవ్ చేసిన టెంప్లేట్‌ను చొప్పించండి",
     "bulkTemplateChoose": "టెంప్లేట్‌ను ఎంచుకోండి",
     "bulkDelay": "సందేశాల మధ్య విరామం (ms)",
