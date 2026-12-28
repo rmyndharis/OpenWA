@@ -2686,8 +2686,8 @@
 /* The archived audio and video placeholders hold the height of what replaces them, so the bubble does not
    grow when the bytes land and move a thread that was pinned to the bottom or being read: the player, its
    bottom margin of 0.5rem and the 1.25rem of the link that saves the file, which has the margin of the
-   placeholder. A native audio player is 54px tall, and a video element that has no metadata yet has the
-   default 150px replaced-element height. */
+   placeholder. An audio player is 54px tall (.chat-audio-media), and a video element that has no metadata
+   yet has the default 150px replaced-element height. */
 .chats-page .message-media-archived-loading-audio {
   min-height: calc(54px + 1.75rem);
 }
@@ -2713,8 +2713,10 @@
   margin-bottom: 0.5rem;
 }
 
+/* The height Chrome gives it: Firefox draws it 40px tall and Safari 31px, and its placeholder is of one height. */
 .chats-page .chat-audio-media {
   max-width: 100%;
+  height: 54px;
   display: block;
   margin-bottom: 0.5rem;
 }

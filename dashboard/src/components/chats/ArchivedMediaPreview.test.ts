@@ -248,9 +248,11 @@ test('an archived audio placeholder reserves the height of the player that repla
   const placeholder = container.querySelector('.message-media-archived-loading');
   assert.ok(placeholder, 'the placeholder did not render');
   assert.ok(placeholder.classList.contains('message-media-archived-loading-audio'));
-  // The player has a fixed height, so a placeholder of that height means the bubble never grows when
-  // the bytes land (a reader scrolled up, or pinned to the bottom, would otherwise be moved by it).
-  assert.equal(reserved('audio'), `54px + ${underPlayer()}rem`);
+  // The player has a fixed height in every browser, so a placeholder of that height means the bubble never
+  // changes when the bytes land (a reader scrolled up, or pinned to the bottom, would otherwise be moved by it).
+  const player = css.match(/\.chat-audio-media\s*\{[^}]*[^-]height:\s*(\d+px)/)?.[1];
+  assert.ok(player, 'each browser draws the player at a height of its own');
+  assert.equal(reserved('audio'), `${player} + ${underPlayer()}rem`);
 });
 
 test('an archived video placeholder reserves the box a video element has before its metadata loads', async () => {
