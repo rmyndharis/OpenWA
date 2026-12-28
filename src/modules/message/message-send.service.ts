@@ -1782,6 +1782,8 @@ export class MessageSendService {
         );
         return claimed?.affected ? await this.messageRepository.findOne({ where: { id: twin.id } }) : undefined;
       }
+      // Ahead of the merge: a row that a request for the file of this message wrote is this send's from here on.
+      this.messageProjector?.releaseRequestedRow?.(sessionId, echoOf);
       const metadata = twin.metadata;
       if (echo.type !== 'revoked' && metadata && !isUrlPointerMetadata(metadata)) {
         // Null: the echo row was revoked or removed since it was read, which the next sweep tells apart.

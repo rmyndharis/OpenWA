@@ -1,9 +1,11 @@
 import 'reflect-metadata';
 import { Readable } from 'stream';
+import { ConfigService } from '@nestjs/config';
 import { DataSource, type Repository } from 'typeorm';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { MessageMediaGoneError } from '../../common/errors/message-media-gone.error';
 import { closeSessionWrites } from '../../common/utils/session-write-scope';
+import type { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import { LoggerService } from '../../common/services/logger.service';
 import {
   BYTES,
@@ -27,6 +29,8 @@ import {
 import { waitUntil } from '../../../test/helpers/wait-until';
 import { Session } from '../session/entities/session.entity';
 import { Message, MessageDirection } from './entities/message.entity';
+import { MessageSendService } from './message-send.service';
+import { SendPacingService } from './send-pacing.service';
 
 const MEDIA = { mimetype: FILE.mimetype, sizeBytes: BYTES.length };
 const ARCHIVE = { 'chatMedia.archiveEnabled': true };
@@ -668,7 +672,7 @@ describe('fetching the file of one message', () => {
 
       const row = (await to.row())!;
       expect(row).toMatchObject({ id, createdAt, body: 'redacted', chatName: fromMe ? null : 'Ana' });
-      if (!fromMe) expect(row.metadata).not.toHaveProperty('quotedMessage');
+      expect(row.metadata).not.toHaveProperty('quotedMessage');
       expect(seen()).toEqual([expect.objectContaining({ id, createdAt, body: 'redacted' })]);
       expect(to.dispatch).toHaveBeenCalledTimes(1);
       expect(to.dispatch).toHaveBeenCalledWith(
@@ -679,6 +683,114 @@ describe('fetching the file of one message', () => {
       expect(await to.served()).toEqual(LIVE);
       expect([...to.files.values()]).toEqual([LIVE]);
       expect(await to.messages.count()).toBe(1);
+    });
+
+    it.each<[string, Partial<IncomingMessage>, (message: IncomingMessage) => Partial<IncomingMessage>]>([
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      ['the text and the quote', {}, ({ quotedMessage, ...rest }) => ({ ...rest, body: 'redacted' })],
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      ['the file', {}, ({ media, ...rest }) => ({ ...rest, type: 'text' })],
+      [
+        'the name of a file left out',
+        { media: { mimetype: 'image/jpeg', omitted: true, sizeBytes: 5, filename: 'secret.jpg' } },
+        message => ({ ...message, media: { ...message.media!, filename: 'file.jpg' } }),
+      ],
+      [
+        'the chat, the side and the author',
+        {},
+        message => ({
+          ...message,
+          chatId: '628333@c.us',
+          from: '628444@c.us',
+          to: '628555@c.us',
+          author: '628666@c.us',
+          fromMe: !message.fromMe,
+        }),
+      ],
+    ])('is stored as without the request when a plugin changes %s', async (_what, over, change) => {
+      // A row of its own has another key and time, and a column it leaves empty is read back as null.
+      const bare = (row: Message) =>
+        Object.entries({ ...row, id: null, createdAt: null }).map(([column, value]) => [column, value ?? null]);
+      for (const ends of [{}, { fromMe: true, from: SELF, to: CHAT }]) {
+        const message = delivered({ ...ends, ...over });
+        const store = async (requested: boolean) => {
+          const to = mediaFetch(ds);
+          const seen = persisted(to);
+          for (const event of ['message:received', 'message:sent'] as const) {
+            to.hooks.register('plugin', event, ({ data }) =>
+              Promise.resolve({ continue: true, data: change(data as IncomingMessage) }),
+            );
+          }
+          const media = { ...message.media!, data: undefined, omitted: true };
+          to.findMessageMedia.mockResolvedValue({ message: { ...message, media }, download: to.download });
+          to.download.mockRejectedValue(new Error('not now'));
+          if (requested) await expect(to.fetch()).rejects.toThrow('not now');
+          await arrive(to, message);
+          await settled(to);
+          const columns = to.messages.metadata.columns.map(({ propertyName }) => [propertyName, true]);
+          const rows = await to.messages.find({ select: Object.fromEntries(columns) as never });
+          await to.messages.clear();
+          return { rows: rows.map(bare), seen: seen().map(bare), dispatched: to.dispatch.mock.calls };
+        };
+        expect(await store(true)).toEqual(await store(false));
+      }
+    });
+
+    it.each([
+      ['before its echo comes', false],
+      ['while its echo is written onto the row', true],
+    ])('keeps what an API send stored of itself, merged onto the row %s', async (_when, raced) => {
+      process.env.SIMULATE_TYPING = 'false';
+      const to = mediaFetch(ds);
+      const sessions = ds.getRepository(Session);
+      const sender = new MessageSendService(
+        to.messages,
+        { findOne: () => Promise.resolve({ id: SESSION }) } as never,
+        to.engines,
+        to.hooks,
+        {} as never,
+        new SendPacingService(to.messages, sessions, new ConfigService({})),
+        undefined,
+        undefined,
+        undefined,
+        to.projector,
+      );
+      await to.store({ waMessageId: 'QUOTED', body: 'what it answers' });
+      // The engine files it under the lid of the number the caller named, and is asked for its file before it answers.
+      const lid = '777@lid';
+      const ends = { fromMe: true, chatId: lid, from: SELF, to: lid };
+      to.findMessageMedia.mockResolvedValue({ message: described(ends), download: to.download });
+      let answer!: () => void;
+      const answered = new Promise<void>(resolve => (answer = resolve));
+      const sendImageMessage = jest.fn(async () => {
+        await to.fetch(ID, lid);
+        await answered;
+        return { id: ID, timestamp: 1_798_000_000, engineChatId: lid };
+      });
+      Object.assign(to.engine, { sendImageMessage });
+      const file = { base64: FILE.data, mimetype: 'image/jpeg' };
+      const sent = sender.sendImage(SESSION, { chatId: CHAT, quotedMessageId: 'QUOTED', ...file });
+      await waitUntil(async () => mediaOf(await to.row())?.data !== undefined);
+      const finish = async (): Promise<void> => {
+        answer();
+        await sent;
+      };
+      if (raced) {
+        const update = to.messages.update.bind(to.messages);
+        jest.spyOn(to.messages, 'update').mockImplementationOnce(async (...args) => {
+          await finish();
+          return update(...args);
+        });
+      } else await finish();
+      await arrive(to, delivered({ ...ends, quotedMessage: undefined }));
+
+      expect(await to.row()).toMatchObject({
+        chatId: CHAT,
+        to: CHAT,
+        metadata: { quotedMessage: { id: 'QUOTED', body: 'what it answers' } },
+      });
+      expect(announced(to)).toEqual(['message.sent']);
+      expect(await to.messages.count()).toBe(2);
     });
 
     it('leaves the row what came to it since: the file, a reaction and an edit', async () => {

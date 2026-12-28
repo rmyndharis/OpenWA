@@ -83,7 +83,6 @@ export interface RecoveryParkRuntime {
   takeOverRequestedRow(
     sessionId: string,
     delivered: Message,
-    direction: 'incoming' | 'outgoing',
     claim: MutationSource,
   ): Promise<InsertOutcome | undefined>;
   storeHistory(sessionId: string, messages: IncomingMessage[], isLive: () => boolean): Promise<IncomingMessage[]>;
@@ -591,7 +590,7 @@ export class MessageRecoveryPark {
       if (!isUniqueViolation(error)) throw error;
       stored = this.messageRepository.create(row as Partial<Message>);
       const claim: MutationSource = { ...revokeSourceFor(stored.engineRef ?? stored), kind: 'edit' };
-      const outcome = await this.runtime.takeOverRequestedRow(sessionId, stored, direction, claim);
+      const outcome = await this.runtime.takeOverRequestedRow(sessionId, stored, claim);
       if (outcome?.landed === 'failed') throw outcome.error;
       if (outcome?.landed !== 'yes') return true;
     }

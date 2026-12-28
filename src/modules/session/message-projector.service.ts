@@ -220,8 +220,8 @@ export class MessageProjector implements OnModuleDestroy {
           this.storeReactions(sessionId, waMessageId, changes, judge, own),
         replaceForwardPlaceholderOnce: (sessionId, echo, source) =>
           this.persistOutbox.replaceForwardPlaceholderOnce(sessionId, echo, source),
-        takeOverRequestedRow: (sessionId, delivered, direction, claim) =>
-          this.persistOutbox.takeOverRequestedRow(sessionId, delivered, direction, claim),
+        takeOverRequestedRow: (sessionId, delivered, claim) =>
+          this.persistOutbox.takeOverRequestedRow(sessionId, delivered, claim),
         storeHistory: (sessionId, messages, isLive) => this.storeHistory(sessionId, messages, isLive),
         enqueueMessageMutation: (sessionId, waMessageId, work) =>
           this.enqueueMessageMutation(sessionId, waMessageId, work),
@@ -623,6 +623,11 @@ export class MessageProjector implements OnModuleDestroy {
     }
     // An engine retired meanwhile can have left no row.
     if (!isOwnedLive()) throw new EngineNotReadyError();
+  }
+
+  /** The row a request wrote for this message holds what its API send stored: no delivery is written onto it any more. */
+  releaseRequestedRow(id: string, waMessageId: string): void {
+    this.storedOnRequest.get(id)?.delete(waMessageId);
   }
 
   private storeHistory(

@@ -949,15 +949,15 @@ export class MessagePersistOutbox {
     const outcome = await this.insertWithRetry(id, engine, dbMessage, direction, prepared, takeHeldChanges);
     if (outcome.landed === 'yes') this.storedOnRequest.get(id)?.delete(dbMessage.waMessageId);
     if (outcome.landed !== 'dup' || !this.isOwnedLive(id, engine)) return outcome;
-    const taken = await this.takeOverRequestedRow(id, dbMessage, direction, claim, outcome.retried, takeHeldChanges);
+    const taken = await this.takeOverRequestedRow(id, dbMessage, claim, outcome.retried, takeHeldChanges);
     return taken ?? outcome;
   }
 
   /**
    * The row a request for the file of a message wrote (see MessageProjector.storeOnRequest) stands for no delivery of
    * it. The first delivery that loses its insert to that row is written onto it, as the insert would have written it,
-   * and goes on as stored. What reached the row since stays: its file, its reactions, its status, a later edit, and the
-   * chat its send was filed under. A delivery that came deleted, or meets a row deleted since, writes nothing here.
+   * and goes on as stored. What reached the row since stays: its file, its reactions, its status and a later edit. A
+   * delivery that came deleted, or meets a row deleted since, writes nothing here.
    *
    * Undefined when the row is no such row, or proves to be another message, whose own delivery is still to come. In the
    * message's turn, so none of its changes falls between the read of the row and the write.
@@ -965,7 +965,6 @@ export class MessagePersistOutbox {
   async takeOverRequestedRow(
     id: string,
     delivered: Message,
-    direction: 'incoming' | 'outgoing',
     claim: MutationSource,
     retried = false,
     takeHeldChanges?: () => Promise<void>,
@@ -990,7 +989,7 @@ export class MessagePersistOutbox {
         if (reason && !(await unpaired(named[0], named[1], resolveLid))) return undefined;
         const written =
           !reason && rowId && delivered.type !== 'revoked'
-            ? await this.writeOntoRow(id, rowId, delivered, direction, Boolean(row?.engineRef))
+            ? await this.writeOntoRow(id, rowId, delivered, () => requested() !== undefined)
             : false;
         this.storedOnRequest.get(id)?.delete(waMessageId);
         return written
@@ -1002,13 +1001,16 @@ export class MessagePersistOutbox {
     });
   }
 
-  /** The write of {@link takeOverRequestedRow}. False when the row is gone or deleted, else `delivered` is the row. */
+  /**
+   * The write of {@link takeOverRequestedRow}. False when the row is gone or deleted, else `delivered` is the row. The
+   * API send of the message can merge what it stored onto the row meanwhile: `requested` is false from then on, and
+   * that stays too.
+   */
   private async writeOntoRow(
     sessionId: string,
     rowId: string,
     delivered: Message,
-    direction: 'incoming' | 'outgoing',
-    addressed: boolean,
+    requested: () => boolean,
   ): Promise<boolean> {
     const { chatId, chatName, author, from, to, body, type, engineRef } = delivered;
     const repository = this.messageRepository;
@@ -1020,11 +1022,10 @@ export class MessagePersistOutbox {
           editedSince = Boolean(current.edited) && !delivered.metadata?.edited;
           const { reactions, edited } = current;
           const media = current.media as { data?: string; archived?: boolean } | undefined;
-          // What a send stored of itself stays too. Of a received message, a hook may have taken the rest out.
-          const kept =
-            direction === 'outgoing'
-              ? current
-              : { ...(media?.data || media?.archived ? { media } : {}), reactions, edited };
+          // A hook may have taken the rest out of the message.
+          const kept = requested()
+            ? { ...(media?.data || media?.archived ? { media } : {}), reactions, edited }
+            : current;
           return mergeSentMetadata(kept, delivered.metadata ?? {});
         });
         if (!metadata) return false;
@@ -1036,7 +1037,7 @@ export class MessagePersistOutbox {
             from,
             type,
             direction: delivered.direction,
-            ...(addressed ? {} : { chatId, to, engineRef }),
+            ...(requested() ? { chatId, to, engineRef } : {}),
             ...(editedSince ? {} : { body }),
           },
         );
