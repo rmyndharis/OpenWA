@@ -938,7 +938,9 @@ export function NumberChecker() {
                             <div style={{ display: 'inline-flex', flexDirection: 'column', gap: '0.25rem' }}>
                               <span
                                 className="nc-status-badge error"
-                                title={item.error || t('numberChecker.toast.lookupFailed')}
+                                title={
+                                  item.error ? wordReadError(item.error, t) : t('numberChecker.toast.lookupFailed')
+                                }
                               >
                                 <AlertCircle size={13} /> {t('numberChecker.status.failed')}
                               </span>

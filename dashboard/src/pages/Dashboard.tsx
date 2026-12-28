@@ -17,6 +17,7 @@ import { PageHeader } from '../components/PageHeader';
 import { isSessionStarted } from '../utils/sessionActions';
 import './Dashboard.css';
 import { formatLastActive, formatSessionStatus } from '../utils/sessionDisplay';
+import { wordReadError } from '../utils/timeoutText';
 
 // recharts is heavy (~116 kB gzip); load the analytics section on demand so it never bloats the
 // main/login bundle, and only for an unscoped admin key: /stats/messages refuses every other key.
@@ -60,7 +61,7 @@ export function Dashboard() {
   // data (as the webhook card below does), so the last good view stays on screen.
   const error = sessionsNeverLoaded
     ? sessionsError instanceof Error
-      ? sessionsError.message
+      ? wordReadError(sessionsError.message, t)
       : t('dashboard.loadError')
     : null;
   // A viewer is not sent the webhook read, and a pending or failed read is not zero webhooks either.

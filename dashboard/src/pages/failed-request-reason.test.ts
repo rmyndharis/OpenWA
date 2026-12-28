@@ -48,6 +48,7 @@ afterEach(() => {
 });
 
 const pages: [name: string, unanswered: RegExp, page: () => Promise<ComponentType>, open?: RegExp[]][] = [
+  ['the start page', /\/(sessions|stats\/overview)$/, async () => (await import('./Dashboard.tsx')).Dashboard],
   ['the session list', /\/sessions$/, async () => (await import('./Sessions.tsx')).Sessions],
   ['Webhooks', /\/webhooks$/, async () => (await import('./Webhooks.tsx')).Webhooks],
   ['Templates', /\/templates$/, async () => (await import('./Templates.tsx')).Templates],
