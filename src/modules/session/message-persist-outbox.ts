@@ -1277,7 +1277,7 @@ export class MessagePersistOutbox {
       void this.hookManager
         .execute(
           'message:persisted',
-          { sessionId: id, message: persistedRow(dbMessage) },
+          { sessionId: id, message: persistedRow(dbMessage, entry) },
           { sessionId: id, source: 'SessionService' },
         )
         .catch(() => undefined);
@@ -1537,7 +1537,7 @@ export class MessagePersistOutbox {
         void this.hookManager
           .execute(
             'message:persisted',
-            { sessionId: id, message: persistedRow(dbMessage) },
+            { sessionId: id, message: persistedRow(dbMessage, entry) },
             { sessionId: id, source: 'SessionService' },
           )
           .catch(() => undefined);

@@ -293,10 +293,14 @@ export const engineRefFor = (
     ? null
     : { chatId: engine.chatId, direction: engine.direction, author: engine.author ?? null };
 
-/** A row as `message:persisted` hands it over: the engine ref of a moved message stays in the gateway. */
-export const persistedRow = (row: Message): Message => {
+/**
+ * A row as `message:persisted` hands it over: the engine ref of a moved message stays in the gateway. A change that
+ * reached the message (`entry`) since its row was written may have been handed over already, so it is in this one too.
+ */
+export const persistedRow = (row: Message, entry?: InFlightEntry): Message => {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { engineRef, ...rest } = row;
+  if (entry) applyHeldChanges(rest, entry);
   return rest;
 };
 
