@@ -251,7 +251,8 @@ export function useChatMessages(
 
 /**
  * Goes on with an open thread under another id of the chat: what it shows stays while the messages of that id are read,
- * and a refused send, which no read brings, stays after it.
+ * and a refused send, which no read brings, stays after it. The message that named the id comes with that read, or by
+ * itself when it fails.
  */
 export function moveThreadCache(
   queryClient: QueryClient,
@@ -259,6 +260,7 @@ export function moveThreadCache(
   from: string,
   to: string,
   historySupported: boolean,
+  arrived: ChatMessageView,
 ): void {
   const held = queryClient.getQueryData<MessagesData>(messagesQueryKey(sessionId, from));
   if (!held) return;
@@ -266,7 +268,7 @@ export function moveThreadCache(
   queryClient.setQueryData<MessagesData>(key, held);
   void queryClient
     .fetchInfiniteQuery({ ...messagesQuery(queryClient, sessionId, to, historySupported), staleTime: 0 })
-    .catch(() => undefined);
+    .catch(() => upsertCachedMessage(queryClient, key, arrived));
   for (const row of held.pages[0]?.db ?? []) {
     if (row.id.startsWith('temp_') && row.status === 'failed') upsertCachedMessage(queryClient, key, row);
   }

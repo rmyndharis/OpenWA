@@ -223,10 +223,10 @@ export function Chats() {
   const { moveThread, composerHandleRef } = draftsAndMedia;
   const { selectedSessionRef, activeChatIdRef } = sessionList;
   const handleChatMoved = useCallback(
-    async (sessionId: string, chatId: string, lid: string) => {
+    async (sessionId: string, chatId: string, lid: string, arrived: ChatMessageView) => {
       await composerHandleRef.current?.sendUnderWay();
       if (selectedSessionRef.current !== sessionId || activeChatIdRef.current !== chatId) return;
-      moveThreadCache(queryClient, sessionId, chatId, lid, engineType !== 'baileys');
+      moveThreadCache(queryClient, sessionId, chatId, lid, engineType !== 'baileys', arrived);
       keepPlaceAs(`${sessionId}:${lid}`);
       moveThread(chatId, lid);
       setMovedChat({ from: chatId, to: lid });
