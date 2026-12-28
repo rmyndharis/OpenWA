@@ -164,7 +164,7 @@ test('statuses: what was read stays when it cannot be read again, and a search i
   const search = (value: string) =>
     fireEvent.change(screen.getByPlaceholderText('Search chats...'), { target: { value } });
   const texts = () =>
-    ['Anna', 'No contacts have an active status.', 'Failed to load statuses.'].map(
+    ['Anna', 'No chats', 'Failed to load statuses.', 'No contacts have an active status.'].map(
       text => screen.queryAllByText(text).length,
     );
 
@@ -172,14 +172,14 @@ test('statuses: what was read stays when it cannot be read again, and a search i
   await screen.findByText('Anna');
   down = true;
   await readAgain();
-  assert.deepEqual(texts(), [1, 0, 0]);
+  assert.deepEqual(texts(), [1, 0, 0, 0]);
   search('nobody');
-  assert.deepEqual(texts(), [0, 1, 0]);
+  assert.deepEqual(texts(), [0, 1, 0, 0]);
 
   rtl.cleanup();
   queryClient.clear();
   await openStatuses();
   await screen.findByText('Failed to load statuses.');
   search('nobody');
-  assert.deepEqual(texts(), [0, 0, 1]);
+  assert.deepEqual(texts(), [0, 0, 1, 0]);
 });

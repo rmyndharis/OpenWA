@@ -744,7 +744,8 @@ function ChatSidebar({
             </div>
           ) : statusTab.groups.length === 0 ? (
             <div className="chats-list-empty">
-              <span>{t('chats.status.empty')}</span>
+              {/* A search that matches none says nothing about the statuses there are. */}
+              <span>{t(searchQuery ? 'chats.empty' : 'chats.status.empty')}</span>
             </div>
           ) : (
             statusTab.groups.map(group => (
