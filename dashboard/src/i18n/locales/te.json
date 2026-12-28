@@ -669,6 +669,7 @@
       "contactPlaceholder": "నంబర్ లేదా WhatsApp ID...",
       "textPlaceholder": "సరిపోల్చాల్సిన టెక్స్ట్...",
       "addValue": "\"{{value}}\" జోడించు",
+      "notAdded": "ఈ టెక్స్ట్ షరతులో భాగం కాదు. ఒకసారికి ఒక నంబర్ లేదా WhatsApp ID జోడించండి, లేదా ఫీల్డ్‌ను ఖాళీ చేయండి.",
       "yes": "అవును",
       "no": "కాదు",
       "fields": {

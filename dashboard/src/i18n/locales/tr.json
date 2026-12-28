@@ -669,6 +669,7 @@
       "contactPlaceholder": "Numara veya WhatsApp ID...",
       "textPlaceholder": "Eşleşecek metin...",
       "addValue": "\"{{value}}\" ekle",
+      "notAdded": "Bu metin koşulun parçası değil. Her seferinde bir numara veya WhatsApp ID ekleyin ya da alanı temizleyin.",
       "yes": "Evet",
       "no": "Hayır",
       "fields": {

@@ -32,6 +32,8 @@ let listStatus = 200;
 let listMessage = '';
 /** Set to refuse the next write, with the gateway's words. */
 let writeRefusal: string | null = null;
+/** Set for a write that is made and whose answer does not come in time. */
+let writeUnanswered = false;
 let requests: Array<{ method: string; path: string; body: unknown }> = [];
 /** A write answers only once this settles, holding it in flight. */
 let writeGate: Promise<void> = Promise.resolve();
@@ -50,6 +52,7 @@ async function answer(method: string, path: string, body: Record<string, unknown
   }
   await writeGate;
   if (writeRefusal) return jsonResponse({ message: writeRefusal }, 400);
+  if (method === 'DELETE' && !rules.some(row => row.id === match[2])) return jsonResponse({ message: 'gone' }, 404);
   if (method === 'POST') {
     const row = rule({
       id: `r${rules.length + 1}`,
@@ -84,7 +87,10 @@ before(async () => {
     const method = init?.method ?? 'GET';
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     requests.push({ method, path, body });
-    return answer(method, path, body);
+    const answered = answer(method, path, body);
+    if (method === 'GET' || !writeUnanswered) return answered;
+    // What the client rejects with once its own time limit has passed (REQUEST_TIMEOUT_MESSAGE).
+    return answered.then(() => Promise.reject(new DOMException('The gateway did not answer in time', 'TimeoutError')));
   }) as typeof fetch;
   window.sessionStorage.setItem('openwa_user_role', 'operator');
   const { i18nReady } = await import('../i18n/index.ts');
@@ -104,6 +110,7 @@ afterEach(() => {
   listStatus = 200;
   listMessage = '';
   writeRefusal = null;
+  writeUnanswered = false;
   requests = [];
   writeGate = Promise.resolve();
   window.sessionStorage.setItem('openwa_user_role', 'operator');
@@ -264,9 +271,32 @@ test('a condition left without a value blocks the save, since it could widen the
     assert.equal(button('Create').disabled, true, `an empty ${field} condition can be saved`);
     rtl.screen.getByText(/^Give every filter condition a value/);
   }
-  rtl.fireEvent.change(rtl.screen.getByPlaceholderText('Text to match...'), { target: { value: 'price' } });
+  const text = (value: string) =>
+    rtl.fireEvent.change(rtl.screen.getByPlaceholderText('Text to match...'), { target: { value } });
+  // It looks empty, and every message of more than one word contains it.
+  text(' ');
+  assert.equal(button('Create').disabled, true, 'a condition of one space can be saved');
+  text('price');
   const { conditions } = (await saved('Create')) as { conditions: unknown };
   assert.deepEqual(conditions, { conditions: [{ field: 'body', operator: 'contains', value: 'price' }] });
+});
+
+test('a number typed and not added blocks the save, so an exclusion does not leave it out', async () => {
+  await newRule();
+  type('Filter field', 'sender');
+  type('Filter operator', 'isNot');
+  const number = rtl.screen.getByPlaceholderText<HTMLInputElement>('Number or WhatsApp ID...');
+  const typed = (value: string) => rtl.fireEvent.change(number, { target: { value } });
+  typed('15550001111');
+  rtl.fireEvent.keyDown(number, { key: 'Enter' });
+  assert.equal(button('Create').disabled, false);
+  typed('15550002222');
+  assert.equal(button('Create').disabled, true, 'the rule can be saved without the second number');
+  rtl.fireEvent.keyDown(number, { key: 'Enter' });
+  const { conditions } = (await saved('Create')) as { conditions: unknown };
+  assert.deepEqual(conditions, {
+    conditions: [{ field: 'sender', operator: 'isNot', value: ['15550001111@c.us', '15550002222@c.us'] }],
+  });
 });
 
 test('an edit of the name sends no conditions, so one the form does not know is kept', async () => {
@@ -335,6 +365,21 @@ test('a refused save keeps the form with what was typed and gives the reason', a
   await rtl.screen.findByText(/Automation rule limit reached for this session/);
   assert.equal(rtl.screen.getByLabelText<HTMLInputElement>('Name').value, 'Away');
   assert.equal(button('Create').disabled, false);
+});
+
+test('a change that got no answer in time says that it may have been made, and the list shows whether it was', async () => {
+  const unanswered = /The gateway did not answer in time\. A change may still have been applied/;
+  writeUnanswered = true;
+  await newRule();
+  rtl.fireEvent.click(button('Create'));
+  await rtl.screen.findByText(unanswered);
+  await rtl.screen.findByRole('heading', { name: 'Away' });
+  rtl.fireEvent.click(button('Cancel'));
+
+  rtl.fireEvent.click(button('Delete, Away'));
+  rtl.fireEvent.click(button('Delete'));
+  await rtl.screen.findByText('No rules yet');
+  assert.equal(rtl.screen.getAllByText(unanswered).length, 2);
 });
 
 test('a second click while a save is in flight sends nothing more', async () => {

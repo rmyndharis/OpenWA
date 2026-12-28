@@ -675,6 +675,7 @@
       "contactPlaceholder": "Numero o ID WhatsApp...",
       "textPlaceholder": "Testo da cercare...",
       "addValue": "Aggiungi \"{{value}}\"",
+      "notAdded": "Questo testo non fa parte della condizione. Aggiungi un numero o un ID WhatsApp alla volta, oppure svuota il campo.",
       "yes": "Sì",
       "no": "No",
       "fields": {

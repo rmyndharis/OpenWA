@@ -669,6 +669,7 @@
       "contactPlaceholder": "नंबर या WhatsApp ID...",
       "textPlaceholder": "मेल खाने वाला टेक्स्ट...",
       "addValue": "\"{{value}}\" जोड़ें",
+      "notAdded": "यह टेक्स्ट शर्त का हिस्सा नहीं है। एक बार में एक नंबर या WhatsApp ID जोड़ें, या फ़ील्ड खाली करें।",
       "yes": "हाँ",
       "no": "नहीं",
       "fields": {

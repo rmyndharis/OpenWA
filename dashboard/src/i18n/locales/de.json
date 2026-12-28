@@ -669,6 +669,7 @@
       "contactPlaceholder": "Nummer oder WhatsApp-ID...",
       "textPlaceholder": "Abzugleichender Text...",
       "addValue": "„{{value}}“ hinzufügen",
+      "notAdded": "Dieser Text gehört nicht zur Bedingung. Füge jeweils eine Nummer oder WhatsApp-ID hinzu oder leere das Feld.",
       "yes": "Ja",
       "no": "Nein",
       "fields": {

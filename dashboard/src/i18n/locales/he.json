@@ -682,6 +682,7 @@
       "contactPlaceholder": "מספר או מזהה WhatsApp...",
       "textPlaceholder": "טקסט להתאמה...",
       "addValue": "הוספת \"{{value}}\"",
+      "notAdded": "הטקסט הזה אינו חלק מהתנאי. יש להוסיף מספר או מזהה WhatsApp אחד בכל פעם, או לנקות את השדה.",
       "yes": "כן",
       "no": "לא",
       "fields": {

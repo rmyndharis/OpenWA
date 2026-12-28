@@ -669,6 +669,7 @@
       "contactPlaceholder": "号码或 WhatsApp ID...",
       "textPlaceholder": "要匹配的文本...",
       "addValue": "添加 \"{{value}}\"",
+      "notAdded": "此文本尚未加入条件。请每次添加一个号码或 WhatsApp ID，或清空输入框。",
       "yes": "是",
       "no": "否",
       "fields": {

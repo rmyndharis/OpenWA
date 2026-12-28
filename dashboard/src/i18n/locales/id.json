@@ -669,6 +669,7 @@
       "contactPlaceholder": "Nomor atau ID WhatsApp...",
       "textPlaceholder": "Teks yang dicocokkan...",
       "addValue": "Tambah \"{{value}}\"",
+      "notAdded": "Teks ini belum masuk ke kondisi. Tambahkan satu nomor atau ID WhatsApp setiap kali, atau kosongkan kolomnya.",
       "yes": "Ya",
       "no": "Tidak",
       "fields": {

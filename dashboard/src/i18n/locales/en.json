@@ -669,6 +669,7 @@
       "contactPlaceholder": "Number or WhatsApp ID...",
       "textPlaceholder": "Text to match...",
       "addValue": "Add \"{{value}}\"",
+      "notAdded": "This text is not part of the condition. Add one number or WhatsApp ID at a time, or clear the field.",
       "yes": "Yes",
       "no": "No",
       "fields": {

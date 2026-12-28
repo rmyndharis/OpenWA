@@ -241,6 +241,8 @@ export function Webhooks() {
   }>({ url: '', events: ['message.received'], sessionId: '', filters: null });
   const [newAuth, setNewAuth] = useState(emptyNewAuth);
   const [editAuth, setEditAuth] = useState(emptyEditAuth);
+  // Of whichever modal is open, as the filter editor of a closed one is gone.
+  const [filterTextsLeft, setFilterTextsLeft] = useState(0);
   // Webhooks whose test delivery is in flight. One id per webhook, so testing another neither ends this
   // one's spinner nor lets a second click send a duplicate delivery.
   const [testingIds, setTestingIds] = useState<ReadonlySet<string>>(new Set());
@@ -289,6 +291,7 @@ export function Webhooks() {
     !!newWebhook.sessionId &&
     newWebhook.events.length > 0 &&
     !filtersInvalid(newWebhook.events, newWebhook.filters) &&
+    filterTextsLeft === 0 &&
     !newAuthError;
   const canSave =
     !!editWebhook &&
@@ -297,6 +300,7 @@ export function Webhooks() {
     !editUrlError &&
     editWebhook.events.length > 0 &&
     !filtersInvalid(editWebhook.events, editWebhook.filters) &&
+    filterTextsLeft === 0 &&
     !editAuthError;
 
   const handleCreate = async () => {
@@ -556,6 +560,7 @@ export function Webhooks() {
               filters={newWebhook.filters}
               onChange={filters => setNewWebhook(prev => ({ ...prev, filters }))}
               chats={chats}
+              setTextsLeft={setFilterTextsLeft}
             />
           )}
           {filtersInvalid(newWebhook.events, newWebhook.filters) && (
@@ -651,6 +656,7 @@ export function Webhooks() {
               filters={editWebhook.filters}
               onChange={filters => setEditWebhook(prev => (prev ? { ...prev, filters } : prev))}
               chats={chats}
+              setTextsLeft={setFilterTextsLeft}
             />
           )}
           {filtersInvalid(editWebhook.events, editWebhook.filters) && (

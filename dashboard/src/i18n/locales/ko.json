@@ -669,6 +669,7 @@
       "contactPlaceholder": "번호 또는 WhatsApp ID...",
       "textPlaceholder": "일치시킬 텍스트...",
       "addValue": "\"{{value}}\" 추가",
+      "notAdded": "이 텍스트는 조건에 포함되지 않았습니다. 번호나 WhatsApp ID를 한 번에 하나씩 추가하거나 입력란을 비우세요.",
       "yes": "예",
       "no": "아니요",
       "fields": {

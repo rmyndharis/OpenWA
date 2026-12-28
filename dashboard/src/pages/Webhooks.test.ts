@@ -643,6 +643,34 @@ async function openEdit(): Promise<HTMLButtonElement> {
   return screen.getByRole<HTMLButtonElement>('button', { name: 'Save Changes' });
 }
 
+// The filters do not have it yet, so the webhook would be saved without a number its author sees in the field.
+test('a number typed into a filter and not added keeps Create and Save disabled', async () => {
+  const { screen, fireEvent, cleanup } = rtl;
+  const number = () => screen.getByPlaceholderText<HTMLInputElement>('Number or WhatsApp ID...');
+  const type = (value: string) => fireEvent.change(number(), { target: { value } });
+  const typeOneMore = (submit: HTMLButtonElement) => {
+    assert.equal(submit.disabled, false);
+    type('15550002222');
+    assert.equal(submit.disabled, true, `${submit.textContent} leaves the number out`);
+    fireEvent.keyDown(number(), { key: 'Enter' });
+    assert.equal(submit.disabled, false);
+  };
+  const create = await openCreateModal();
+  fireEvent.click(screen.getByRole('button', { name: 'Add condition' }));
+  type('15550001111');
+  fireEvent.keyDown(number(), { key: 'Enter' });
+  typeOneMore(create);
+  // Left with text in the field, the dialog takes the count with it.
+  type('15550003333');
+  fireEvent.click(screen.getByRole('button', { name: 'Remove condition' }));
+  assert.equal(create.disabled, false);
+
+  cleanup();
+  queryClient?.clear();
+  editWebhookWith([{ field: 'sender', operator: 'is', value: ['15550001111@c.us'] }]);
+  typeOneMore(await openEdit());
+});
+
 test('more than 20 filter conditions keep Save disabled', async () => {
   const { screen, fireEvent } = rtl;
   // Stored before the limit: the builder no longer adds a 21st row, but it can still load one.

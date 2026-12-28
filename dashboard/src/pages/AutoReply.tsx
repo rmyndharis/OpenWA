@@ -79,6 +79,7 @@ export function AutoReplyPage() {
   const [editor, setEditor] = useState<{ sessionId: string; rule: AutomationRule | null; form: RuleForm } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AutomationRule | null>(null);
   const [saving, setSaving] = useState(false);
+  const [textsLeft, setTextsLeft] = useState(0);
   // Set in the click itself, where a second click still sees the state of the render before the first one.
   const savingRef = useRef(false);
   const deletingRef = useRef(false);
@@ -126,7 +127,7 @@ export function AutoReplyPage() {
   // The builder hands back a new object for every change, so the same one means the stored conditions were left alone.
   // Those are neither checked nor sent: an edit of the name keeps a condition this form would not accept or show.
   const conditionsChanged = !editing || form.conditions !== editing.conditions;
-  // The gateway takes an empty text, and it matches every message: the condition would widen the rule it was to narrow.
+  // A message that equals an empty text is every picture without a caption, so a rule is not saved with one either.
   const conditionsIncomplete =
     conditionsChanged &&
     (filtersIncomplete(form.conditions) || !!form.conditions?.conditions.some(({ value }) => value === ''));
@@ -138,7 +139,8 @@ export function AutoReplyPage() {
     !!replyText &&
     replyLength <= REPLY_MAX_LENGTH &&
     !cooldownInvalid &&
-    !conditionsIncomplete;
+    !conditionsIncomplete &&
+    textsLeft === 0;
   const notice = reachNotice(form.conditions);
 
   const handleSave = async () => {
@@ -431,6 +433,7 @@ export function AutoReplyPage() {
             filters={form.conditions}
             onChange={conditions => change({ conditions })}
             chats={chats}
+            setTextsLeft={setTextsLeft}
           />
           {conditionsIncomplete && (
             <span className="hint error" role="status">
