@@ -991,7 +991,9 @@ export class MessageController {
   @ApiResponse({ status: 200, description: 'The file is stored.', type: StoreMessageMediaResponseDto })
   @ApiResponse({
     status: 400,
-    description: 'Session not active, or the message has no file. A status has a media route of its own.',
+    description:
+      'Session not active, or a status, which has a media route of its own. With `code: "NO_MEDIA"` the message has no ' +
+      'file.',
   })
   @ApiResponse({
     status: 404,

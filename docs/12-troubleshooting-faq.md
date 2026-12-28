@@ -1110,6 +1110,8 @@ curl -X POST -H "X-API-Key: $API_KEY" \
 | Answer                         | What it means                                                                                                                                                               |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `200`                          | The file is stored. `fetched: false`: it was stored already                                                                                                                 |
+| `400` with `code` `NO_MEDIA`   | The message has no file, so asking again does not help                                                                                                                      |
+| another `400`                  | The session is not started: start it and ask again. The file of a status is served by the status media route                                                                |
 | `404` with `code` `MEDIA_GONE` | WhatsApp has deleted the file from its servers and the phone has no copy to upload again                                                                                    |
 | another `404`                  | The session does not know the message. Baileys knows the messages it received or sent itself, and none of the chat history                                                  |
 | `413`                          | The file is over `MEDIA_DOWNLOAD_MAX_BYTES`: raise it and ask again                                                                                                         |

@@ -417,6 +417,22 @@ describe('downloading the file of a message found on whatsapp-web.js', () => {
     expect(await failureOf(download())).toBeInstanceOf(refusal);
   });
 
+  it('gives the refusal of a message with no file a code of its own, at the lookup and at the download', async () => {
+    const refusal = {
+      statusCode: 400,
+      error: 'Bad Request',
+      message: `Message ${IN} has no file`,
+      code: 'NO_MEDIA',
+    };
+    const { adapter, hold } = wire();
+    hold(IN, { type: 'chat', hasMedia: false });
+    expect((await failureOf(adapter.findMessageMedia(CHAT, IN))).getResponse()).toEqual(refusal);
+
+    const { download, page } = await found();
+    page.evaluate.mockResolvedValue(gaveUp({ unavailable: 'no_media_data' }));
+    expect((await failureOf(download())).getResponse()).toEqual(refusal);
+  });
+
   it.each([
     ['the page fails to decrypt it', () => Promise.reject(new Error('hmac mismatch (WhatsApp Web 2.3000)'))],
     ['the page answers an empty file', () => Promise.resolve({ ...FILE, data: '', sizeBytes: 0 })],

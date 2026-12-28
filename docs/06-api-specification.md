@@ -124,6 +124,7 @@ A few refusals add a stable machine-readable `code`, so a client can branch with
 | `IDEMPOTENCY_OUTCOME_UNKNOWN`       | `409`  | A failure may have sent the message; check the chat before sending again with a new key                                                              |
 | `ALBUM_PARTIALLY_SENT`              | `409`  | `send-album` failed after the album header went out; the body carries `albumId` and `sent`. Check the chat; do not resend the whole album            |
 | `POLL_OPTION_NOT_FOUND`             | `400`  | None of the option texts match the poll; the body also carries `validOptions`, the texts it offers                                                   |
+| `NO_MEDIA`                          | `400`  | The message has no file to fetch, so a repeat gets the same answer. The `400` of a session that is not started has no `code`                         |
 | `MEDIA_GONE`                        | `404`  | The message is there, and WhatsApp no longer has its file, nor does the phone                                                                        |
 | `REFUSED_BY_SETTING`                | `422`  | A setting of the gateway refuses the request, so a repeat gets the same answer; the body also carries `setting`, its name                            |
 
@@ -1900,12 +1901,13 @@ can give up first, while the gateway goes on: the same request again joins the d
 stored. A session downloads the files asked for one after the other, beside those of the messages that arrive. The wait
 for the others counts toward `MEDIA_DOWNLOAD_TIMEOUT_MS`, so ask for the next file once the last one is answered.
 
-**Errors:** `400` session not active, or the message has no file (that of a status is served by
-`GET /api/sessions/:sessionId/status/:statusId/media`) · `401` missing/invalid API key · `403` key role below OPERATOR,
-or key not scoped to this session or chat · `404` no such message in this chat, or it was deleted for everyone · `404`
-with `code` `MEDIA_GONE`: the message is there, and WhatsApp no longer has its file · `409` engine not ready or
-WhatsApp Web reloaded its page (retryable) · `413` the file is over `MEDIA_DOWNLOAD_MAX_BYTES` · `422` with `code`
-`REFUSED_BY_SETTING`: the setting named in `setting` refuses it, so a repeat gets the same answer
+**Errors:** `400` session not active, or a status, whose file is served by
+`GET /api/sessions/:sessionId/status/:statusId/media` · `400` with `code` `NO_MEDIA`: the message has no file · `401`
+missing/invalid API key · `403` key role below OPERATOR, or key not scoped to this session or chat · `404` no such
+message in this chat, or it was deleted for everyone · `404` with `code` `MEDIA_GONE`: the message is there, and
+WhatsApp no longer has its file · `409` engine not ready or WhatsApp Web reloaded its page (retryable) · `413` the file
+is over `MEDIA_DOWNLOAD_MAX_BYTES` · `422` with `code` `REFUSED_BY_SETTING`: the setting named in `setting` refuses it,
+so a repeat gets the same answer
 (`MEDIA_DOWNLOAD_ENABLED`, `MESSAGE_RETENTION_DAYS`, `CHAT_MEDIA_ARCHIVE_TTL_DAYS`, or `STORE_EPHEMERAL_MESSAGES` for a
 disappearing message) · `503` the download failed or timed out, the phone has not uploaded the file again yet, or a
 restore of the database is running (retryable), and with `Retry-After: 1` on S3, 50 media downloads already open

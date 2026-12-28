@@ -10,6 +10,7 @@ import { AuthService } from '../src/modules/auth/auth.service';
 import { ApiKeyRole } from '../src/modules/auth/entities/api-key.entity';
 import { Session } from '../src/modules/session/entities/session.entity';
 import { SessionOwnershipService } from '../src/modules/session/session-ownership.service';
+import { noFileError } from '../src/engine/adapters/inbound-media-cap';
 import { EngineRegistry } from '../src/engine/engine-registry.service';
 import { BYTES, CHAT, described, FILE, ID } from './helpers/message-media-fetch';
 
@@ -82,6 +83,31 @@ describe('Fetching the file of a message (e2e)', () => {
       delete process.env.MEDIA_DOWNLOAD_ENABLED;
     }
     expect(findMessageMedia).not.toHaveBeenCalled();
+  });
+
+  // A client asks again once the session runs, and not at all for a message with no file.
+  it('tells a message with no file from a session that is not started by a code', async () => {
+    findMessageMedia.mockRejectedValueOnce(noFileError(ID));
+    const refused = await media('post', 'operator').expect(400);
+    expect(refused.body).toEqual({
+      statusCode: 400,
+      error: 'Bad Request',
+      message: `Message ${ID} has no file`,
+      code: 'NO_MEDIA',
+    });
+
+    const status = await media('post', 'operator', 'status@broadcast').expect(400);
+    expect(status.body).not.toHaveProperty('code');
+
+    const engines = app.get(EngineRegistry);
+    const engine = engines.get(sessionId)!;
+    engines.delete(sessionId);
+    try {
+      const stopped = await media('post', 'operator').expect(400);
+      expect(stopped.body).not.toHaveProperty('code');
+    } finally {
+      engines.set(sessionId, engine);
+    }
   });
 
   it('stores the file once, and the read serves it from then on', async () => {

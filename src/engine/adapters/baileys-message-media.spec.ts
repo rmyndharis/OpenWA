@@ -137,6 +137,17 @@ describe('finding one message for its file on Baileys', () => {
     await expect(messaging.findMessageMedia(chat, id)).rejects.toBeInstanceOf(refusal);
     expect(downloadMediaMessage).not.toHaveBeenCalled();
   });
+
+  it('gives the refusal of a message with no file a code of its own', async () => {
+    const { messaging } = wire([stored('TEXT', { conversation: 'hi' })]);
+
+    expect((await failureOf(messaging.findMessageMedia(CHAT, 'TEXT'))).getResponse()).toEqual({
+      statusCode: 400,
+      error: 'Bad Request',
+      message: 'Message TEXT has no file',
+      code: 'NO_MEDIA',
+    });
+  });
 });
 
 describe('downloading the file of a message found on Baileys', () => {

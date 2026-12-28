@@ -244,9 +244,14 @@ export function capInboundMedia(args: {
   return { mimetype: args.mimetype, filename: args.filename, data: args.toBase64() };
 }
 
-/** The 400 of a file asked for on a message that has none. */
+/** The 400 of a file asked for on a message that has none. Its `code` tells it from that of a session not started. */
 export function noFileError(messageId: string): BadRequestException {
-  return new BadRequestException(`Message ${messageId} has no file`);
+  return new BadRequestException({
+    statusCode: 400,
+    error: 'Bad Request',
+    message: `Message ${messageId} has no file`,
+    code: 'NO_MEDIA',
+  });
 }
 
 /** The 413 of a file asked for by its message that is over the cap. */
