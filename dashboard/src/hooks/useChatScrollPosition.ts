@@ -200,7 +200,9 @@ function savedSpotTop(container: HTMLElement, spot: ScrollAnchor): number {
   const top = contentTop(container, rows[held.at]) - held.row.top;
   // What they had above that row is gone, and nothing else is there: from now on the row itself is their place.
   if (top < 0) for (const row of spot.rows.slice(spot.rows.indexOf(held.row))) row.top += top;
-  return top;
+  // Never the very top, where the thread is as it opens: with no scroll event from there, the older page they were in
+  // would not be asked for.
+  return Math.max(top, 1);
 }
 
 export function useChatScrollPosition(

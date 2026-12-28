@@ -1409,7 +1409,7 @@ test('an image in a page that landed while the reader was away decodes after the
 // The chat's history was fetched again from its newest page while the reader was away, and its first rows are gone.
 for (const [where, gone, top] of [
   ['on the message they left', 10, 1000],
-  ['on the first one left when that message is gone too', 25, 0],
+  ['on the first one left when that message is gone too', 25, 1],
 ] as const) {
   test(`a chat whose first rows are gone when the reader comes back reopens ${where}`, async () => {
     const { render, screen, fireEvent, cleanup } = rtl;
@@ -2292,7 +2292,7 @@ for (const [what, lands, top] of [
       fireEvent.scroll(el);
       readerScrollsTo(el, 550); // on h5
       comeBack(t, rerender, textRows('a', 46));
-      assert.equal(el.scrollTop, 0);
+      assert.equal(el.scrollTop, 1);
       t.rows = [...textRows(lands, 10), ...t.rows];
       rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
       assert.equal(el.scrollTop, top);
