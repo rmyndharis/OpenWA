@@ -3288,6 +3288,29 @@ test('a chat left on a message the page went to reopens on it, and what comes ne
   }
 });
 
+test('a message the page went to stays where it was put as its chat goes on under another id', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const rowsOfA = (img: number): Row[] => textRows('a', 46).map(r => (r.id === 'a30' ? { ...r, img } : r));
+  const t: Thread = { rows: rowsOfA(0), top: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    pageGoesTo(t, 'a31');
+    fireEvent.scroll(el);
+    hook().keepPlaceAs('B');
+    rerender(createElement(RowsProbe, { chatId: 'B', rows: t.rows }));
+    assert.equal(el.scrollTop, 2950);
+    t.rows = rowsOfA(300);
+    hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+    await nextFrame();
+    assert.equal(el.scrollTop, 2950 + 300);
+  } finally {
+    restore();
+  }
+});
+
 // The history can hold messages from between those the thread has: below where the reader was, above where the page went.
 test('a message the page went to stays where it was put as the history lands above it', async () => {
   const { render, screen, fireEvent, cleanup } = rtl;

@@ -237,7 +237,7 @@ export function useChatScrollPosition(
    * from where the jump left them, and the row stays in view until they scroll.
    */
   showRow: (row: Element) => void;
-  /** The open chat goes on as `chatId`: the reader is to be found there where they are now. */
+  /** The open chat goes on as `chatId`: the reader is to be found there where they are now, or where they are held. */
   keepPlaceAs: (chatId: string) => void;
 } {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -353,7 +353,8 @@ export function useChatScrollPosition(
 
   const keepPlaceAs = useCallback(
     (chatId: string) => {
-      if (containerRef.current && loadedRef.current) rememberPosition(chatId, containerRef.current);
+      if (!containerRef.current || !loadedRef.current) return;
+      rememberPosition(chatId, containerRef.current, pendingRestoreRef.current);
     },
     [rememberPosition],
   );
