@@ -1895,6 +1895,46 @@ for (const player of [false, true]) {
   });
 }
 
+// A browser lays an image out before it raises its load event. A scroll event that comes in between, as the one of a jump
+// to a search hit does, reads where the reader is with that growth in it, and so does a page that lands.
+for (const { also, commit = false, observed = false } of [
+  { also: '' },
+  { also: ', with a commit before their frame', commit: true },
+  { also: ', where the browser tells of them', observed: true },
+  { also: ', where the browser tells of them, with a commit before their frame', commit: true, observed: true },
+]) {
+  test(`images that have their size before a scroll event and their load events after it hold the reader${also}`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const t: Thread = { rows: textRows('a', 46), top: 0 };
+    const grown = (img: number) => t.rows.map((r, i) => (i === 2 || i === 18 ? { ...r, img } : r));
+    t.rows = grown(0);
+    const restore = installRows(t);
+    const browser = observed ? installObserver() : null;
+    try {
+      const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+      const el = screen.getByTestId('thread');
+      browser?.draw();
+      fireEvent.scroll(el);
+      readerScrollsTo(el, 2000);
+      t.rows = grown(300);
+      readerScrollsTo(el, 2005);
+      for (const img of container.querySelectorAll('img')) hook().onMediaLoad({ currentTarget: img });
+      if (commit) rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+      await nextFrame();
+      browser?.draw();
+      assert.equal(el.scrollTop, 2005 + 600);
+      fireEvent.scroll(el);
+      t.rows = [...textRows('p', 10), ...t.rows];
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+      assert.equal(el.scrollTop, 2005 + 600 + 1000);
+    } finally {
+      restore();
+      browser?.restore();
+    }
+  });
+}
+
 // A chat shown again with its page still out is held against where the restore put the reader, before the images of
 // the thread, mounted again, have decoded. One above the saved spot that decodes while the restore waits is absorbed
 // by the restore putting them back on it, so the page that lands after must not count it a second time.
