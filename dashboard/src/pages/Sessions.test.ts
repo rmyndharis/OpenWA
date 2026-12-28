@@ -120,6 +120,7 @@ function resetFetchCalls(): void {
   pairingGate = null;
   configPatchGate = null;
   proxyPatchGate = null;
+  readGate = null;
   afterMutation = null;
   listThrottle = null;
   listRefusals = 0;
@@ -188,6 +189,13 @@ let pairingGate: Promise<void> | null = null;
 let configPatchGate: Promise<void> | null = null;
 // When set, PATCH .../proxy answers only once this settles.
 let proxyPatchGate: Promise<void> | null = null;
+// When set, the next GET .../config or .../proxy answers what is stored when it arrives, but only once this settles.
+let readGate: Promise<void> | null = null;
+const held = (answer: Response): Promise<Response> => {
+  const until = readGate ?? Promise.resolve();
+  readGate = null;
+  return until.then(() => answer);
+};
 // When set, runs on the macrotask after a create or delete has answered: a push that lands before
 // React has rendered what that answer wrote.
 let afterMutation: (() => void) | null = null;
@@ -295,7 +303,7 @@ function installFetchStub(): void {
 
     const configMatch = path.match(/^\/api\/sessions\/([^/]+)\/config$/);
     if (configMatch) {
-      if (method === 'GET') return Promise.resolve(jsonResponse({ ...sessionConfig }));
+      if (method === 'GET') return held(jsonResponse({ ...sessionConfig }));
       if (method === 'PATCH') {
         // Per-test switch: the revert case needs the write to fail while the initial read succeeds,
         // which a single stub response cannot express.
@@ -311,7 +319,7 @@ function installFetchStub(): void {
     const proxyMatch = path.match(/^\/api\/sessions\/([^/]+)\/proxy$/);
     if (proxyMatch) {
       if (method === 'GET' && proxyGetFails) return Promise.resolve(jsonResponse({ message: 'boom' }, 500));
-      if (method === 'GET') return Promise.resolve(jsonResponse({ ...sessionProxy }));
+      if (method === 'GET') return held(jsonResponse({ ...sessionProxy }));
       if (method === 'PATCH') {
         if (proxyPatchFails) {
           const answer = jsonResponse({ message: 'Proxy write refused' }, 500);
@@ -2711,6 +2719,95 @@ test('a proxy save without an answer shows the proxy that the gateway stored', a
   await dialog.findByText('proxy.internal:8080 (http)');
   // What was typed stays, to be saved again where it was not stored.
   assert.equal(dialog.getByLabelText<HTMLInputElement>('Proxy URL').value, 'http://proxy.internal:8080');
+});
+
+// The next save goes by what is stored, so it waits for the read that says so.
+test('a proxy switched off without an answer holds Save until the stored proxy is read', async () => {
+  const { screen, fireEvent, within } = rtl;
+  resetFetchCalls();
+  sessionProxy = { enabled: true, proxyType: 'http', proxyHost: 'proxy.internal:8080', hasCredentials: true };
+  const read = pendingResponse();
+  unanswered = () => {
+    sessionProxy = { enabled: false, proxyType: null, proxyHost: null, hasCredentials: false };
+    readGate = read.promise;
+  };
+  renderSessions();
+  const dialog = within(await openProxyEditor());
+  fireEvent.click(dialog.getByRole('checkbox'));
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  await screen.findByText(/did not answer in time/);
+  assert.equal(dialog.queryByRole('button', { name: 'Save' }) === null, true, 'Save was offered before the read');
+
+  await finishResponse(read);
+  dialog.getByText('No proxy configured');
+  fireEvent.click(dialog.getByRole('checkbox'));
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  await dialog.findByText(/^Enter a valid http/);
+  assert.equal(fetchCalls.filter(c => c.method === 'PATCH').length, 1);
+});
+
+test('a proxy whose stored state is unknown is not switched on without an address', async () => {
+  const { fireEvent, within } = rtl;
+  resetFetchCalls();
+  sessionProxy = { enabled: true, proxyType: 'http', proxyHost: 'proxy.internal:8080', hasCredentials: true };
+  unanswered = () => {
+    sessionProxy = { enabled: false, proxyType: null, proxyHost: null, hasCredentials: false };
+    proxyGetFails = true;
+  };
+  renderSessions();
+  const dialog = within(await openProxyEditor());
+  fireEvent.click(dialog.getByRole('checkbox'));
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  // Neither the proxy that was there before the save nor "No proxy configured": the read failed.
+  await dialog.findByText('Failed to load data');
+  fireEvent.click(dialog.getByRole('checkbox'));
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  await dialog.findByText(/^Enter a valid http/);
+  assert.equal(fetchCalls.filter(c => c.method === 'PATCH').length, 1);
+});
+
+// The read after a write that got no answer belongs to the session it was sent for, as the answer itself does.
+test('the settings read after an unanswered toggle leave another session alone', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  resetFetchCalls();
+  const base = { maxReconnectAttempts: null, reconnectBaseDelay: 5000, linkPreview: null };
+  sessionConfig = { ...base, autoRejectCalls: false };
+  const read = pendingResponse();
+  unanswered = () => {
+    sessionConfig = { ...base, autoRejectCalls: true };
+    readGate = read.promise;
+  };
+  renderSessions();
+  fireEvent.click(await openDetailFor('new-device'));
+  await screen.findByText(/did not answer in time/);
+  fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'Close' })[0]);
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+
+  sessionConfig = { ...base, autoRejectCalls: false };
+  assert.equal((await openDetailFor('stale-engine')).checked, false);
+  await finishResponse(read);
+  assert.equal(screen.getByRole<HTMLInputElement>('checkbox').checked, false);
+});
+
+test('the proxy read after an unanswered save leaves another session alone', async () => {
+  const { screen, fireEvent, within } = rtl;
+  resetFetchCalls();
+  const read = pendingResponse();
+  unanswered = () => {
+    sessionProxy = { enabled: true, proxyType: 'http', proxyHost: 'proxy.internal:8080', hasCredentials: false };
+    readGate = read.promise;
+  };
+  renderSessions();
+  const first = await openProxyEditor();
+  setProxyDraft(first, 'http://proxy.internal:8080');
+  fireEvent.click(within(first).getByRole('button', { name: 'Save' }));
+  await screen.findByText(/did not answer in time/);
+  fireEvent.click(within(first).getByRole('button', { name: 'Cancel' }));
+
+  sessionProxy = { enabled: false, proxyType: null, proxyHost: null, hasCredentials: false };
+  const second = within(await openProxyEditor('stale-engine'));
+  await finishResponse(read);
+  second.getByText('No proxy configured');
 });
 
 // Close stays enabled while a toggle is saving, so another session's modal can be open by the time the

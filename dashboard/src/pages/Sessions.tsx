@@ -763,13 +763,10 @@ export function Sessions() {
       if (proxyVisit.current === visit) setProxySession(null);
     } catch (err) {
       toast.error(t('sessions.proxy.saveError'), err instanceof Error ? err.message : t('common.unknownError'));
-      // It may have been stored all the same. Not waited for: Save would stay locked for as long as this read takes.
-      sessionApi.getProxy(id).then(
-        stored => {
-          if (proxyVisit.current === visit) setProxyInfo(stored);
-        },
-        () => undefined,
-      );
+      // It may have been stored all the same. Waited for, since the next save goes by what is stored: without an
+      // address it keeps the proxy, which needs one. A read that fails leaves that unknown.
+      const stored = await sessionApi.getProxy(id).catch(() => null);
+      if (proxyVisit.current === visit) setProxyInfo(stored);
     } finally {
       if (proxySavingVisitRef.current === visit) proxySavingVisitRef.current = null;
       if (proxyVisit.current === visit) setProxySaving(false);
@@ -1324,7 +1321,7 @@ export function Sessions() {
                         host: proxyInfo.proxyHost ?? '—',
                         type: proxyInfo.proxyType ?? 'http',
                       })
-                    : t('sessions.proxy.noProxy')}
+                    : t(proxyInfo ? 'sessions.proxy.noProxy' : 'dashboard.loadError')}
                 </span>
                 {proxyInfo?.hasCredentials ? (
                   <small className="detail-hint">{t('sessions.proxy.hasCredentials')}</small>
