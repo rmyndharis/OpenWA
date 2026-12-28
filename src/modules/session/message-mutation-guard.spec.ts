@@ -150,6 +150,11 @@ describe('mutationTargetsForeignRow', () => {
     const moved = { chatId: '628999@c.us', direction: OUT, engineRef: { chatId: direct, direction: IN } };
     expect(mutationTargetsForeignRow(moved, { kind: 'revoke', chatId: direct, fromMe: false })).toBeNull();
     expect(mutationTargetsForeignRow(moved, { kind: 'revoke', chatId: '628999@c.us', fromMe: true })).toBe('chat');
+    // What the engine reported is the caller's chat where the engine found the message under another name of it.
+    expect(mutationTargetsForeignRow(moved, { kind: 'revoke', chatId: '111@lid', callerChatId: direct })).toBeNull();
+    expect(
+      mutationTargetsForeignRow(moved, { kind: 'edit', chatId: '111@lid', callerChatId: direct, fromMe: true }),
+    ).toBe('chat');
     // Neither the chat an API caller named nor how a delivery was filed brings the filed columns back.
     const filedChat = { chatId: '628999@c.us', fromMe: true };
     expect(

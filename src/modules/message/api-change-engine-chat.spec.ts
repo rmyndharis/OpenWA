@@ -157,6 +157,18 @@ describe('a delete or edit through the API, judged by the chat the engine found 
       expect(await row()).toMatchObject({ chatId: PHONE, type: 'revoked' });
     });
 
+    it('is cleared and edited by the phone number it came under when the engine keeps the chat under the lid now', async () => {
+      const engineRef = { chatId: PHONE, direction: MessageDirection.OUTGOING };
+      await store({ chatId: FILED, to: PHONE, direction: MessageDirection.OUTGOING, engineRef });
+      engineFound(LID);
+
+      await service.editMessage('s1', { chatId: PHONE, messageId: 'WA-1', body: 'edited' });
+      expect(await row()).toMatchObject({ chatId: FILED, body: 'edited' });
+
+      await service.deleteMessage('s1', { chatId: PHONE, messageId: 'WA-1' });
+      expect(await row()).toMatchObject({ chatId: FILED, type: 'revoked', body: '' });
+    });
+
     it('is cleared by a delete naming its list when a hook filed it under the list', async () => {
       hooks.register('lister', 'message:received', ctx =>
         Promise.resolve({ continue: true, data: { ...(ctx.data as IncomingMessage), chatId: LIST } }),
