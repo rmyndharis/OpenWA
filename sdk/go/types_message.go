@@ -506,6 +506,9 @@ type BatchError struct {
 	// RetryAfterSeconds is, with Code "SEND_PACING_LIMITED", how long to wait,
 	// counted from when this message was refused.
 	RetryAfterSeconds *int `json:"retryAfterSeconds,omitempty"`
+	// OutcomeUnknown is, with Code "SEND_FAILED", true when the message may have
+	// gone out all the same: check the chat before sending to this recipient again.
+	OutcomeUnknown bool `json:"outcomeUnknown,omitempty"`
 }
 
 // BatchMessageStatus is one recipient's send outcome inside a batch.

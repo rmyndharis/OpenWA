@@ -3342,7 +3342,7 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
     expect(status.results[1]).toEqual({
       chatId: '6280001@c.us',
       status: BatchMessageStatus.FAILED,
-      error: { code: 'SEND_FAILED', message: 'recipient unreachable' },
+      error: { code: 'SEND_FAILED', message: 'recipient unreachable', outcomeUnknown: true },
     });
     expect('messageId' in status.results[1]).toBe(false);
     expect('sentAt' in status.results[1]).toBe(false);
@@ -3393,8 +3393,41 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
     expect(status.results[1]).toEqual({
       chatId: 'b@c.us',
       status: BatchMessageStatus.FAILED,
-      error: { code: 'SEND_FAILED', message: 'hard stop' },
+      error: { code: 'SEND_FAILED', message: 'hard stop', outcomeUnknown: true },
     });
+  });
+
+  // A failed send reads as one that nobody got, and whoever sends to that recipient again may reach them twice.
+  it('stores with a failure whether the message may still have gone out', async () => {
+    const { hookManager } = service as unknown as { hookManager: { execute: jest.Mock } };
+    hookManager.execute.mockRejectedValueOnce(new Error('plugin crashed'));
+    engine.sendTextMessage
+      .mockRejectedValueOnce(new EngineRefusedError('This number is not on WhatsApp'))
+      .mockRejectedValueOnce(new EngineTransportError('Transport died during sendMessage'))
+      .mockRejectedValueOnce(markOutcomeUnknown(new EngineNotReadyError('The page reloaded during the send')));
+    const batch = await batchRepo.save(
+      batchRepo.create({
+        id: '66666666-6666-4666-8666-666666666666',
+        batchId: 'norm-unknown',
+        sessionId: 's1',
+        status: BatchStatus.PENDING,
+        messages: ['a', 'b', 'c', 'd'].map(name => ({ chatId: `${name}@c.us`, type: 'text', content: { text: 'x' } })),
+        options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: false },
+        progress: { total: 4, sent: 0, failed: 0, pending: 4, cancelled: 0 },
+        results: [],
+        currentIndex: 0,
+      }),
+    );
+
+    await runBatchSync(batch);
+
+    const { results } = await service.getBatchStatus('s1', 'norm-unknown');
+    expect(results.map(result => result.error)).toEqual([
+      { code: 'SEND_FAILED', message: 'plugin crashed' }, // before the engine was asked
+      { code: 'SEND_FAILED', message: 'This number is not on WhatsApp' },
+      { code: 'SEND_FAILED', message: 'Transport died during sendMessage', outcomeUnknown: true },
+      { code: 'SEND_FAILED', message: 'The page reloaded during the send', outcomeUnknown: true },
+    ]);
   });
 
   it('returns the rule and the wait of a stored pacing refusal, and neither for a row stored without them', async () => {
@@ -3560,7 +3593,7 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
     expect(status.results[1]).toEqual({
       chatId: 'b@c.us',
       status: BatchMessageStatus.FAILED,
-      error: { code: 'SEND_FAILED', message: 'stop here' },
+      error: { code: 'SEND_FAILED', message: 'stop here', outcomeUnknown: true },
     });
   });
 

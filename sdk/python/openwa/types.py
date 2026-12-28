@@ -890,6 +890,9 @@ class BatchError(TypedDict):
     # With SEND_PACING_LIMITED: the rule that refused, and the seconds to wait from then on.
     reason: NotRequired[str]
     retryAfterSeconds: NotRequired[int]
+    # With SEND_FAILED: True when the message may have gone out all the same. Check the chat
+    # before sending to this recipient again.
+    outcomeUnknown: NotRequired[bool]
 
 
 class BatchMessageResult(TypedDict):

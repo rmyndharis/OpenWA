@@ -49,7 +49,8 @@ public final class OpenApiSchemas {
         String code,
         String message,
         String reason,
-        Long retryAfterSeconds
+        Long retryAfterSeconds,
+        Boolean outcomeUnknown
     ) {}
 
     public record BatchMessageResultDto(

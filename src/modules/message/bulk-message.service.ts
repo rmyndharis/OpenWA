@@ -459,6 +459,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
             message: (parsed as { message: string }).message,
             ...pacingRefusalDetail(parsed),
           };
+          if ((parsed as { outcomeUnknown?: unknown }).outcomeUnknown === true) item.error.outcomeUnknown = true;
         } else {
           item.error = { code: 'SEND_FAILED', message: row.error };
         }
@@ -1049,6 +1050,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     // would refuse the next item for the hold.
     let settleAdmission: SettleAdmission | undefined;
     let engineAsked = false;
+    let outcomeUnknown = false;
     try {
       // Apply template variables
       content = this.applyVariables(msg.content, msg.variables);
@@ -1162,9 +1164,10 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         if (countsTowardSendBreaker(engineError)) {
           this.pacing.recordSendFailure(batch.sessionId);
         }
+        outcomeUnknown = !sentNothing(engineError);
         // A failure that may still have sent the message keeps its admission for a window from now, while
         // the echo row lands.
-        settleAdmission?.(!sentNothing(engineError));
+        settleAdmission?.(outcomeUnknown);
         throw engineError;
       } finally {
         releaseEchoOrigin?.();
@@ -1197,6 +1200,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       // Sanitize: an SSRF block names an internal address, so the stored result and the hook get the generic
       // text; the detail goes to the log only, as on every other route.
       const sanitized = sanitizeBatchError(error);
+      if (outcomeUnknown) sanitized.outcomeUnknown = true;
       if (error instanceof SsrfBlockedError) logSsrfRefusal(error);
       result.error = sanitized;
       batch.progress.failed++;

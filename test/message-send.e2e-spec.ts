@@ -416,7 +416,7 @@ describe('Message send endpoints (e2e)', () => {
       expect.objectContaining({
         chatId: '628222@c.us',
         status: 'failed',
-        error: { code: 'SEND_FAILED', message: 'engine refused' },
+        error: { code: 'SEND_FAILED', message: 'engine refused', outcomeUnknown: true },
       }),
     );
   });
