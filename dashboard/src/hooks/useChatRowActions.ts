@@ -107,18 +107,18 @@ export function useChatRowActions({
   }
 
   // A delete or a leave whose answer was lost. Once the list no longer has its chat it did go through, and the dialog
-  // and the open room of that chat close as they do on an answer. A list that failed to load is empty and says nothing.
+  // and the open room of that chat close as they do on an answer. Only while the dialog is open: without it the reader
+  // may be typing in the room. A list that failed to load is empty and says nothing.
   const [unanswered, setUnanswered] = useState<ConfirmAction | null>(null);
   useEffect(() => {
-    if (!unanswered || chatsFailure !== null || chats.some(c => c.id === unanswered.chat.id)) return;
-    setUnanswered(null);
-    setConfirmAction(open => (open === unanswered ? null : open));
-    setActiveChat(open => (open?.id === unanswered.chat.id ? null : open));
-  }, [chats, chatsFailure, unanswered, setActiveChat]);
+    if (!confirmAction || confirmAction !== unanswered) return;
+    if (chatsFailure !== null || chats.some(c => c.id === confirmAction.chat.id)) return;
+    setConfirmAction(null);
+    setActiveChat(open => (open?.id === confirmAction.chat.id ? null : open));
+  }, [chats, chatsFailure, confirmAction, unanswered, setActiveChat]);
 
   useEffect(() => {
     setConfirmAction(null);
-    setUnanswered(null);
     setMuteDialogChat(null);
     setContactDialogChat(null);
   }, [selectedSessionId]);
@@ -429,9 +429,7 @@ export function useChatRowActions({
       failWith(failed, sessionId, also)(err);
       // A list that lacked the chat before cannot show that it went.
       const wasListed = chats.some(c => c.id === chat.id);
-      if ((kind === 'leave' || kind === 'delete') && wasListed && isUncertainSendOutcome(err) && stillOn(sessionId)) {
-        setUnanswered(started);
-      }
+      if ((kind === 'leave' || kind === 'delete') && wasListed && isUncertainSendOutcome(err)) setUnanswered(started);
     } finally {
       if (confirmRunningRef.current === started) confirmRunningRef.current = null;
       setConfirmRunning(running => (running === started ? null : running));

@@ -231,7 +231,7 @@ function installFetchStub(): void {
         if (path.endsWith('/messages')) aliceThread = [];
         if (path.endsWith(`/contacts/${encodeURIComponent(PUSH_ONLY_CHAT.id)}`)) bobbySaved = true;
       }
-      return Promise.resolve(jsonResponse({ statusCode: 504, message: 'Gateway Timeout' }, 504));
+      return gated('noAnswer', () => jsonResponse({ statusCode: 504, message: 'Gateway Timeout' }, 504));
     }
 
     if (method === 'GET' && path === '/api/sessions') {
@@ -2610,6 +2610,96 @@ test('the room of a chat whose delete got no answer stays while the chat list ca
   await waitFor(() => assert.ok(!room(), 'the empty room of the deleted chat stayed open'));
 });
 
+/** Have the selected session's list read again, as an edit in a chat that was never opened does. */
+async function readListAgain(sessionId = SESSION.id): Promise<void> {
+  const reads = () => fetchCalls.filter(c => c.path.startsWith(`/api/sessions/${sessionId}/chats?`)).length;
+  const before = reads();
+  const edit = { messageId: 'wamid.never.opened', chatId: CHAT.id, body: 'edited', timestamp: 1_700_001_000 };
+  receiveEvent('message.edited', edit, sessionId);
+  await rtl.waitFor(() => assert.ok(reads() > before, 'the list was not read again'));
+  await settle();
+  await settle();
+}
+
+const listedNames = (container: HTMLElement) => container.querySelector('.chats-list')?.textContent ?? '';
+const openRoomName = (container: HTMLElement) =>
+  container.querySelector('.room-header .room-contact-name')?.textContent;
+
+async function openRoom(container: HTMLElement, name: string): Promise<void> {
+  const { fireEvent, waitFor, within } = rtl;
+  const row = () => within(container.querySelector('.chats-list') as HTMLElement).getByText(name);
+  fireEvent.click(await waitFor(row));
+  await waitFor(() => assert.equal(openRoomName(container), name));
+}
+
+async function deleteAliceInVain(): Promise<void> {
+  pickRowAction('Alice', 'Delete chat');
+  await confirmDialog('Delete chat');
+  await rtl.screen.findByText('Could not delete the chat');
+}
+
+test('the room of a chat whose delete got no answer stays once its dialog is closed, for a reader who types on', async () => {
+  const { screen, fireEvent } = rtl;
+  const { container } = renderPage();
+  await openRoom(container, 'Alice');
+  loseWrites = true;
+  await deleteAliceInVain();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  const composer = container.querySelector('textarea') as HTMLTextAreaElement;
+  fireEvent.change(composer, { target: { value: 'half a sentence' } });
+
+  aliceDeleted = true;
+  await readListAgain();
+  assert.ok(!listedNames(container).includes('Alice'), 'the list still has the chat');
+  assert.equal(openRoomName(container), 'Alice', 'the room closed while the reader was typing');
+  assert.equal(composer.value, 'half a sentence');
+});
+
+test('the room of a chat whose delete got no answer stays while Retry reads the list again and again', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  failChats = true;
+  const { container } = renderPage();
+  await screen.findByRole('button', { name: 'Retry' });
+  await openTypedNumber(container);
+  loseWrites = true;
+  await deleteOpenChatInVain(container);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  for (let press = 0; press < 2; press++) {
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await waitFor(() => assert.ok(!screen.queryByRole('button', { name: 'Retry' })));
+  }
+  await screen.findByRole('button', { name: 'Retry' });
+  assert.ok(container.querySelector('.room-header'), 'the room of a chat that is still there closed');
+});
+
+test('a delete whose answer is lost after a look at another session leaves the dialog and the room opened since', async () => {
+  const { screen, waitFor } = rtl;
+  listGroup = true;
+  listSecond = true;
+  const { container } = renderPage();
+  await screen.findByText('Alice');
+  loseAnswers = true;
+  const giveUp = hold('noAnswer');
+  pickRowAction('Alice', 'Delete chat');
+  await confirmDialog('Delete chat');
+  await waitFor(() => assert.ok(fetchCalls.some(c => c.path.endsWith('/chats/delete'))));
+  aliceDeleted = false;
+  for (const { name } of [SECOND_SESSION, SESSION]) {
+    switchSession(container, name);
+    await waitFor(() => assert.equal(selectedSessionName(container), name));
+    await settle();
+  }
+  await openRoom(container, 'Alice');
+  pickRowAction('Team', 'Leave group');
+  await screen.findByRole('dialog');
+  aliceDeleted = true;
+  giveUp();
+  await waitFor(() => assert.ok(!listedNames(container).includes('Alice'), 'the list still has the chat'));
+  await settle();
+  assert.ok(screen.queryByRole('dialog'), 'the dialog of the other action closed');
+  assert.equal(openRoomName(container), 'Alice', 'the room closed with no dialog of the delete open');
+});
+
 test('a busy confirmation dialog stays locked against Escape and double-click, and a late answer after session switch leaves the next confirmation enabled', async () => {
   const { screen, fireEvent, waitFor, within, act } = rtl;
   listGroup = true;
@@ -3935,12 +4025,12 @@ function setTabHidden(hidden: boolean): void {
 }
 
 /** A frame the gateway's socket delivers, as the page's realtime handlers receive it. */
-function receiveEvent(event: string, data: Record<string, unknown>): void {
+function receiveEvent(event: string, data: Record<string, unknown>, sessionId = SESSION.id): void {
   rtl.act(() =>
     lastSocket()?.receive('message', {
       type: 'event',
       timestamp: new Date(1_700_002_000_000).toISOString(),
-      payload: { event, sessionId: SESSION.id, data },
+      payload: { event, sessionId, data },
     }),
   );
 }
