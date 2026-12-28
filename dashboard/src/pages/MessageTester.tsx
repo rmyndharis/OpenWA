@@ -343,18 +343,11 @@ export function MessageTester() {
     ],
   );
   const isSameBulkSend = (sent: SentForm) => sent.form === bulkForm && sent.file === mediaFile?.base64;
+  // The key of a send that may have gone out, beside the form it was sent from. Only the next send compares the two: a
+  // session that leaves the list and comes back changes the form and changes it back, and the key has to outlast that.
   const retrySendKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const retryGroupKeysRef = useRef<{ fingerprint: string; keys: Map<string, string> } | null>(null);
   const retryBatchRef = useRef<(SentForm & { batchId: string }) | null>(null);
-  useEffect(() => {
-    retrySendKeyRef.current = null;
-  }, [sendFingerprint]);
-  useEffect(() => {
-    retryGroupKeysRef.current = null;
-  }, [contentFingerprint]);
-  useEffect(() => {
-    retryBatchRef.current = null;
-  }, [bulkForm, mediaFile]);
 
   useEffect(() => {
     unmountedRef.current = false;

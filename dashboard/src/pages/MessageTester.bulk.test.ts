@@ -90,6 +90,11 @@ function batch(status: string, total: number, results: Result[], counted = resul
   };
 }
 
+const SESSIONS = [
+  { id: 's1', name: 'Main', status: 'ready', phone: '15550000000' },
+  { id: 's2', name: 'Shop', status: 'ready', phone: '15550000099' },
+];
+
 /**
  * Two ready sessions, templates on the first, the bulk routes and a text send. The batch route gives the answers of
  * `batch` in turn and repeats the last, or asks it for the batch, and a cancel answers its counts without the results.
@@ -101,6 +106,7 @@ function stubGateway(
     templates?: Answer;
     batch?: Answer[] | ((batchId: string) => Answer);
     cancel?: Answer;
+    sessions?: () => unknown[];
   } = {},
 ): {
   bodies: BulkBody[];
@@ -110,16 +116,7 @@ function stubGateway(
   const requests: string[] = [];
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const path = new URL(String(input), 'http://localhost').pathname.replace('/api/sessions', '');
-    if (path === '') {
-      return Promise.resolve(
-        json({
-          body: [
-            { id: 's1', name: 'Main', status: 'ready', phone: '15550000000' },
-            { id: 's2', name: 'Shop', status: 'ready', phone: '15550000099' },
-          ],
-        }),
-      );
-    }
+    if (path === '') return Promise.resolve(json({ body: routes.sessions?.() ?? SESSIONS }));
     requests.push(`${init?.method ?? 'GET'} ${path}`);
     if (path === '/s1/messages/send-bulk') {
       const body = JSON.parse(String(init?.body)) as BulkBody;
@@ -214,6 +211,30 @@ test('a send whose answer was lost keeps its batch ID until an option changes', 
   toggle('Add a random 0 to 2 seconds to each delay');
   const steady = await send(bodies, 4);
   assert.notEqual(steady.batchId, stopping.batchId);
+});
+
+test('a send whose answer was lost keeps its batch ID when its session leaves the list and comes back', async () => {
+  let sessions = [SESSIONS[0]];
+  const { bodies } = stubGateway({
+    sendBulk: () => ({ status: 504, body: { message: 'Gateway Timeout' } }),
+    sessions: () => sessions,
+  });
+  await renderBulk();
+  type(recipients(), '15550000001');
+  type(message(), 'hi');
+  const first = await send(bodies, 1);
+  await rtl.screen.findByText('Outcome Uncertain');
+
+  const picker = rtl.screen.getByLabelText('Session') as HTMLSelectElement;
+  for (const [there, picked] of [
+    [[], ''],
+    [[SESSIONS[0]], 's1'],
+  ] as const) {
+    sessions = [...there];
+    await rtl.act(() => client.invalidateQueries({ queryKey: ['sessions'] }));
+    await rtl.waitFor(() => assert.equal(picker.value, picked));
+  }
+  assert.equal((await send(bodies, 2)).batchId, first.batchId);
 });
 
 test('a template is held back until its placeholders are filled in', async () => {

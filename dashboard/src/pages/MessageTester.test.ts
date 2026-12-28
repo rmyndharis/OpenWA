@@ -943,12 +943,13 @@ test('a media file that cannot be read is reported and not attached', async () =
   }
 });
 
-function renderTesterAsWriter(): void {
+function renderTesterAsWriter(): QueryClient {
   window.sessionStorage.setItem('openwa_user_role', 'admin');
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
   rtl.render(
     createElement(QueryClientProvider, { client }, createElement(RoleProvider, null, createElement(MessageTester))),
   );
+  return client;
 }
 
 test('a failed sessions read is reported, not shown as "no ready sessions"', async () => {
@@ -1521,6 +1522,52 @@ test('MessageTester reuses Idempotency-Key on failed retry, mints fresh keys aft
   assert.ok(sentKeys[5]);
   assert.notEqual(sentKeys[5], sentKeys[4], 'editing the message after failure must mint a fresh key');
 });
+
+for (const target of ['person', 'group'] as const) {
+  test(`a send to a ${target} keeps its Idempotency-Key when its session leaves the list and comes back`, async () => {
+    const keys: Array<string | null> = [];
+    let status = 'ready';
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith('/sessions')) {
+        return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status, phone: '15550000000' }]));
+      }
+      if (url.endsWith('/groups')) return Promise.resolve(jsonResponse([{ id: 'g1@g.us', name: 'Family' }]));
+      if (url.endsWith('/messages/send-text')) {
+        keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+        return Promise.resolve(jsonResponse({ message: 'Service Unavailable' }, 503));
+      }
+      return Promise.resolve(jsonResponse([]));
+    }) as typeof fetch;
+    const client = renderTesterAsWriter();
+    await rtl.screen.findByRole('option', { name: /Main/ });
+    const picker = byId('mt-1') as HTMLSelectElement;
+    // A session that goes takes the picked group along, so it is picked for each send.
+    const send = async () => {
+      if (target === 'group') rtl.fireEvent.click(await rtl.screen.findByRole('checkbox', { name: 'Family' }));
+      await rtl.waitFor(() => assert.equal(sendButton().disabled, false));
+      rtl.fireEvent.click(sendButton());
+      await rtl.screen.findByText('Outcome Uncertain');
+    };
+    if (target === 'group') rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Group' }));
+    else setValue(byId('mt-13'), '15550000001@c.us');
+    setValue(byId('mt-2'), 'order #7');
+    await send();
+
+    for (const [next, picked] of [
+      ['disconnected', ''],
+      ['ready', 's1'],
+    ]) {
+      status = next;
+      await rtl.act(() => client.invalidateQueries({ queryKey: ['sessions'] }));
+      await rtl.waitFor(() => assert.equal(picker.value, picked));
+    }
+    await send();
+    await rtl.waitFor(() => assert.equal(keys.length, 2));
+    assert.ok(keys[0]);
+    assert.equal(keys[1], keys[0], 'a fresh key would send the message again');
+  });
+}
 
 for (const [status, code] of [
   [409, 'IDEMPOTENCY_OUTCOME_UNKNOWN'],
