@@ -102,7 +102,8 @@ export function grewAboveReadingPosition(mediaBottom: number, containerTop: numb
  * or null when nothing on screen moved. This is a DELTA, not an absolute target, so the caller adds
  * it to the LIVE scrollTop at apply time: two elements decoding in one frame each contribute their
  * own growth and the reader is held through the sum, where a captured absolute would have the second
- * write overwrite the first with the same value and under-correct.
+ * write overwrite the first with the same value and under-correct. It is negative for one that got
+ * lower, as an image does whose download breaks off.
  *
  * `seededHeight` is the element's box height recorded when it MOUNTED. That matters: by the time a
  * `load` handler runs, the decoded size is already in layout, and every geometry read there flushes
@@ -120,7 +121,7 @@ export function correctionForMediaGrowth(
   containerTop: number,
 ): number | null {
   const grew = currentHeight - seededHeight;
-  if (grew <= 0) return null;
+  if (grew === 0) return null;
   return grewAboveReadingPosition(mediaBottom - grew, containerTop) ? grew : null;
 }
 
@@ -204,9 +205,9 @@ function savedSpotTop(container: HTMLElement, spot: ScrollAnchor): number {
   return Math.max(top, 1);
 }
 
-/** The media that is higher than when its height was last recorded. */
-const higherNow = (media: Iterable<Element>, heights: WeakMap<Element, number>): Element[] =>
-  [...media].filter(el => el.getBoundingClientRect().height > (heights.get(el) ?? 0));
+/** How much higher a media element is than when its height was last recorded. */
+const grownBy = (media: Element, heights: WeakMap<Element, number>): number =>
+  media.getBoundingClientRect().height - (heights.get(media) ?? 0);
 
 export function useChatScrollPosition(
   activeChatId: string | null,
@@ -382,14 +383,15 @@ export function useChatScrollPosition(
     return () => observer.disconnect();
   }, [activeChatId, followBox]);
 
-  // Holds the reader through the media that grew or whose load arrived since this last ran (see settleMedia): sorted by
-  // document order, each element is read, re-seeded and corrected for before the next, so every one is classified
-  // against a layout in which the growth above it is already corrected. With an older page out, what is corrected for here
+  // Holds the reader through the media that got higher or lower or whose load arrived since this last ran (see
+  // settleMedia): sorted by document order, each element is read, re-seeded and counted before the next, so every one is
+  // classified against where what grew above it leaves the reader. With an older page out, what is corrected for here
   // is added to the landing's anchor too, so the landing does not count the same pixels again; this runs before the
   // anchor is taken and before the landing measures it. Rows can have landed above by then, so whether an element was
-  // above the reader is told by how far the row they are on moved.
+  // above the reader is told by the row they are on, and by how far that moved.
   const applyMediaGrowth = useCallback(() => {
-    const batch = higherNow(loadingMediaRef.current, mediaHeights.current)
+    const batch = [...loadingMediaRef.current]
+      .filter(media => grownBy(media, mediaHeights.current) !== 0)
       .concat(decodedMediaRef.current.splice(0))
       .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
     const cur = containerRef.current;
@@ -398,7 +400,11 @@ export function useChatScrollPosition(
     const anchor = awaitingOlderRowsRef.current ? olderAnchorRef.current : null;
     const rows = anchorRows(cur);
     const held = heldRow(rows, anchor);
-    let moved = false;
+    const { scrollTop, scrollHeight, clientHeight } = cur;
+    // Near the end of a thread that got shorter the browser has moved them to its new bottom already.
+    const clamped = isNearBottom(scrollTop, scrollHeight, clientHeight);
+    const was = clamped ? scrollMap.current.get(prevChatIdRef.current ?? '') : undefined;
+    let top = Math.max(scrollTop, was?.scrollTop ?? 0);
     for (const grown of batch) {
       const seeded = mediaHeights.current.get(grown);
       if (seeded === undefined) continue;
@@ -407,19 +413,24 @@ export function useChatScrollPosition(
       // on a src swap, a lazy dimension arriving).
       mediaHeights.current.set(grown, rect.height);
       const shift = anchor && held ? contentTop(cur, rows[held.at]) - anchor.scrollTop - held.row.top : 0;
-      const grew = correctionForMediaGrowth(seeded, rect.height, rect.bottom, containerTop + shift);
+      // What is above that row is above them. It and those after it have moved the row themselves.
+      const over = held && rows[held.at].compareDocumentPosition(grown) & Node.DOCUMENT_POSITION_PRECEDING;
+      const edge = over ? Infinity : containerTop + shift + top - scrollTop;
+      const grew = correctionForMediaGrowth(seeded, rect.height, rect.bottom, edge);
       if (grew === null) continue;
-      // Added to the LIVE scrollTop, so each correction stacks on the ones applied above it.
-      writeScrollTop(cur, cur.scrollTop + grew);
-      moved = true;
+      top += grew;
       if (anchor) anchor.scrollTop += grew;
       // Growth inside the row they are on leaves the top of that row where it was.
       if (held && rows[held.at].contains(grown)) held.row.top -= grew;
       prevScrollHeightRef.current += grew;
     }
+    if (top === scrollTop) return;
+    writeScrollTop(cur, top);
     // On the way to a saved spot, that is what is remembered.
-    if (moved && !pendingRestoreRef.current && prevChatIdRef.current !== null)
-      rememberPosition(prevChatIdRef.current, cur);
+    if (pendingRestoreRef.current || prevChatIdRef.current === null) return;
+    // What gave way below them can have left them at the bottom.
+    pinnedRef.current ||= isNearBottom(cur.scrollTop, scrollHeight, clientHeight);
+    rememberPosition(prevChatIdRef.current, cur);
   }, [rememberPosition, writeScrollTop]);
 
   const onOlderMessagesRequested = useCallback(() => {
@@ -663,7 +674,8 @@ export function useChatScrollPosition(
   /**
    * Attach to every inline media element: seeds its pre-decode height. A browser then tells of the element in the frame in
    * which it grows, before that is drawn, so the reader never sees the thread move and has not scrolled since. Its load
-   * event can be a whole download behind, as for an image sent by link, and finds nothing left.
+   * event can be a whole download behind, as for an image sent by link, and finds nothing left. A download that breaks
+   * off has none, and leaves the image the height of its text.
    */
   const measureMedia = useCallback(
     (el: Element | null) => {
@@ -673,14 +685,15 @@ export function useChatScrollPosition(
       if (typeof ResizeObserver !== 'undefined') {
         mediaObserverRef.current ??= new ResizeObserver(() => {
           // With nothing higher, a page still out stays measured from where the reader was.
-          const grew = higherNow(loadingMediaRef.current, mediaHeights.current).length > 0;
+          const grew = [...loadingMediaRef.current].some(media => grownBy(media, mediaHeights.current) > 0);
           if (grew || pinnedRef.current || pendingRestoreRef.current) settleMedia();
+          else applyMediaGrowth();
         });
         mediaObserverRef.current.observe(el);
       }
       return () => stopWatching(el);
     },
-    [settleMedia, stopWatching],
+    [applyMediaGrowth, settleMedia, stopWatching],
   );
 
   const onMediaLoad = useCallback(

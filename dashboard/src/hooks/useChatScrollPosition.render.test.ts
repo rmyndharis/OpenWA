@@ -1695,6 +1695,155 @@ for (const { where, due, inRow } of [
   });
 }
 
+// A download that breaks off leaves an image the height of its text, and no load event says so. A connection that is lost
+// ends all of them at once, and near the end the browser moves the reader too: to the new bottom, which is not their place.
+for (const near of [false, true]) {
+  for (const due of [false, true]) {
+    test(`images whose download breaks off right above a reader ${near ? 'near the end' : 'further back'} do not move them${due ? ', with a page on its way' : ''}`, () => {
+      const { render, screen, fireEvent, cleanup } = rtl;
+      cleanup();
+      const withImages = (img: number): Row[] =>
+        textRows('a', near ? 46 : 60).map((r, i) => (i === 38 || i === 39 ? { ...r, img } : r));
+      const t: Thread = { rows: withImages(0), top: 0 };
+      const restore = installRows(t);
+      const browser = installObserver();
+      try {
+        const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+        const el = screen.getByTestId('thread');
+        browser.draw();
+        fireEvent.scroll(el);
+        readerScrollsTo(el, 4050);
+        if (due) {
+          hook().onOlderMessagesRequested();
+          rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+        }
+        for (const img of [200, 20]) {
+          t.rows = withImages(img);
+          browser.draw();
+          assert.equal(el.scrollTop, 4050 + 2 * img, `the thread was drawn with the reader moved, at ${img} px`);
+          fireEvent.scroll(el);
+        }
+        if (due) {
+          t.rows = [...textRows('p', 10), ...t.rows];
+          rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+          assert.equal(el.scrollTop, 4050 + 40 + 1000);
+        }
+      } finally {
+        restore();
+        browser.restore();
+      }
+    });
+  }
+}
+
+test('a reader who scrolls back in the frame in which an image above them grows is held from there', () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46), top: 0 };
+  t.rows[2] = { id: 'a2', h: 100, img: 0 };
+  const restore = installRows(t);
+  const browser = installObserver();
+  try {
+    render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    browser.draw();
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 1500);
+    el.scrollTop = 1300;
+    t.rows[2] = { id: 'a2', h: 100, img: 200 };
+    browser.draw();
+    assert.equal(el.scrollTop, 1300 + 200);
+  } finally {
+    restore();
+    browser.restore();
+  }
+});
+
+// One below them brings the end of the thread nearer, at times to where the thread is too short for their place.
+for (const [from, to] of [
+  [4600, 4240],
+  [4700, 4260],
+]) {
+  test(`a reader whom downloads that break off leave at the bottom, ${4260 - to} px above the end, is followed there`, () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const withImages = (img: number): Row[] =>
+      textRows('a', 46).map((r, i) => (i === 38 || i === 39 || i === 45 ? { ...r, img } : r));
+    const t: Thread = { rows: withImages(0), top: 0 };
+    const restore = installRows(t);
+    const browser = installObserver();
+    try {
+      render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      browser.draw();
+      fireEvent.scroll(el);
+      t.rows = withImages(200);
+      browser.draw();
+      fireEvent.scroll(el);
+      readerScrollsTo(el, from);
+      t.rows = withImages(20);
+      browser.draw();
+      assert.equal(el.scrollTop, to);
+      fireEvent.scroll(el);
+      t.client = CLIENT_HEIGHT - 60;
+      fireEvent.scroll(el);
+      assert.equal(el.scrollTop, rowsMax(t), 'the newest message is under the composer');
+    } finally {
+      restore();
+      browser.restore();
+    }
+  });
+}
+
+// A narrower room makes an image lower as well. Who is kept in a place is put back there, and the others are held through
+// what the images gave way: each once, whether the browser tells of the room first or of the images.
+for (const [who, top] of [
+  ['who scrolled further back', 1500],
+  ['on a message the page went to', 2250],
+  ['at the bottom', 4600],
+] as const) {
+  for (const first of ['room', 'images'] as const) {
+    test(`images that get lower with the room as they download move no reader ${who}, told of the ${first} first`, async () => {
+      const { render, screen, fireEvent, cleanup } = rtl;
+      cleanup();
+      const withImages = (img: number): Row[] =>
+        textRows('a', 46).map((r, i) => (i === 2 || i === 3 ? { ...r, img } : r));
+      const t: Thread = { rows: withImages(0), top: 0 };
+      const restore = installRows(t);
+      const browser = installObserver();
+      try {
+        const { container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+        const el = screen.getByTestId('thread');
+        browser.draw();
+        fireEvent.scroll(el);
+        t.rows = withImages(200);
+        browser.draw();
+        fireEvent.scroll(el);
+        if (top === 1500) readerScrollsTo(el, top);
+        if (top === 2250) {
+          pageGoesTo(t, 'a20');
+          fireEvent.scroll(el);
+        }
+        assert.equal(el.scrollTop, top);
+
+        t.rows = withImages(150);
+        Object.defineProperty(el, 'clientWidth', { configurable: true, value: 300 });
+        if (first === 'images') browser.draw();
+        fireEvent.scroll(el);
+        browser.draw();
+        assert.equal(el.scrollTop, top - 100);
+        fireEvent.scroll(el);
+        for (const img of container.querySelectorAll('img')) hook().onMediaLoad({ currentTarget: img });
+        await nextFrame();
+        assert.equal(el.scrollTop, top - 100, 'the images were counted again as they were loaded');
+      } finally {
+        restore();
+        browser.restore();
+      }
+    });
+  }
+}
+
 test('a thread at its bottom is there before a grown image is drawn, and a reader who leaves it then is not moved', async () => {
   const { render, screen, fireEvent, cleanup } = rtl;
   cleanup();
