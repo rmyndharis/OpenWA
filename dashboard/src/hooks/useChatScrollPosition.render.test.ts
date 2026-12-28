@@ -1945,6 +1945,29 @@ test('a picture that decodes in a bubble without a WhatsApp id is not counted as
   }
 });
 
+// Its load is handled in the commit that takes the rows away, which has put the picture above the top edge.
+test('a picture that decodes in view as a refresh takes rows away above does not move the reader', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46), top: 0 };
+  t.rows[21] = { id: 'a21', h: 100, img: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 2050);
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+    t.rows[21] = { ...t.rows[21], img: 300 };
+    hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+    t.rows = [...t.rows.slice(10), ...textRows('n', 10)];
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+    assert.equal(el.scrollTop, 2050 - 1000);
+  } finally {
+    restore();
+  }
+});
+
 // What a refresh takes away above the reader leaves the thread shorter, and by the time the landing is looked at the
 // browser has put a reader near the bottom at the new one: that is neither where they went nor a part of the move.
 for (const shorter of [

@@ -127,7 +127,7 @@ export function correctionForMediaGrowth(
 /** Marks the direct children of the scroll container a reader can be held in place by. */
 export const SCROLL_ANCHOR_ATTRIBUTE = 'data-scroll-anchor';
 
-/** A row of the thread: its two ids, its offset in the thread's content, and how many rows were above it. */
+/** A row of the thread: its two ids, how far under the top edge it was, and how many rows were above it. */
 interface AnchorRow {
   key: string | null;
   wa: string | null;
@@ -164,18 +164,16 @@ function heldRow(rows: Element[], anchor: ScrollAnchor | null): { row: AnchorRow
 }
 
 /**
- * The rows that say where the reader is, with their offsets inside the thread's content (from the
- * top of what scrolls, not from the visible top edge): what older rows landing above must hold
- * still, whatever grew elsewhere in the thread meanwhile. In content coordinates an offset
- * changes only when something above the row grew, so a reader who scrolls while the rows are still to come is not
- * counted as the content moving.
+ * The rows that say where the reader is, each with how far it is under the visible top edge: what older rows landing
+ * above must hold still, whatever grew elsewhere in the thread meanwhile. Added to what the thread was scrolled to that
+ * is the place of the row in the content, which changes only when something above the row grew, so a reader who scrolls
+ * while the rows are still to come is not counted as the content moving.
  *
  * All from the top edge down, since the first of them can be gone by then: a refresh takes the oldest away, and one that
  * was being sent, or that was deleted for everyone and only the history had, is drawn anew under other ids.
  */
 function readingAnchor(container: HTMLElement): ScrollAnchor {
   const { top } = container.getBoundingClientRect();
-  const { scrollTop } = container;
   const rows: AnchorRow[] = [];
   anchorRows(container).forEach((row, above) => {
     const box = row.getBoundingClientRect();
@@ -183,11 +181,11 @@ function readingAnchor(container: HTMLElement): ScrollAnchor {
     rows.push({
       key: row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE),
       wa: waIdOf(row),
-      top: box.top - top + scrollTop,
+      top: box.top - top,
       above,
     });
   });
-  return { scrollTop, rows };
+  return { scrollTop: container.scrollTop, rows };
 }
 
 /**
@@ -199,10 +197,10 @@ function savedSpotTop(container: HTMLElement, spot: ScrollAnchor): number {
   const rows = anchorRows(container);
   const held = heldRow(rows, spot);
   if (!held) return spot.scrollTop;
-  const top = spot.scrollTop + contentTop(container, rows[held.at]) - held.row.top;
+  const top = contentTop(container, rows[held.at]) - held.row.top;
   // What they had above that row is gone, and nothing else is there: from now on the row itself is their place.
   if (top < 0) for (const row of spot.rows.slice(spot.rows.indexOf(held.row))) row.top += top;
-  return Math.max(0, top);
+  return top;
 }
 
 export function useChatScrollPosition(
@@ -356,9 +354,9 @@ export function useChatScrollPosition(
   // Holds the reader through the media whose load arrived since this last ran (see onMediaLoad's third branch): sorted by
   // document order, each element is read, re-seeded and corrected for before the next, so every one is classified
   // against a layout in which the growth above it is already corrected. With an older page out, what is corrected for here
-  // moves the recorded offset of the row that holds the reader by as much, so the landing does not count the same pixels
-  // again; this runs before the anchor is taken and before the landing measures it. Once rows have landed above, where an
-  // element is says no more whether it was in view: what is not corrected for here is left to the landing.
+  // is added to the landing's anchor too, so the landing does not count the same pixels again; this runs before the
+  // anchor is taken and before the landing measures it. Once rows have landed above, where an element is says no more
+  // whether it was in view: what is not corrected for here is left to the landing.
   const applyMediaGrowth = useCallback(() => {
     const batch = decodedMediaRef.current
       .splice(0)
@@ -367,8 +365,6 @@ export function useChatScrollPosition(
     if (!cur || batch.length === 0) return;
     const containerTop = cur.getBoundingClientRect().top;
     const anchor = olderAnchorRef.current;
-    const rows = anchorRows(cur);
-    const held = heldRow(rows, anchor);
     let moved = false;
     for (const grown of batch) {
       const seeded = mediaHeights.current.get(grown);
@@ -383,7 +379,6 @@ export function useChatScrollPosition(
       writeScrollTop(cur, cur.scrollTop + grew);
       moved = true;
       if (anchor) anchor.scrollTop += grew;
-      if (held && rows[held.at].compareDocumentPosition(grown) & Node.DOCUMENT_POSITION_PRECEDING) held.row.top += grew;
       prevScrollHeightRef.current += grew;
     }
     if (moved && prevChatIdRef.current !== null) rememberPosition(prevChatIdRef.current, cur);
@@ -497,8 +492,8 @@ export function useChatScrollPosition(
     const held = heldRow(rows, anchor);
     let moved: number;
     let landed: boolean;
-    if (held) {
-      moved = contentTop(el, rows[held.at]) - held.row.top;
+    if (anchor && held) {
+      moved = contentTop(el, rows[held.at]) - anchor.scrollTop - held.row.top;
       // The rows can be due for minutes, and any commit can fall in that time. One with as many rows above the reader
       // as before is no landing if it moved them down: that is an image whose load is still to be handled, and it is
       // corrected for there. If it moved them up it drew rows anew, whose images are corrected for as they grow back.
