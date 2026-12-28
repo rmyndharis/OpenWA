@@ -71,6 +71,7 @@ export async function startSocketSession(t, from, callbacks = {}) {
 
   let sock;
   const written = [];
+  let cachedRoster = [{ id: '11111111111111@lid' }];
   adapter.lifecycle.lib = {
     ...lib,
     default: config => {
@@ -87,10 +88,14 @@ export async function startSocketSession(t, from, callbacks = {}) {
         },
         // Everyone has one device and a group one other member, so a send asks for neither.
         userDevicesCache: {
-          mget: users => Object.fromEntries(users.map(user => [user, [{ user, server: 'lid', device: 0 }]])),
+          // 7.3.1 keys device rosters by full normalized JID, not just the digits.
+          mget: keys => Object.fromEntries(keys.map(key => {
+            const jid = lib.jidDecode(key);
+            return [key, [{ user: jid.user, server: jid.server, device: 0 }]];
+          })),
           mset: () => undefined,
         },
-        cachedGroupMetadata: async id => ({ id, participants: [{ id: '11111111111111@lid' }], addressingMode: 'lid' }),
+        cachedGroupMetadata: async id => ({ id, participants: cachedRoster, addressingMode: 'lid' }),
         connectTimeoutMs: 10_000,
         // Nothing answers a query here, and one left waiting would hold the process until it times out.
         defaultQueryTimeoutMs: 500,
@@ -158,6 +163,7 @@ export async function startSocketSession(t, from, callbacks = {}) {
     answers,
     calls,
     written,
+    setCachedRoster: jids => { cachedRoster = jids.map(id => ({ id })); },
     inject,
     acknowledge,
     settled,

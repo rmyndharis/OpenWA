@@ -39,6 +39,7 @@ import type {
   UnpinMessageRequest,
   VotePollRequest,
   SendPollRequest,
+  SendInteractiveRequest,
   SendTemplateRequest,
   SendTextRequest,
   SuccessResult,
@@ -130,6 +131,15 @@ export class MessagesResource {
     return this.client.request<MessageResponse>({
       method: 'POST',
       path: `/api/sessions/${encodeSegment(sessionId)}/messages/send-template`,
+      body,
+    }, idempotencyKey);
+  }
+
+  /** Send interactive buttons to an individual chat (Baileys only). */
+  sendInteractive(sessionId: string, body: SendInteractiveRequest, idempotencyKey?: string): Promise<MessageResponse> {
+    return this.client.request<MessageResponse>({
+      method: 'POST',
+      path: `/api/sessions/${encodeSegment(sessionId)}/messages/send-interactive`,
       body,
     }, idempotencyKey);
   }

@@ -3,6 +3,7 @@ import { getMetadataStorage, validate, ValidationTypes } from 'class-validator';
 import { ClassConstructor, plainToInstance } from 'class-transformer';
 import { readdirSync, statSync } from 'fs';
 import { join } from 'path';
+import { InteractiveButtonDto } from '../../modules/message/dto/send-interactive.dto';
 
 /**
  * Drift gate for the input-coercion contract.
@@ -143,14 +144,23 @@ describe('DTO input-coercion drift gate', () => {
     },
   );
 
-  // Clients that hold a phone number or a chat id as a number post it as one, and every release has read it
-  // as its decimal string. The value reaching the validators is checked, not the verdict: a pattern such as
-  // a chat id's legitimately refuses the digits, which is not the conversion going missing.
+  // Existing string fields preserve their numeric-to-string compatibility. The new interactive button
+  // protocol fields have no numeric compatibility history: labels, opaque reply IDs, copy codes (which
+  // can contain leading zeroes) and URLs are literal strings, never synthesized from JSON numbers.
+  // Each of those fields must instead preserve the raw number and refuse it at validation.
+  const literalButtonFields = new Set(['text', 'id', 'code', 'url']);
   it.each(targets.filter(t => t.type === 'String').map(t => [`${t.cls.name}.${t.prop}`, t] as const))(
-    '%s still reads a number as its decimal string',
-    (_label, target) => {
-      const instance = plainToInstance(target.cls, { [target.prop]: 628123456789 }, PIPE_TRANSFORM_OPTS);
-      expect((instance as Record<string, unknown>)[target.prop]).toBe('628123456789');
+    '%s preserves its declared numeric-input contract',
+    async (_label, target) => {
+      const value = 628123456789;
+      const instance = plainToInstance(target.cls, { [target.prop]: value }, PIPE_TRANSFORM_OPTS);
+      if (target.cls === InteractiveButtonDto && literalButtonFields.has(target.prop)) {
+        expect((instance as Record<string, unknown>)[target.prop]).toBe(value);
+        const errors = await validate(instance, PIPE_VALIDATOR_OPTS);
+        expect(errors.some(e => e.property === target.prop)).toBe(true);
+      } else {
+        expect((instance as Record<string, unknown>)[target.prop]).toBe('628123456789');
+      }
     },
   );
 

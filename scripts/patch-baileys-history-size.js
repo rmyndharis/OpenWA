@@ -72,7 +72,13 @@ const EDITS = [
 ];
 
 const occurrences = (source, text) => source.split(text).length - 1;
-const isCurrent = source => EDITS.every(([, , replace]) => occurrences(source, replace) === 1);
+const UPSTREAM_LIMIT = LIMIT_REPLACE.replace(
+  '// OpenWA: the largest part of the history that is unpacked, so a small file cannot unpack without end',
+  '/** Largest part of the history that is unpacked, so a small file cannot fill the memory. Real parts are far smaller. */',
+);
+const isCurrent = source => EDITS.every(([label, , replace]) =>
+  occurrences(source, label === 'limit' && source.includes(UPSTREAM_LIMIT) ? UPSTREAM_LIMIT : replace) === 1,
+);
 
 /** Apply the transform. Returns {skipped, reason} or {note}. */
 function applyHistorySizePatch(baileysDir = DEFAULT_BAILEYS) {

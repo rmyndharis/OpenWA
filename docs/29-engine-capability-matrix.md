@@ -1,9 +1,9 @@
 # 29 - Engine Capability Matrix
 
 Three-way comparison of every capability: the **Baileys library** (`@whiskeysockets/baileys`
-7.2.4), the **whatsapp-web.js library** (1.34.8), and what **OpenWA actually exposes** through
+7.3.1), the **whatsapp-web.js library** (1.34.8), and what **OpenWA actually exposes** through
 its adapter layer and REST API — including which "supported" cells only work because OpenWA patches
-the installed library. Coverage is total: all 118 `IWhatsAppEngine` methods (29.4), **all 181
+the installed library. Coverage is total: all 119 `IWhatsAppEngine` methods (29.4), **all 185
 Baileys + 81 whatsapp-web.js library methods** (29.5), all 36 + 31 library events (29.5.4), and all
 18 install-time patches (29.3). If it exists upstream or in OpenWA, it has a row here.
 
@@ -29,7 +29,7 @@ Statuses used in the tables:
 
 Two complementary views:
 
-- **29.4, the OpenWA contract view.** Rows are the 118 `IWhatsAppEngine` methods; use it to see
+- **29.4, the OpenWA contract view.** Rows are the 119 `IWhatsAppEngine` methods; use it to see
   what a REST caller gets per engine. Source of truth: `src/engine/engine-capability-matrix.ts`
   (per-cell `evidence` strings cite the exact library `file:symbol` inspected).
 - **29.5 — the full engine inventory.** Rows are **every method the installed libraries expose**,
@@ -41,20 +41,20 @@ Two complementary views:
 ## 29.2 Adapter architecture
 
 OpenWA never calls a WhatsApp library directly from a controller. Every session owns one engine
-instance behind the neutral `IWhatsAppEngine` interface (118 methods +
+instance behind the neutral `IWhatsAppEngine` interface (119 methods +
 `EngineEventCallbacks`), and all modules go through it:
 
 ```mermaid
 flowchart LR
     subgraph OpenWA["OpenWA"]
         API["REST API controllers"] --> SVC["Modules / services"]
-        SVC --> IF["IWhatsAppEngine - 118 methods"]
+        SVC --> IF["IWhatsAppEngine - 119 methods"]
         IF --> WA["WhatsAppWebJsAdapter"]
         IF --> BA["BaileysAdapter"]
         SVC --> STORE["OpenWA-side stores"]
     end
     WA --> WLIB["whatsapp-web.js 1.34.8<br/>+ 9 OpenWA patches"]
-    BA --> BLIB["@whiskeysockets/baileys 7.2.4<br/>+ 9 OpenWA patches"]
+    BA --> BLIB["@whiskeysockets/baileys 7.3.1<br/>+ 9 OpenWA patches"]
     WLIB --> WEB["WhatsApp Web<br/>headless Chromium"]
     BLIB --> WAS["WhatsApp servers<br/>browser-free socket"]
     WA -.->|"not-available"| E["EngineNotSupportedError<br/>HTTP 501"]
@@ -239,7 +239,7 @@ opens `if (!channel) return false;` before its try, so its `false` conflates _ch
 _WhatsApp refused_, and the adapter answers 403 for both. That distinction is ours to make in our own
 adapter and involves no library change.
 
-## 29.4 Full capability matrix: the OpenWA contract view (118 methods)
+## 29.4 Full capability matrix: the OpenWA contract view (119 methods)
 
 Legend recap: **✅** supported · **✅🔧ⁿ** supported via OpenWA patch `🔧ⁿ` (29.3) ·
 **❌ gap** adapter-gap · **❌ lib** library-limitation. The **OpenWA REST** column reads from the caller's side: ✅ works whatever engine the
@@ -275,24 +275,25 @@ can stop reaching the gateway until the session is restarted.
 
 ### 29.4.2 Sending messages
 
-| Method                | Baileys adapter | wwjs adapter | OpenWA REST     |
-| --------------------- | --------------- | ------------ | --------------- |
-| `sendTextMessage`     | ✅              | ✅🔧³        | ✅              |
-| `sendImageMessage`    | ✅              | ✅           | ✅              |
-| `sendVideoMessage`    | ✅              | ✅           | ✅              |
-| `sendAudioMessage`    | ✅              | ✅           | ✅              |
-| `sendDocumentMessage` | ✅              | ✅           | ✅              |
-| `sendStickerMessage`  | ✅              | ✅           | ✅              |
-| `sendAlbumMessage`    | ✅              | ❌ lib       | ⚠️ baileys only |
-| `sendContactMessage`  | ✅              | ✅           | ✅              |
-| `sendLocationMessage` | ✅              | ✅           | ✅              |
-| `sendPollMessage`     | ✅              | ✅           | ✅              |
-| `sendProduct`         | ✅              | ❌ lib       | ⚠️ baileys only |
-| `sendCatalog`         | ❌ lib          | ❌ lib       | ❌ not exposed  |
-| `replyToMessage`      | ✅              | ✅           | ✅              |
-| `forwardMessage`      | ✅              | ✅           | ✅              |
-| `sendChatState`       | ✅              | ✅           | ✅              |
-| `sendSeen`            | ✅              | ✅           | ✅              |
+| Method                   | Baileys adapter | wwjs adapter | OpenWA REST                                            |
+| ------------------------ | --------------- | ------------ | ------------------------------------------------------ |
+| `sendTextMessage`        | ✅              | ✅🔧³        | ✅                                                     |
+| `sendImageMessage`       | ✅              | ✅           | ✅                                                     |
+| `sendVideoMessage`       | ✅              | ✅           | ✅                                                     |
+| `sendAudioMessage`       | ✅              | ✅           | ✅                                                     |
+| `sendDocumentMessage`    | ✅              | ✅           | ✅                                                     |
+| `sendStickerMessage`     | ✅              | ✅           | ✅                                                     |
+| `sendAlbumMessage`       | ✅              | ❌ lib       | ⚠️ baileys only                                        |
+| `sendInteractiveMessage` | ✅ experimental | ❌ lib       | ⚠️ Baileys only, individual chats; UI rendering varies |
+| `sendContactMessage`     | ✅              | ✅           | ✅                                                     |
+| `sendLocationMessage`    | ✅              | ✅           | ✅                                                     |
+| `sendPollMessage`        | ✅              | ✅           | ✅                                                     |
+| `sendProduct`            | ✅              | ❌ lib       | ⚠️ baileys only                                        |
+| `sendCatalog`            | ❌ lib          | ❌ lib       | ❌ not exposed                                         |
+| `replyToMessage`         | ✅              | ✅           | ✅                                                     |
+| `forwardMessage`         | ✅              | ✅           | ✅                                                     |
+| `sendChatState`          | ✅              | ✅           | ✅                                                     |
+| `sendSeen`               | ✅              | ✅           | ✅                                                     |
 
 ### 29.4.3 Message management
 
@@ -446,16 +447,16 @@ answers 501.
 | `rejectCall`          | ✅              | ❌ lib       | ⚠️ baileys only |
 | `createCallLink`      | ✅              | ✅           | ✅              |
 
-**Totals:** 118 methods → 236 adapter cells: **207 ✅, 29 ❌** (2 adapter-gaps, 27
-library-limitations, 0 uncertain) across 28 methods. From the REST caller's side: **92** methods
-work on any engine (90 fully supported + 2 store-backed status reads), **15** are Baileys-only,
+**Totals:** 119 methods → 238 adapter cells: **208 ✅, 30 ❌** (2 adapter-gaps, 28
+library-limitations, 0 uncertain) across 29 methods. From the REST caller's side: **92** methods
+work on any engine (90 fully supported + 2 store-backed status reads), **16** are Baileys-only,
 **10** are wwjs-only (the 2 store-backed rows excluded); `sendCatalog`, unavailable on both engines,
 is not exposed. Four of the 92 (`probeLiveness`, `getPhoneNumber`, `getPushName`, `checkNumberExists`) are ⚙️
 internal and have no route.
 
 ## 29.5 Full engine method inventory — every library method, mapped to OpenWA
 
-This is the backlog view: **all 181 Baileys socket methods and all 81 whatsapp-web.js Client
+This is the backlog view: **all 185 Baileys socket methods and all 81 whatsapp-web.js Client
 methods**, each marked with where OpenWA uses it. The symbol list itself is gated:
 `check-upstream-surface.mjs` extracts the installed libraries' public surface and fails on any
 drift from `scripts/upstream-surface.snapshot.json`, so a library bump forces a review of this
@@ -479,7 +480,7 @@ Exposure column values:
   through an adapter page function that sends the same request in the page, so that the status WhatsApp gave decides
   the answer. 29.8 counts these rows apart from the real capabilities that are missing.
 
-### 29.5.1 Baileys — 181 socket methods
+### 29.5.1 Baileys — 185 socket methods
 
 **Messaging & media** (23)
 
@@ -517,6 +518,10 @@ Exposure column values:
 | `groupAcceptInviteV4`            | ❌ **not exposed**                                                                                                                                       |
 | `groupCreate`                    | ❌ **not exposed**: it drops the `error` WhatsApp marks a person it did not add with, so `createGroup` sends the same request itself, on the `query` row |
 | `groupFetchAllParticipating`     | ✅ `getGroups`                                                                                                                                           |
+| `groupAllowAdminReports`         | ❌ not exposed — deferred group moderation                                                                                                               |
+| `groupFetchAdminReports`         | ❌ not exposed — deferred group moderation                                                                                                               |
+| `groupReportMessageToAdmins`     | ❌ not exposed — deferred group moderation                                                                                                               |
+| `forgetGroupSenderKey`           | 🔩 plumbing — retry/session repair                                                                                                                       |
 | `groupGetInviteInfo`             | ✅ `getGroupJoinInfo`                                                                                                                                    |
 | `groupInviteCode`                | ✅ `getGroupInviteCode`                                                                                                                                  |
 | `groupJoinApprovalMode`          | ❌ **not exposed**                                                                                                                                       |
@@ -925,7 +930,7 @@ OpenWA consumes events by normalizing them into `EngineEventCallbacks`; anything
 | `group_leave`               | ✅           |     | `group_update`         | ✅                                                                              |
 | `group_membership_request`  | ✅           |     |                        |                                                                                 |
 
-## 29.6 The 29 not-available cells in detail
+## 29.6 The 30 not-available cells in detail
 
 Every ❌ in 29.4, with the exact library symbol inspected (full evidence strings:
 `engine-capability-matrix.ts`). All of these throw `EngineNotSupportedError` → HTTP 501 at the
@@ -949,7 +954,7 @@ adapter boundary — none silently stubs.
 | `sendCatalog`           | lib   | `AnyMessageContent` (`Types/Message.d.ts`) has only `{product}` (single product); the catalog CRUD nodes (`Socket/business.js`) mutate the catalog, they don't send it.                                                                                                                                                                           |
 | `votePoll`              | lib   | No vote-send helper at all; the library only _decrypts incoming_ votes (`decryptPollVote`). Sending needs a hand-built `proto.Message.PollUpdateMessage` with HMAC-SHA256 encryption keyed by the poll creation's `messageSecret`.                                                                                                                |
 
-### 29.6.2 wwjs adapter (16 cells)
+### 29.6.2 wwjs adapter (17 cells)
 
 | Method                     | Cause | What's missing (evidence)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | -------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -964,6 +969,7 @@ adapter boundary — none silently stubs.
 | `getProducts`              | lib   | Same as above.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `getProduct`               | lib   | Only page-internal `getProductMetadata` (`Utils.js`), not a public Client fn.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `sendAlbumMessage`         | lib   | No album send: 1.34.8 builds no album header or media association (0 hits for `albumMessage` in `src/` and `index.d.ts`). Baileys sends `{ album }` and then each photo with `albumParentKey`.                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `sendInteractiveMessage`   | lib   | No reliable first-class interactive send path on whatsapp-web.js; Baileys 7.3.1 native-flow only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `sendProduct`              | lib   | No outbound product content type.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `sendCatalog`              | lib   | No `Client.sendCatalog` in `index.d.ts` (0 hits).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `setGroupEphemeral`        | lib   | No disappearing-timer setter (0 hits for `ephemeral` in `index.d.ts`); only the create-time `messageTimer` option (`Client.js`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -1634,20 +1640,20 @@ adapter boundary — none silently stubs.
 Recomputed from `engine-capability-matrix.ts`, `upstream-surface.snapshot.json`, and a scan of the
 adapter sources — re-derive the same way when anything changes:
 
-- **118** interface methods → **236** adapter cells: **207 ✅** / **29 ❌** (2 adapter-gaps, 27
-  library-limitations, 0 uncertain), spanning **28** methods.
-- Of the 207 ✅ cells, **7 wwjs cells carry an explicit patch dependency** (4 × 🔧² status send,
+- **119** interface methods → **238** adapter cells: **208 ✅** / **30 ❌** (2 adapter-gaps, 28
+  library-limitations, 0 uncertain), spanning **29** methods.
+- Of the 208 ✅ cells, **7 wwjs cells carry an explicit patch dependency** (4 × 🔧² status send,
   1 × 🔧³ channel link preview, 1 × 🔧⁴ ready-sync (`initialize`, which also needs 🔧¹⁸), 1 × 🔧¹⁸
   signed-out login page (`requestPairingCode`)) and no baileys cell does;
   neither column carries a column-wide patch, and six
   cross-cutting Baileys patches (🔧¹² pairing guards, 🔧¹⁵ status stanza ack, 🔧¹⁶ event buffer merges, 🔧²³ receipts,
   🔧²⁶ AI agent mark, 🔧²⁷ history size)
   apply across sessions rather than to single interface rows.
-- REST caller's view: **92** engine-neutral (90 + 2 store-backed status reads), **15** Baileys-only,
+- REST caller's view: **92** engine-neutral (90 + 2 store-backed status reads), **16** Baileys-only,
   **10** wwjs-only; `sendCatalog` (unavailable on both engines) is not exposed; four of the 92
   (`probeLiveness`, `getPhoneNumber`, `getPushName`, `checkNumberExists`) are ⚙️ internal and have no route.
-- Full engine inventory (29.5), split by the exposure legend rather than lumped: Baileys **181**
-  socket methods — 47 wired into interface methods, 8 internal wiring, 38 plumbing, **88 ❌ not
+- Full engine inventory (29.5), split by the exposure legend rather than lumped: Baileys **185**
+  socket methods — 47 wired into interface methods, 8 internal wiring, 39 plumbing, **91 ❌ not
   exposed** (incl. the whole 23-method community cluster); wwjs **81** Client methods: 31 wired,
   4 internal wiring, 1 class plumbing, **45 ❌ not exposed** (25 real capabilities, 12 served in-page
   by an adapter page function, and 8 session/transport settings that are not WhatsApp capabilities).
@@ -1665,3 +1671,9 @@ adapter sources — re-derive the same way when anything changes:
 - Remaining adapter-gaps (fixable in this repo, ranked): **#1** `getChannelMessages` (Baileys —
   fetch is one line, `BinaryNode`→`ChannelMessage` parser is the work); **#2** `subscribeToChannel`
   (wwjs — two-step `getChannelByInviteCode` → `subscribeToChannel`, needs live verification).
+
+### Baileys 7.3.1 upgrade review
+
+- `forgetGroupSenderKey` is an internal retry/session repair primitive. Not exposed via the API.
+- `groupAllowAdminReports`, `groupFetchAdminReports` and `groupReportMessageToAdmins` are new group moderation operations. Deferred: they require independent authorization, DTOs and engine verification.
+- Native-flow send is wired only for validated quick reply, copy code and HTTPS link. No arbitrary raw native flow; WhatsApp Web rendering varies. The 7.3.1 upstream history inflation limit is recognized by the existing guard. The remaining pairing, event-buffer and receipts protections remain applied.

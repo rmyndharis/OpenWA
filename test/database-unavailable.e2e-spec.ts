@@ -400,6 +400,11 @@ describe('A database that cannot serve the request (e2e)', () => {
   describe('every keyed send route', () => {
     const routes: Array<[string, Record<string, unknown>, keyof typeof keyedEngine]> = [
       ['send-text', { chatId: '628123@c.us', text: 'hello' }, 'sendTextMessage'],
+      [
+        'send-interactive',
+        { chatId: '628123@c.us', text: 'Confirm?', buttons: [{ type: 'quick_reply', id: 'yes', text: 'Yes' }] },
+        'sendInteractiveMessage',
+      ],
       ['send-template', { chatId: '628123@c.us', templateName: 'e2e-db-down-greet' }, 'sendTextMessage'],
       ['send-image', { chatId: '628123@c.us', base64: 'R0lGODlh', mimetype: 'image/gif' }, 'sendImageMessage'],
       [
@@ -424,6 +429,7 @@ describe('A database that cannot serve the request (e2e)', () => {
     ];
     const keyedEngine = {
       sendTextMessage: jest.fn(),
+      sendInteractiveMessage: jest.fn(),
       sendImageMessage: jest.fn(),
       sendAlbumMessage: jest.fn(),
       sendVideoMessage: jest.fn(),

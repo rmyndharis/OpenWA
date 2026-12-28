@@ -30,6 +30,7 @@ import com.rmyndharis.openwa.model.SendLocationRequest;
 import com.rmyndharis.openwa.model.SendMediaRequest;
 import com.rmyndharis.openwa.model.SendAudioRequest;
 import com.rmyndharis.openwa.model.SendPollRequest;
+import com.rmyndharis.openwa.model.SendInteractiveRequest;
 import com.rmyndharis.openwa.model.SendTemplateRequest;
 import com.rmyndharis.openwa.model.SendTextRequest;
 import com.rmyndharis.openwa.model.StarMessageRequest;
@@ -188,6 +189,16 @@ public final class MessagesResource {
             body,
             MessageResponse.class,
             idempotencyKey);
+    }
+
+    /** Send interactive buttons to an individual chat (Baileys only). */
+    public MessageResponse sendInteractive(String sessionId, SendInteractiveRequest body) {
+        return sendInteractive(sessionId, body, null);
+    }
+    public MessageResponse sendInteractive(String sessionId, SendInteractiveRequest body, String idempotencyKey) {
+        return client.request(HttpMethod.POST,
+            "/api/sessions/" + encodeSegment(sessionId) + "/messages/send-interactive",
+            null, body, MessageResponse.class, idempotencyKey);
     }
 
     /** Send a native WhatsApp poll (2–12 options). */

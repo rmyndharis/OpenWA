@@ -102,7 +102,9 @@ async function start(t, { from, roster = [], callbacks, ...metadata } = {}) {
 /** The message a stanza carries. */
 const carried = xml => {
   const enc = Buffer.from(/<enc [^>]*>\s*([0-9a-f]+)\s*</.exec(xml)[1], 'hex');
-  return lib.proto.Message.decode(enc.subarray(0, -enc.at(-1)));
+  const decoded = lib.proto.Message.decode(enc.subarray(0, -enc.at(-1)));
+  // The upgraded library may put the account’s own companion envelope first in a fanout.
+  return decoded.deviceSentMessage?.message ?? decoded;
 };
 
 const alone = (to, participant, edit) => [
@@ -132,18 +134,24 @@ test('somebody who is not in the group gets neither the message nor a session wi
   assert.deepEqual(replaced, []);
 });
 
-test('a member the message was not sent by gets it: one who joined since, and one a partial list leaves out', async t => {
+test('a later member can get a resend after membership is verified; an incomplete roster alone is not proof', async t => {
   const joined = await start(t, { roster: [`${ANN}@lid`, `${BOB}@lid`] });
   const { key } = await joined.sock.sendMessage(GROUP, { text: 'hello' });
+  joined.setCachedRoster([`${ANN}@lid`, `${BOB}@lid`]);
   assert.deepEqual(await joined.answers(retry(GROUP, `${BOB}@lid`, key.id)), alone(GROUP, `${BOB}@lid`));
 
   const partial = await start(t, { roster: [`${ANN}@lid`], size: 40 });
   const { key: other } = await partial.sock.sendMessage(GROUP, { text: 'hello' });
+  // Baileys 7.3.1 independently verifies retry requesters. Preserve the stronger guard:
+  // a partial list cannot prove that an unknown requester belongs to the group.
+  assert.deepEqual(await partial.answers(retry(GROUP, `${BOB}@lid`, other.id)), []);
+  assert.deepEqual(partial.replaced, []);
+  partial.setCachedRoster([`${ANN}@lid`, `${BOB}@lid`]);
   assert.deepEqual(await partial.answers(retry(GROUP, `${BOB}@lid`, other.id)), alone(GROUP, `${BOB}@lid`));
 });
 
 test('a request that cannot be checked is refused, and one of a recorded recipient needs no check', async t => {
-  const { sock, answers, replaced } = await start(t);
+  const { sock, answers, replaced, setCachedRoster } = await start(t);
   let queries = 0;
   sock.groupMetadata = async () => {
     queries++;
@@ -160,7 +168,9 @@ test('a request that cannot be checked is refused, and one of a recorded recipie
 
   sock.groupMetadata = async id => {
     if (++queries === 3) throw new Error('not answered');
-    return { id, participants: [{ id: `${BOB}@lid` }] };
+    const participants = [{ id: `${BOB}@lid` }];
+    setCachedRoster(participants.map(participant => participant.id));
+    return { id, participants };
   };
   assert.deepEqual(await answers(retry(GROUP, `${BOB}@lid`, key.id)), alone(GROUP, `${BOB}@lid`));
 });
@@ -259,7 +269,8 @@ test('a deletion made as an admin of the group goes out again as one', async t =
 });
 
 test('a reaction, a pin, an edit and a deletion are given again as they went out, to every device that asks', async t => {
-  const { adapter, sock, answers, messages, acknowledge } = await start(t, { roster: [`${ANN}@lid`, `${BOB}@lid`] });
+  const { adapter, sock, answers, messages, acknowledge, setCachedRoster } = await start(t, { roster: [`${ANN}@lid`, `${BOB}@lid`] });
+  setCachedRoster([`${ANN}@lid`, `${BOB}@lid`]);
   sock.onWhatsApp = async (...jids) => jids.map(jid => ({ jid, exists: true }));
   /** The `edit` of a stanza, without which WhatsApp Web drops a deletion or a pin, and the change it carries. */
   const said = xml => {

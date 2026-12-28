@@ -144,6 +144,8 @@ namespace OpenWA\Generated;
  * @psalm-type GroupSummaryDto = array{id: string, name: string, participantsCount?: int|float, isAdmin?: bool, linkedParentJID?: string|null}
  * @phpstan-type HealthCheckResponseDto array{status: string, timestamp: string, version?: string}
  * @psalm-type HealthCheckResponseDto = array{status: string, timestamp: string, version?: string}
+ * @phpstan-type InteractiveButtonDto array{type: 'quick_reply'|'cta_copy'|'cta_url', text: string, id?: string, code?: string, url?: string}
+ * @psalm-type InteractiveButtonDto = array{type: 'quick_reply'|'cta_copy'|'cta_url', text: string, id?: string, code?: string, url?: string}
  * @phpstan-type JoinGroupDto array{inviteCode: string}
  * @psalm-type JoinGroupDto = array{inviteCode: string}
  * @phpstan-type LabelAckResponseDto array{success: bool}
@@ -240,6 +242,8 @@ namespace OpenWA\Generated;
  * @psalm-type SendContactDto = array{chatId: string, contactName: string, contactNumber: string, quotedMessageId?: string}
  * @phpstan-type SendImageStatusDto array{image: StatusMediaInput, caption?: string, recipients?: list<string>}
  * @psalm-type SendImageStatusDto = array{image: StatusMediaInput, caption?: string, recipients?: list<string>}
+ * @phpstan-type SendInteractiveMessageDto array{chatId: string, text: string, buttons: list<InteractiveButtonDto>}
+ * @psalm-type SendInteractiveMessageDto = array{chatId: string, text: string, buttons: list<InteractiveButtonDto>}
  * @phpstan-type SendLocationDto array{chatId: string, latitude: int|float, longitude: int|float, description?: string, address?: string, quotedMessageId?: string}
  * @psalm-type SendLocationDto = array{chatId: string, latitude: int|float, longitude: int|float, description?: string, address?: string, quotedMessageId?: string}
  * @phpstan-type SendMediaMessageDto array{chatId: string, url?: string, base64?: string, mimetype?: string, filename?: string, caption?: string, mentions?: list<string>, quotedMessageId?: string}

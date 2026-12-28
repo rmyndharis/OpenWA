@@ -295,8 +295,9 @@ const SCENARIOS = [
       ['groups.update', [{ id: GROUP, restrict: true }]],
     ],
     read: seen => seen['groups.update'].flat(),
+    // 7.3.1 merges group fields, but still folds distinct events/actors into one update.
     pristine: [
-      { id: GROUP, subject: 'New name' },
+      { ...snapshot, desc: 'New description', restrict: true, author: undefined, authorPn: undefined, authorUsername: undefined },
       { id: OTHER, announce: true },
     ],
     patched: [
@@ -852,6 +853,8 @@ test(
 );
 
 test('a reformatted first-wins guard on group updates is refused rather than read as fixed', t => {
-  const { dir } = fakeBaileys(t, shape().replace('if (!data.groupUpdates[', 'if(!data.groupUpdates['));
+  const { dir } = fakeBaileys(t, shape().replace(GROUPS_FIND, `case 'groups.update':
+  if(!data.groupUpdates[id]) data.groupUpdates[id] = update;
+  break;`));
   assert.throws(() => applyEventBufferPatch(dir), /expected exactly 1/);
 });

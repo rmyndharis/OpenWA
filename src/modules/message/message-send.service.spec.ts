@@ -64,6 +64,7 @@ function createMockEngine() {
     sendLocationMessage: jest.fn().mockResolvedValue(mockEngineResult),
     sendContactMessage: jest.fn().mockResolvedValue(mockEngineResult),
     sendPollMessage: jest.fn().mockResolvedValue(mockEngineResult),
+    sendInteractiveMessage: jest.fn().mockResolvedValue(mockEngineResult),
     replyToMessage: jest.fn().mockResolvedValue(mockEngineResult),
     clickButton: jest.fn().mockResolvedValue({ ...mockEngineResult, body: 'Sim' }),
     forwardMessage: jest.fn().mockResolvedValue(mockEngineResult),
@@ -1474,6 +1475,37 @@ describe('MessageSendService', () => {
   });
 
   // ── sendPoll ──────────────────────────────────────────────────────
+
+  describe('sendInteractive', () => {
+    it('uses the moderated send path, persists text, and sends the precise validated buttons', async () => {
+      const dto = {
+        chatId: '628111@c.us',
+        text: 'Confirm?',
+        buttons: [{ type: 'quick_reply' as const, text: 'Yes', id: 'yes' }],
+      };
+      const result = await service.sendInteractive('sess-1', dto);
+      expect(result.messageId).toBe('wa-msg-1');
+      expect(mockEngine.sendInteractiveMessage).toHaveBeenCalledWith(dto.chatId, dto.text, dto.buttons);
+      expect(repository.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'text',
+          body: dto.text,
+          metadata: { buttons: [{ id: 'yes', text: 'Yes' }] },
+        }),
+      );
+    });
+
+    it('rejects a copy action without its fallback text before a message can be sent', async () => {
+      await expect(
+        service.sendInteractive('sess-1', {
+          chatId: '628111@c.us',
+          text: 'Hello',
+          buttons: [{ type: 'cta_copy', text: 'Copy', code: 'DEMO' }],
+        }),
+      ).rejects.toThrow('Invalid interactive message');
+      expect(mockEngine.sendInteractiveMessage).not.toHaveBeenCalled();
+    });
+  });
 
   describe('sendPoll', () => {
     it('should send a poll and default to single choice', async () => {

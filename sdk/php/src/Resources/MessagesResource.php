@@ -120,6 +120,12 @@ class MessagesResource
         return $this->http->requestArray('POST', "/api/sessions/{$this->http->encodeSegment($sessionId)}/messages/send-template", [], $body, $idempotencyKey);
     }
 
+    /** Send interactive buttons to an individual chat (Baileys only). @return array<string,mixed> */
+    public function sendInteractive(string $sessionId, array $body, ?string $idempotencyKey = null): array
+    {
+        return $this->http->requestArray('POST', "/api/sessions/{$this->http->encodeSegment($sessionId)}/messages/send-interactive", [], HttpExecutor::lists($body, 'buttons'), $idempotencyKey);
+    }
+
     /**
      * Send a native WhatsApp poll (2–12 options).
      *

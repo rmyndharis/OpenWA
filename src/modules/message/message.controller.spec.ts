@@ -690,3 +690,43 @@ describe('MessageController - malformed scalar query filters', () => {
     }
   });
 });
+
+describe('MessageController - sendInteractive', () => {
+  it('accepts an authenticated-style HTTP request shape and rejects invalid buttons before the service', async () => {
+    const sendInteractive = jest.fn().mockResolvedValue({ messageId: 'fixture', timestamp: 1700000000 });
+    const moduleRef = await Test.createTestingModule({
+      controllers: [MessageController],
+      providers: [
+        { provide: MessageService, useValue: { sendInteractive } },
+        { provide: BulkMessageService, useValue: {} },
+        ChatScopeService,
+        { provide: SendIdempotencyService, useValue: {} },
+      ],
+    }).compile();
+    const app = moduleRef.createNestApplication();
+    applyGlobalValidation(app);
+    await app.init();
+    try {
+      const payload = {
+        chatId: '212600000000@c.us',
+        text: 'Code DEMO123',
+        buttons: [
+          { type: 'cta_copy', text: 'Copy', code: 'DEMO123' },
+          { type: 'quick_reply', text: 'Not requested', id: 'not_requested' },
+        ],
+      };
+      await request(app.getHttpServer() as Server)
+        .post('/api/sessions/s1/messages/send-interactive')
+        .send(payload)
+        .expect(201);
+      expect(sendInteractive).toHaveBeenCalledWith('s1', expect.objectContaining(payload));
+      await request(app.getHttpServer() as Server)
+        .post('/api/sessions/s1/messages/send-interactive')
+        .send({ ...payload, buttons: [{ type: 'cta_url', text: 'Open', url: 'javascript:alert(1)' }] })
+        .expect(400);
+      expect(sendInteractive).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
+    }
+  });
+});

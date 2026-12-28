@@ -78,6 +78,11 @@ func (s *MessagesService) SendTemplate(ctx context.Context, sessionID string, bo
 	return s.send(ctx, sessionID, "send-template", body)
 }
 
+// SendInteractive sends interactive buttons to an individual chat (Baileys only).
+func (s *MessagesService) SendInteractive(ctx context.Context, sessionID string, body SendInteractiveRequest) (*MessageResponse, error) {
+	return s.send(ctx, sessionID, "send-interactive", body)
+}
+
 // SendPoll sends a native WhatsApp poll (2–12 options).
 func (s *MessagesService) SendPoll(ctx context.Context, sessionID string, body SendPollRequest) (*MessageResponse, error) {
 	return s.send(ctx, sessionID, "send-poll", body)

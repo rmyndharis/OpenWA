@@ -1,8 +1,8 @@
 /**
- * Pairing guards on top of @whiskeysockets/baileys 7.2.4's built-in companion registration
+ * Pairing guards on top of @whiskeysockets/baileys 7.3.1's built-in companion registration
  * refresh (#3020) and pre-login ACK (#2749).
  *
- * Baileys 7.2.4 already sends pre-login ACKs with `authState.creds.me?.id` and rotates
+ * Baileys 7.3.1 already sends pre-login ACKs with `authState.creds.me?.id` and rotates
  * `advSecretKey` / re-renders the current QR on `companion_reg_refresh`. Three OpenWA guards
  * remain absent upstream in `lib/Socket/socket.js`:
  * - once `creds.me` is set (a pairing code was requested, or the device is registered) the QR
@@ -60,9 +60,10 @@ const QR_FIND = String.raw`    // QR gen
                 return;
             }
             currentRef = refNode.content.toString('utf-8');
-            renderQR(currentRef);
+            // set before the QR goes out: a listener may close the socket, which clears this timer
             qrTimer = setTimeout(genPairQR, qrMs);
             qrMs = qrTimeout || 20000; // shorter subsequent qrs
+            renderQR(currentRef);
         };
         genPairQR();
     });
@@ -124,9 +125,10 @@ const QR_REPLACE = String.raw`    // ${MARKER}.
                 return;
             }
             currentRef = refNode.content.toString('utf-8');
-            renderQR(currentRef);
+            // set before the QR goes out: a listener may close the socket, which clears this timer
             qrTimer = setTimeout(genPairQR, qrMs);
             qrMs = qrTimeout || 20000; // shorter subsequent qrs
+            renderQR(currentRef);
         };
         clearTimeout(qrTimer);
         genPairQR();

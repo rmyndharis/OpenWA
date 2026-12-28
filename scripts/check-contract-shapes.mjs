@@ -148,6 +148,8 @@ const MAPPINGS = {
     SendAlbumRequest: 'SendAlbumMessageDto',
     SendMediaRequest: 'SendMediaMessageDto',
     SendPollRequest: 'SendPollDto',
+  SendInteractiveRequest: 'SendInteractiveMessageDto',
+  InteractiveButton: 'InteractiveButtonDto',
     SendProductRequest: 'SendProductDto',
     SendTemplateRequest: 'SendTemplateMessageDto',
     SendTextRequest: 'SendTextMessageDto',
@@ -229,6 +231,8 @@ const MAPPINGS = {
     Contact: 'ContactDto',
     CreatedApiKey: 'ApiKeyCreatedResponseDto',
     EngineHistoryMessage: 'ChatHistoryMessageDto',
+    InteractiveButtonPayload: 'InteractiveButtonDto',
+    SendInteractivePayload: 'SendInteractiveMessageDto',
     MessageResponse: 'MessageResponseDto',
     ParticipantPresence: 'ParticipantPresenceDto',
     ProfilePictureResponse: 'ProfilePictureResponseDto',
@@ -249,11 +253,11 @@ const MAPPINGS = {
  * not: a floor left below its mapping let that many pairs be dropped with nothing failing.
  */
 const MINIMUM_MAPPED = {
-  'sdk/javascript/src/types.ts': 130,
-  'dashboard/src/services/api.ts': 23,
-  'sdk/python/openwa/types.py': 141,
-  'sdk/go': 146,
-  'sdk/java': 147,
+  'sdk/javascript/src/types.ts': 132,
+  'dashboard/src/services/api.ts': 25,
+  'sdk/python/openwa/types.py': 143,
+  'sdk/go': 148,
+  'sdk/java': 149,
 };
 
 /** Known drift, deliberately not gated yet — each line is a to-adjudicate follow-up. */
@@ -452,6 +456,8 @@ const PYTHON_MAPPING = {
   SendAlbumRequest: 'SendAlbumMessageDto',
   SendMediaRequest: 'SendMediaMessageDto',
   SendPollRequest: 'SendPollDto',
+  SendInteractiveRequest: 'SendInteractiveMessageDto',
+  InteractiveButton: 'InteractiveButtonDto',
   SendProductRequest: 'SendProductDto',
   SendTemplateRequest: 'SendTemplateMessageDto',
   SendTextRequest: 'SendTextMessageDto',
@@ -600,6 +606,8 @@ const GO_MAPPING = {
   SendAlbumRequest: 'SendAlbumMessageDto',
   SendMediaRequest: 'SendMediaMessageDto',
   SendPollRequest: 'SendPollDto',
+  SendInteractiveRequest: 'SendInteractiveMessageDto',
+  InteractiveButton: 'InteractiveButtonDto',
   SendProductRequest: 'SendProductDto',
   SendTemplateRequest: 'SendTemplateMessageDto',
   SendTextRequest: 'SendTextMessageDto',
@@ -752,6 +760,8 @@ const JAVA_MAPPING = {
   SendAlbumRequest: 'SendAlbumMessageDto',
   SendMediaRequest: 'SendMediaMessageDto',
   SendPollRequest: 'SendPollDto',
+  SendInteractiveRequest: 'SendInteractiveMessageDto',
+  InteractiveButton: 'InteractiveButtonDto',
   SendProductRequest: 'SendProductDto',
   SendTemplateRequest: 'SendTemplateMessageDto',
   SendTextRequest: 'SendTextMessageDto',

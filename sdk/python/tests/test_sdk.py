@@ -37,6 +37,7 @@ from openwa.types import (
     SendAudioRequest,
     SendContactRequest,
     SendLocationRequest,
+    SendInteractiveRequest,
     SendMediaRequest,
     SendPollRequest,
     SendTemplateRequest,
@@ -1553,6 +1554,14 @@ class TestMessages:
         backend = MockBackend().on("POST", "/send-text", body={"messageId": "m1", "timestamp": 1})
         make_client(backend).messages.send_text("s1", {"chatId": "g@g.us", "text": "hi @628123", "mentions": ["628123@c.us"]})
         assert backend.last_call.body == {"chatId": "g@g.us", "text": "hi @628123", "mentions": ["628123@c.us"]}
+
+    def test_send_interactive_uses_dedicated_path(self):
+        backend = MockBackend().on("POST", "/send-interactive", body={"messageId": "m2", "timestamp": 2})
+        body: SendInteractiveRequest = {"chatId": "a@c.us", "text": "Confirm?", "buttons": [{"type": "quick_reply", "id": "yes", "text": "Yes"}]}
+        result = make_client(backend).messages.send_interactive("s1", body)
+        assert backend.last_call.url == "http://localhost:2785/api/sessions/s1/messages/send-interactive"
+        assert backend.last_call.body == body
+        assert result["messageId"] == "m2"
 
     def test_send_poll_uses_send_poll_path(self):
         backend = MockBackend().on("POST", "/send-poll", body={"messageId": "m2", "timestamp": 2})

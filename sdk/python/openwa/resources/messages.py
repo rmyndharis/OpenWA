@@ -39,6 +39,7 @@ from ..types import (
     SendAudioRequest,
     SendMediaRequest,
     SendPollRequest,
+    SendInteractiveRequest,
     SendTemplateRequest,
     SendTextRequest,
     StoreMessageMediaResponse,
@@ -95,6 +96,10 @@ class MessagesResource:
 
     def send_template(self, session_id: str, body: SendTemplateRequest, *, idempotency_key: str | None = None) -> MessageResponse:
         return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/messages/send-template", body=body, idempotency_key=idempotency_key)
+
+    def send_interactive(self, session_id: str, body: SendInteractiveRequest, *, idempotency_key: str | None = None) -> MessageResponse:
+        """Send interactive reply, copy or URL controls (Baileys only)."""
+        return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/messages/send-interactive", body=body, idempotency_key=idempotency_key)
 
     def send_poll(self, session_id: str, body: SendPollRequest, *, idempotency_key: str | None = None) -> MessageResponse:
         """Send a native WhatsApp poll (2–12 options)."""

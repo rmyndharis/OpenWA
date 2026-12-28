@@ -34,6 +34,8 @@ import com.rmyndharis.openwa.model.SendAlbumRequest;
 import com.rmyndharis.openwa.model.SendMediaRequest;
 import com.rmyndharis.openwa.model.SendAudioRequest;
 import com.rmyndharis.openwa.model.SendPollRequest;
+import com.rmyndharis.openwa.model.SendInteractiveRequest;
+import com.rmyndharis.openwa.model.InteractiveButton;
 import com.rmyndharis.openwa.model.SendTemplateRequest;
 import com.rmyndharis.openwa.model.SendTextRequest;
 import com.rmyndharis.openwa.model.StarMessageRequest;
@@ -188,6 +190,16 @@ class MessagesResourceTest {
                 .mentions(List.of("628123@c.us"))
                 .build());
         assertTrue(tx.lastRequest().body().contains("\"mentions\":[\"628123@c.us\"]"));
+    }
+
+    @Test
+    void sendInteractiveResolvesToDedicatedPath() {
+        tx.respond(200, MSG);
+        client.messages.sendInteractive("s", new SendInteractiveRequest("628@c.us", "Confirm?", List.of(InteractiveButton.reply("Yes", "yes"))));
+        assertEquals("http://h/api/sessions/s/messages/send-interactive", tx.lastRequest().url());
+        assertEquals(HttpMethod.POST, tx.lastRequest().method());
+        assertTrue(tx.lastRequest().body().contains("\"type\":\"quick_reply\""));
+        assertTrue(tx.lastRequest().body().contains("\"id\":\"yes\""));
     }
 
     @Test

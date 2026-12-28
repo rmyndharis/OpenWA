@@ -458,6 +458,12 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     evidence:
       'wwjs 1.34.8 builds no album header or media association (0 hits for albumMessage in src/ and index.d.ts); baileys sendMessage({ album: { expectedImageCount, expectedVideoCount } }) sends the header, and a photo sent with albumParentKey (Types/Message.d.ts) gets a MEDIA_ALBUM messageAssociation to it (Utils/messages.js)',
   },
+  sendInteractiveMessage: {
+    wwjs: { status: 'not-available', rootCause: 'library-limitation' },
+    baileys: { status: 'supported' },
+    evidence:
+      'Baileys sendMessage({interactive:{body,nativeFlow}}), Types/Interactive.d.ts NativeFlowButton and LimitedTimeOfferOptions (7.3.1); whatsapp-web.js has no reliable outbound interactive button path. Actual client rendering varies; live delivery is not claimed.',
+  },
   clickButton: {
     wwjs: { status: 'not-available', rootCause: 'library-limitation' },
     baileys: { status: 'supported' },

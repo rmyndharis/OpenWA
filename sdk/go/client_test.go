@@ -2110,7 +2110,7 @@ func TestDoSendsTheMethodInUpperCase(t *testing.T) {
 func TestSendIdempotencyKey(t *testing.T) {
 	rt := &recordTransport{status: 200, body: `{"messageId":"m","timestamp":1}`}
 	c := newTestClient(t, rt, WithHeader("idempotency-key", "default"))
-	for _, segment := range []string{"send-text", "send-image", "send-video", "send-audio", "send-document", "send-sticker", "send-location", "send-contact", "send-template", "send-poll", "reply", "click-button", "forward"} {
+	for _, segment := range []string{"send-text", "send-image", "send-video", "send-audio", "send-document", "send-sticker", "send-location", "send-contact", "send-template", "send-interactive", "send-poll", "reply", "click-button", "forward"} {
 		ctx := WithIdempotencyKey(context.Background(), segment)
 		if _, err := c.Messages.send(ctx, "s", segment, map[string]string{"chatId": "x"}); err != nil {
 			t.Fatal(err)

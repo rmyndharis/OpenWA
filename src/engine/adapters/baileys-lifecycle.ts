@@ -831,7 +831,7 @@ export class BaileysLifecycle {
         // send (a product card image) and the catalog changes.
         // Without it they leave direct from the host IP even on a proxied session. `{}` is Baileys' own
         // default for the key, and is what an unproxied session gets.
-        options: (fetchDispatcher ? { dispatcher: fetchDispatcher } : {}) as RequestInit,
+        options: fetchDispatcher ? { dispatcher: fetchDispatcher } : {},
         // Enable the initial sync. Baileys defaults `shouldSyncHistoryMessage` to `() => !!syncFullHistory`,
         // so leaving both unset disables ALL history + app-state sync - no contacts, chats, recent history,
         // or lid->phone mappings ever arrive (the address-book app-state sync only runs once history sync is
