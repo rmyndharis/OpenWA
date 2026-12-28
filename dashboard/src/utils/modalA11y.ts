@@ -201,10 +201,12 @@ function keepFocusNear(doc: Document, trigger: HTMLElement, { area, ancestors, n
         control.textContent === trigger.textContent,
     );
     // The row is gone once what is left around the button holds that of another row. Else it was the button alone that
-    // was taken away, or the block it is in, and the focus stays in the row.
-    const left = ancestors.find(element => element.isConnected);
-    const rowGone = same.some(control => left?.contains(control));
-    for (const control of rowGone ? [...same, ...nearest] : nearest) {
+    // was taken away, or the block it is in, and the focus stays in the row: with what is left around the button, from
+    // the inside out.
+    const left = ancestors.filter(element => element.isConnected);
+    const rowGone = same.some(control => left[0]?.contains(control));
+    const around = left.flatMap(element => nearest.filter(control => element.contains(control)));
+    for (const control of rowGone ? [...same, ...nearest] : around) {
       // The row is gone from under a pointer as well, and the page stays where it is for it.
       control.focus({ preventScroll: true });
       if (doc.activeElement === control) return;

@@ -37,6 +37,7 @@ function Page() {
   const [rows, setRows] = useState(['a', 'b', 'c']);
   const [linked, setLinked] = useState(['a', 'b', 'c']);
   const [waiting, setWaiting] = useState(['a', 'b', 'c']);
+  const [stuck, setStuck] = useState(['a', 'b', 'c']);
   const [target, setTarget] = useState<{ row: string; act: string } | null>(null);
   const [secret, setSecret] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -56,6 +57,7 @@ function Page() {
   const confirm = () => {
     if (target?.act === 'Unlink') setLinked(current => current.filter(row => row !== target.row));
     if (target?.act === 'Scan') setWaiting(current => current.filter(row => row !== target.row));
+    if (target?.act === 'Kill') setStuck(current => current.filter(row => row !== target.row));
     if (target?.act === 'Renew') setSecret(true);
     setTarget(null);
   };
@@ -75,6 +77,8 @@ function Page() {
           action(row, 'Renew'),
           linked.includes(row) && action(row, 'Unlink'),
           action(row, 'Delete'),
+          // The last in the row, in a block of its own.
+          stuck.includes(row) && h('span', { key: 'stuck' }, action(row, 'Kill')),
         ),
       ),
     ),
@@ -198,6 +202,10 @@ test('a button that leaves its row hands the focus to the next one in it, not to
   open('Scan b');
   await rtl.act(async () => rtl.fireEvent.click(button('Confirm')));
   assert.equal(focused(), 'Test b');
+  // Behind the last one of a row comes the row after it.
+  open('Kill b');
+  await rtl.act(async () => rtl.fireEvent.click(button('Confirm')));
+  assert.equal(focused(), 'Delete b');
 });
 
 test('a dialog that follows on the first does not lose the button both came from', async () => {
