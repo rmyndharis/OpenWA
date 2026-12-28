@@ -345,10 +345,11 @@ export function useChatScrollPosition(
   );
 
   // Remember where the reader is in a chat, by the one rule every writer of the map follows: at the bottom is a
-  // state, not an offset, because the thread keeps growing under a reader who follows it.
-  const rememberPosition = useCallback((chatId: string, el: HTMLDivElement) => {
+  // state, not an offset, because the thread keeps growing under a reader who follows it. `place` is where they are, when
+  // that has just been read: it takes the box of every row.
+  const rememberPosition = useCallback((chatId: string, el: HTMLDivElement, place: ScrollAnchor | null = null) => {
     if (isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight)) scrollMap.current.delete(chatId);
-    else scrollMap.current.set(chatId, readingAnchor(el));
+    else scrollMap.current.set(chatId, place ?? readingAnchor(el));
   }, []);
 
   // Holds the reader through the media whose load arrived since this last ran (see onMediaLoad's third branch): sorted by
@@ -421,10 +422,11 @@ export function useChatScrollPosition(
       pendingRestoreRef.current = null;
       const atBottom = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
       pinnedRef.current = atBottom;
-      const visibleChatId = prevChatIdRef.current;
-      if (visibleChatId && loadedRef.current) rememberPosition(visibleChatId, el);
       // With older rows due, the landing holds the reader where they are now, not where they were when it began.
-      if (awaitingOlderRowsRef.current) onOlderMessagesRequested();
+      const due = awaitingOlderRowsRef.current;
+      if (due) onOlderMessagesRequested();
+      const visibleChatId = prevChatIdRef.current;
+      if (visibleChatId && loadedRef.current) rememberPosition(visibleChatId, el, due ? olderAnchorRef.current : null);
     };
     el.addEventListener('scroll', onScroll, { passive: true });
     return () => el.removeEventListener('scroll', onScroll);
