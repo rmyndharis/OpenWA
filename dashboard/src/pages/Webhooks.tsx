@@ -13,7 +13,7 @@ import {
   Filter,
   X,
 } from 'lucide-react';
-import { webhookApi, type Webhook, type WebhookFilters } from '../services/api';
+import { webhookApi, type UpdateWebhookRequest, type Webhook, type WebhookFilters } from '../services/api';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { availableEventNames } from '../utils/webhookEvents';
 import { conditionSummary } from '../utils/enumLabels';
@@ -232,12 +232,19 @@ export function Webhooks() {
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ sessionId: string; id: string; url: string } | null>(null);
-  const [editWebhook, setEditWebhook] = useState<(Webhook & { stored: Webhook }) | null>(null);
+  // `unsure` is what a save without an answer sent.
+  const [editWebhook, setEditWebhook] = useState<(Webhook & { stored: Webhook; unsure?: UpdateWebhookRequest }) | null>(
+    null,
+  );
   // A URL and filters that are as they are stored are neither checked nor sent: a webhook can be stored with some this
-  // form would refuse, and it still has to be possible to switch it off.
-  const editUrlChanged = !!editWebhook && editWebhook.url !== editWebhook.stored.url;
+  // form would refuse, and it still has to be possible to switch it off. What a save without an answer sent can be
+  // stored by now, so it is sent again even when it was put back.
+  const editUrlChanged =
+    !!editWebhook && (editWebhook.url !== editWebhook.stored.url || editWebhook.unsure?.url !== undefined);
   const editFiltersChanged =
-    !!editWebhook && JSON.stringify(editWebhook.filters ?? null) !== JSON.stringify(editWebhook.stored.filters ?? null);
+    !!editWebhook &&
+    (JSON.stringify(editWebhook.filters ?? null) !== JSON.stringify(editWebhook.stored.filters ?? null) ||
+      editWebhook.unsure?.filters !== undefined);
   const [newWebhook, setNewWebhook] = useState<{
     url: string;
     events: string[];
@@ -405,29 +412,28 @@ export function Webhooks() {
   const handleEdit = async () => {
     if (editingRef.current || !editWebhook || !canSave) return;
     editingRef.current = true;
+    const data: UpdateWebhookRequest = {
+      ...(editUrlChanged && { url: editWebhook.url }),
+      events: editWebhook.events,
+      active: editWebhook.active,
+      // Clear message-filters if the edit removed all message events (the filter UI is hidden then).
+      ...(!supportsFilters(editWebhook.events)
+        ? { filters: null }
+        : editFiltersChanged && { filters: editWebhook.filters ?? null }),
+      // Only an explicit action touches the stored credentials: '' removes the secret, and
+      // `headers` replaces the whole stored map ({} clears it).
+      ...(editAuth.removeSecret ? { secret: '' } : editAuth.secret ? { secret: editAuth.secret } : {}),
+      ...(editAuth.replaceHeaders && editHeaders.ok ? { headers: editHeaders.headers } : {}),
+    };
     try {
-      await updateMutation.mutateAsync({
-        sessionId: editWebhook.sessionId,
-        id: editWebhook.id,
-        data: {
-          ...(editUrlChanged && { url: editWebhook.url }),
-          events: editWebhook.events,
-          active: editWebhook.active,
-          // Clear message-filters if the edit removed all message events (the filter UI is hidden then).
-          ...(!supportsFilters(editWebhook.events)
-            ? { filters: null }
-            : editFiltersChanged && { filters: editWebhook.filters ?? null }),
-          // Only an explicit action touches the stored credentials: '' removes the secret, and
-          // `headers` replaces the whole stored map ({} clears it).
-          ...(editAuth.removeSecret ? { secret: '' } : editAuth.secret ? { secret: editAuth.secret } : {}),
-          ...(editAuth.replaceHeaders && editHeaders.ok ? { headers: editHeaders.headers } : {}),
-        },
-      });
+      await updateMutation.mutateAsync({ sessionId: editWebhook.sessionId, id: editWebhook.id, data });
       setShowEditModal(false);
       setEditWebhook(null);
       setEditAuth(emptyEditAuth);
       toast.success(t('webhooks.toasts.updated'));
     } catch (err) {
+      const { status = 0 } = err as { status?: number };
+      if (status < 400 || status >= 500) setEditWebhook(prev => prev && { ...prev, unsure: data });
       toast.error(
         t('webhooks.toasts.updateFailed', {
           message: err instanceof Error ? err.message : t('common.unknownError'),

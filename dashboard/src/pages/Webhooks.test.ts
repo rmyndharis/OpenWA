@@ -19,6 +19,9 @@ let createCalls = 0;
 let updateCalls = 0;
 let createBody: Record<string, unknown> | undefined;
 let updateBody: Record<string, unknown> | undefined;
+// An update is not answered unless a test says how.
+const unanswered = () => new Promise<Response>(() => {});
+let answerUpdate = unanswered;
 // Test deliveries and deletes, recorded by path; each answers only once `releaseRequests` runs.
 let testCalls: string[] = [];
 let deleteCalls: string[] = [];
@@ -49,7 +52,7 @@ function installFetchStub(): void {
     if (init?.method === 'PUT' && path === '/api/sessions/sess-1/webhooks/w1') {
       updateCalls++;
       updateBody = JSON.parse(String(init.body));
-      return new Promise<Response>(() => {});
+      return answerUpdate();
     }
     if (init?.method === 'POST' && /^\/api\/sessions\/sess-1\/webhooks\/[^/]+\/test$/.test(path)) {
       testCalls.push(path);
@@ -104,6 +107,7 @@ afterEach(() => {
   updateCalls = 0;
   createBody = undefined;
   updateBody = undefined;
+  answerUpdate = unanswered;
   testCalls = [];
   deleteCalls = [];
   releaseRequests();
@@ -753,6 +757,44 @@ test('a webhook left without message events gives up its filters, touched or not
   await waitFor(() => assert.equal(updateCalls, 1));
   assert.deepEqual(updateBody!.events, ['session.status']);
   assert.equal(updateBody!.filters, null);
+});
+
+// The gateway can have stored what such a save sent, and the dialog would then show something else than it holds.
+test('what a save without an answer sent is sent again once it is put back, and what was refused is not', async () => {
+  const { screen, fireEvent, waitFor, cleanup } = rtl;
+  const conditions = [{ field: 'body', operator: 'contains', value: 'order' }];
+  const answers: [string, () => Promise<Response>, boolean][] = [
+    ['no answer', () => Promise.reject(new TypeError('Failed to fetch')), true],
+    ['a gateway timeout', () => Promise.resolve(jsonResponse({}, 504)), true],
+    ['a refusal', () => Promise.resolve(jsonResponse({ message: 'refused' }, 400)), false],
+  ];
+  for (const [what, answer, again] of answers) {
+    updateCalls = 0;
+    answerUpdate = answer;
+    editWebhookWith(conditions);
+    const save = await openEdit();
+    const saveAndWait = async (calls: number) => {
+      fireEvent.click(save);
+      await waitFor(() => assert.equal(updateCalls, calls));
+      await waitFor(() => assert.equal(save.disabled, false));
+    };
+    const url = screen.getByLabelText<HTMLInputElement>('URL');
+    const stored = url.value;
+    fireEvent.change(url, { target: { value: 'https://example.test/other' } });
+    fireEvent.click(screen.getByRole('button', { name: 'session.status' }));
+    fireEvent.click(screen.getByRole('button', { name: 'message.received' }));
+    await saveAndWait(1);
+    assert.equal(updateBody!.url, 'https://example.test/other');
+    assert.equal(updateBody!.filters, null);
+
+    fireEvent.change(url, { target: { value: stored } });
+    fireEvent.click(screen.getByRole('button', { name: 'message.received' }));
+    await saveAndWait(2);
+    assert.equal(updateBody!.url, again ? stored : undefined, what);
+    assert.deepEqual(updateBody!.filters, again ? { conditions } : undefined, what);
+    cleanup();
+    queryClient?.clear();
+  }
 });
 
 test('a test in flight on one webhook is not ended by a test on another', async () => {
