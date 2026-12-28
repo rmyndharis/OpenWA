@@ -1,6 +1,7 @@
 import type { Client } from 'whatsapp-web.js';
 import { WwebjsMessaging } from './wwebjs-messaging';
 import { createLogger } from '../../common/services/logger.service';
+import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
 import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
 import { type WwebjsEngineHost } from './wwebjs-host';
 
@@ -28,22 +29,24 @@ function makeMessaging() {
     getMessageById: jest.fn().mockResolvedValue(null),
     getChatById: jest.fn((id: string) => Promise.resolve({ id: { _serialized: id } })),
   };
+  const getNumberId = jest.fn();
+  const reportIfPageTransportError = jest.fn();
   const host = {
     ensureReady: jest.fn(),
     ensureNotChannelRecipient: jest.fn(),
     getClient: () => client as unknown as Client,
     logger,
     config: {},
-    getNumberId: jest.fn(),
+    getNumberId,
     capInboundMediaFor: jest.fn(),
     isPageTransportError: () => false,
-    reportIfPageTransportError: jest.fn(),
+    reportIfPageTransportError,
   } as unknown as WwebjsEngineHost;
-  return { messaging: new WwebjsMessaging(host), client };
+  return { messaging: new WwebjsMessaging(host), client, getNumberId, reportIfPageTransportError };
 }
 
-const optionsOf = (client: { sendMessage: jest.Mock }, call = 0): Record<string, unknown> => {
-  const [, , options] = client.sendMessage.mock.calls[call] as unknown[];
+const optionsOf = (client: { sendMessage: jest.Mock }): Record<string, unknown> => {
+  const [, , options] = client.sendMessage.mock.calls[0] as unknown[];
   return (options ?? {}) as Record<string, unknown>;
 };
 
@@ -268,9 +271,8 @@ describe('WwebjsMessaging — a quote rides along with every content kind', () =
     });
 
     it('is quoted by that id also in the retry after "No LID for user"', async () => {
-      const { messaging, client } = moved();
-      const host = (messaging as unknown as { host: { getNumberId: jest.Mock } }).host;
-      host.getNumberId.mockResolvedValueOnce(undefined).mockResolvedValueOnce(LID);
+      const { messaging, client, getNumberId } = moved();
+      getNumberId.mockResolvedValueOnce(undefined).mockResolvedValueOnce(LID);
       client.sendMessage.mockRejectedValueOnce(new Error('Evaluation failed: Error: No LID for user'));
 
       await expect(
@@ -292,6 +294,40 @@ describe('WwebjsMessaging — a quote rides along with every content kind', () =
         MessageNotFoundError,
       );
       expect(client.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    // The page has refused the quote by then, and nothing went out, whatever the lookup answers.
+    it.each([
+      ['the chat', 'getChatById'],
+      ['the message', 'getMessageById'],
+    ] as const)('is the 404 of one send that sent nothing when %s cannot be read', async (_what, read) => {
+      const { messaging, client, reportIfPageTransportError } = moved();
+      const failure = new Error('Evaluation failed: Error: rate-overlimit 429');
+      client[read].mockRejectedValue(failure);
+
+      const error: unknown = await messaging
+        .sendTextMessage(CHAT, 'hi', undefined, { quotedMessageId: QUOTED })
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(MessageNotFoundError);
+      expect(provesNothingSent(error)).toBe(true);
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      expect(reportIfPageTransportError).toHaveBeenCalledWith(failure, 'sendMessage');
+    });
+
+    it('keeps the answer of the second attempt, which can have left the page', async () => {
+      const { messaging, client } = moved();
+      client.sendMessage
+        .mockRejectedValueOnce(refused)
+        .mockRejectedValueOnce(new Error('Evaluation failed: Error: something else broke'));
+
+      const error: unknown = await messaging
+        .sendTextMessage(CHAT, 'hi', undefined, { quotedMessageId: QUOTED })
+        .catch((e: unknown) => e);
+
+      expect(String(error)).toContain('something else broke');
+      expect(provesNothingSent(error)).toBe(false);
+      expect(client.sendMessage).toHaveBeenCalledTimes(2);
     });
 
     // Any other failure can come after the message went out.

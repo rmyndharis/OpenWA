@@ -1098,7 +1098,8 @@ export class WwebjsMessaging {
    * A send that can quote a message. When the page does not know the quoted id, it is made once more with the id the
    * message goes by now, found as {@link findByEitherId} finds it: a row stored before WhatsApp moved the chat to the
    * lid names the phone number. A send can quote a message of another chat, so after the chat sent to it is looked for
-   * in the one its id names. The page refuses a quote before it sends, so nothing goes out twice.
+   * in the one its id names. The page refuses a quote before it sends, so nothing goes out twice, and that refusal stays
+   * the answer when the lookup finds nothing or fails.
    */
   private async sendQuoting(...[to, content, options]: Parameters<Client['sendMessage']>): Promise<Message> {
     try {
@@ -1108,7 +1109,14 @@ export class WwebjsMessaging {
       const named = SERIALIZED_MESSAGE_ID.exec(quoted)?.[2] ?? '';
       if (!isQuoteUnresolvedError(error) || !canBeEarlierId(quoted, named)) throw error;
       for (const chatId of new Set([to, named])) {
-        const { message } = await this.findByEitherId(chatId, quoted, 'sendMessage');
+        const { message } = await this.findByEitherId(chatId, quoted, 'sendMessage').catch((failure: unknown) => {
+          this.host.reportIfPageTransportError(failure, 'sendMessage');
+          this.host.logger.warn('Could not look for a quoted message by the id it goes by now', {
+            sessionId: this.host.config.sessionId,
+            error: String(failure),
+          });
+          return { message: undefined };
+        });
         if (message) {
           return this.client().sendMessage(to, content, { ...options, quotedMessageId: readWid(message.id) });
         }
