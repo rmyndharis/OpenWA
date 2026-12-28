@@ -1052,12 +1052,18 @@
         "processing": "Procesando",
         "completed": "Completado",
         "cancelled": "Cancelado",
-        "failed": "Fallido"
+        "failed": "Fallido",
+        "sent": "Enviado",
+        "notSent": "No enviado"
       },
       "progress": "Enviados {{sent}} de {{total}} · {{failed}} fallidos · {{pending}} pendientes",
+      "progressEnded": "Enviados {{sent}} de {{total}} · {{failed}} fallidos · {{notSent}} no enviados",
       "cancel": "Cancelar lote",
       "cancelling": "Cancelando...",
-      "progressUnavailable": "La consulta de progreso en tiempo real requiere el permiso messages:read."
+      "progressUnavailable": "La consulta de progreso en tiempo real requiere el permiso messages:read.",
+      "results": "Resultados por destinatario",
+      "recipient": "Destinatario",
+      "copyFailedRecipients": "Copiar los destinatarios fallidos"
     },
     "uncertainLabel": "Resultado incierto",
     "sendUncertain": "Resultado incierto. Revisa el chat antes de reenviar."

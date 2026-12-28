@@ -1096,12 +1096,18 @@
         "processing": "处理中",
         "completed": "已完成",
         "cancelled": "已取消",
-        "failed": "失败"
+        "failed": "失败",
+        "sent": "已发送",
+        "notSent": "未发送"
       },
       "progress": "已发送 {{sent}}/{{total}} · {{failed}} 失败 · {{pending}} 待发送",
+      "progressEnded": "已发送 {{sent}}/{{total}} · {{failed}} 失败 · {{notSent}} 未发送",
       "cancel": "取消批次",
       "cancelling": "取消中...",
-      "progressUnavailable": "实时进度轮询需要 messages:read 权限。"
+      "progressUnavailable": "实时进度轮询需要 messages:read 权限。",
+      "results": "每位接收者的结果",
+      "recipient": "接收者",
+      "copyFailedRecipients": "复制发送失败的接收者"
     },
     "uncertainLabel": "结果不确定",
     "sendUncertain": "发送结果不确定。重新发送前请先检查聊天记录。"

@@ -1121,12 +1121,18 @@
         "processing": "قيد المعالجة",
         "completed": "مكتمل",
         "cancelled": "ملغى",
-        "failed": "فشل"
+        "failed": "فشل",
+        "sent": "تم الإرسال",
+        "notSent": "لم تُرسل"
       },
       "progress": "أُرسلت {{sent}} من {{total}} · فشل {{failed}} · بالانتظار {{pending}}",
+      "progressEnded": "أُرسلت {{sent}} من {{total}} · فشل {{failed}} · لم تُرسل {{notSent}}",
       "cancel": "إلغاء الدفعة",
       "cancelling": "جارٍ الإلغاء...",
-      "progressUnavailable": "متابعة التقدم مباشرة تتطلب صلاحية messages:read."
+      "progressUnavailable": "متابعة التقدم مباشرة تتطلب صلاحية messages:read.",
+      "results": "النتائج لكل مستلم",
+      "recipient": "المستلم",
+      "copyFailedRecipients": "نسخ المستلمين الذين فشل الإرسال إليهم"
     },
     "uncertainLabel": "النتيجة غير مؤكدة",
     "sendUncertain": "لا يُعرف إن كانت الرسالة أُرسلت. راجع المحادثة قبل إعادة الإرسال."

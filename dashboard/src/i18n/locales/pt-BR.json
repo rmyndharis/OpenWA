@@ -1052,12 +1052,18 @@
         "processing": "Processando",
         "completed": "Concluído",
         "cancelled": "Cancelado",
-        "failed": "Falhou"
+        "failed": "Falhou",
+        "sent": "Enviado",
+        "notSent": "Não enviado"
       },
       "progress": "Enviadas {{sent}} de {{total}} · {{failed}} falharam · {{pending}} pendentes",
+      "progressEnded": "Enviadas {{sent}} de {{total}} · {{failed}} falharam · {{notSent}} não enviadas",
       "cancel": "Cancelar lote",
       "cancelling": "Cancelando...",
-      "progressUnavailable": "O acompanhamento de progresso em tempo real requer a permissão messages:read."
+      "progressUnavailable": "O acompanhamento de progresso em tempo real requer a permissão messages:read.",
+      "results": "Resultados por destinatário",
+      "recipient": "Destinatário",
+      "copyFailedRecipients": "Copiar os destinatários que falharam"
     },
     "uncertainLabel": "Resultado incerto",
     "sendUncertain": "Resultado incerto. Verifique a conversa antes de reenviar."

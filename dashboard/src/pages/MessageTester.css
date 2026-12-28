@@ -549,7 +549,8 @@
   color: var(--info);
 }
 
-.message-tester .batch-badge.completed {
+.message-tester .batch-badge.completed,
+.message-tester .batch-badge.sent {
   background: rgba(37, 211, 102, 0.12);
   color: var(--primary-text);
 }
@@ -559,7 +560,8 @@
   color: var(--error-text);
 }
 
-.message-tester .batch-badge.cancelled {
+.message-tester .batch-badge.cancelled,
+.message-tester .batch-badge.notSent {
   background: rgba(100, 116, 139, 0.12);
   color: var(--text-secondary);
 }
@@ -581,6 +583,80 @@
   margin-top: 0.5rem;
   font-size: 0.8125rem;
   color: var(--text-secondary);
+}
+
+/* A batch holds at most 100 recipients, so the list scrolls inside the panel instead of paging. */
+.message-tester .batch-results {
+  max-height: 60vh;
+  margin-block: 0.75rem;
+  overflow: auto;
+  background: var(--bg-white);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+/* Always in sight, so a list that is cut between two rows still shows that it goes on. */
+.message-tester .batch-results::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.message-tester .batch-results::-webkit-scrollbar-thumb {
+  background: var(--text-muted);
+  border-radius: 3px;
+}
+
+.message-tester .batch-results table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.message-tester .batch-results th,
+.message-tester .batch-results td {
+  padding: 0.5rem;
+  text-align: start;
+  vertical-align: top;
+  color: var(--text-primary);
+}
+
+.message-tester .batch-results th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-light);
+  color: var(--text-secondary);
+}
+
+.message-tester .batch-results tbody tr {
+  border-top: 1px solid var(--border);
+}
+
+.message-tester .batch-results code,
+.message-tester .batch-results bdi,
+.message-tester .batch-results .batch-badge {
+  white-space: nowrap;
+}
+
+/* The gap is the badge's, because a bdi takes its own direction and so would its inline margin. As a block of its own
+   the badge lets the line break before a time that does not fit. */
+.message-tester .batch-results .batch-badge {
+  display: inline-block;
+  margin-inline-end: 0.5rem;
+}
+
+.message-tester .batch-results bdi {
+  color: var(--text-secondary);
+}
+
+.message-tester .batch-row-error {
+  display: block;
+  margin-top: 0.25rem;
+  color: var(--error-text);
+  overflow-wrap: anywhere;
+}
+
+.message-tester .batch-row-uncertain {
+  color: var(--warning-text);
 }
 
 .message-tester .batch-cancel-btn {
@@ -665,7 +741,8 @@
   min-width: 0;
 }
 
-/* Forced colours drop fills: a toggle that is on draws a heavy frame and the send button a frame. */
+/* Forced colours drop fills: a toggle that is on draws a heavy frame, the send button a frame, and the thumb of a
+   scrollbar takes a system colour. */
 @media (forced-colors: active) {
   .message-tester .toggle-group button.active,
   .message-tester .toggle-group.toggle-group-wrap button.active {
@@ -674,5 +751,9 @@
 
   .message-tester .send-btn {
     border: 1px solid ButtonText;
+  }
+
+  .message-tester .batch-results::-webkit-scrollbar-thumb {
+    background: CanvasText;
   }
 }

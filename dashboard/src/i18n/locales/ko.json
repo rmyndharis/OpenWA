@@ -1096,12 +1096,18 @@
         "processing": "처리 중",
         "completed": "완료됨",
         "cancelled": "취소됨",
-        "failed": "실패"
+        "failed": "실패",
+        "sent": "전송됨",
+        "notSent": "보내지 않음"
       },
       "progress": "{{total}}개 중 {{sent}}개 전송됨 · {{failed}}개 실패 · {{pending}}개 대기 중",
+      "progressEnded": "{{total}}개 중 {{sent}}개 전송됨 · {{failed}}개 실패 · {{notSent}}개 보내지 않음",
       "cancel": "배치 취소",
       "cancelling": "취소 중...",
-      "progressUnavailable": "실시간 진행률 폴링에는 messages:read 권한이 필요합니다."
+      "progressUnavailable": "실시간 진행률 폴링에는 messages:read 권한이 필요합니다.",
+      "results": "수신자별 결과",
+      "recipient": "수신자",
+      "copyFailedRecipients": "전송에 실패한 수신자 복사"
     },
     "uncertainLabel": "결과 불확실",
     "sendUncertain": "전송 결과가 불확실합니다. 다시 보내기 전에 채팅을 확인하세요."

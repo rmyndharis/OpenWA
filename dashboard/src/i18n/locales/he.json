@@ -1109,12 +1109,18 @@
         "processing": "מעבד",
         "completed": "הושלם",
         "cancelled": "בוטל",
-        "failed": "נכשל"
+        "failed": "נכשל",
+        "sent": "נשלח",
+        "notSent": "לא נשלח"
       },
       "progress": "נשלחו {{sent}} מתוך {{total}} · {{failed}} נכשלו · {{pending}} ממתינים",
+      "progressEnded": "נשלחו {{sent}} מתוך {{total}} · {{failed}} נכשלו · {{notSent}} לא נשלחו",
       "cancel": "ביטול אצווה",
       "cancelling": "מבטל...",
-      "progressUnavailable": "מעקב התקדמות חי דורש את ההרשאה messages:read."
+      "progressUnavailable": "מעקב התקדמות חי דורש את ההרשאה messages:read.",
+      "results": "תוצאות לפי נמען",
+      "recipient": "נמען",
+      "copyFailedRecipients": "העתקת הנמענים שהשליחה אליהם נכשלה"
     },
     "uncertainLabel": "תוצאה לא ודאית",
     "sendUncertain": "התוצאה אינה ודאית. בדוק את הצ׳אט לפני שליחה חוזרת."

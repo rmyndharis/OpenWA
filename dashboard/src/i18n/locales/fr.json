@@ -1102,12 +1102,18 @@
         "processing": "En cours",
         "completed": "Terminé",
         "cancelled": "Annulé",
-        "failed": "Échoué"
+        "failed": "Échoué",
+        "sent": "Envoyé",
+        "notSent": "Non envoyé"
       },
       "progress": "Envoyés {{sent}} sur {{total}} · {{failed}} échoués · {{pending}} en attente",
+      "progressEnded": "Envoyés {{sent}} sur {{total}} · {{failed}} échoués · {{notSent}} non envoyés",
       "cancel": "Annuler le lot",
       "cancelling": "Annulation...",
-      "progressUnavailable": "Le suivi de progression en direct nécessite l'autorisation messages:read."
+      "progressUnavailable": "Le suivi de progression en direct nécessite l'autorisation messages:read.",
+      "results": "Résultats par destinataire",
+      "recipient": "Destinataire",
+      "copyFailedRecipients": "Copier les destinataires en échec"
     },
     "uncertainLabel": "Résultat incertain",
     "sendUncertain": "Résultat incertain. Vérifiez la discussion avant de renvoyer."

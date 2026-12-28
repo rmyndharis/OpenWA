@@ -1096,12 +1096,18 @@
         "processing": "Memproses",
         "completed": "Selesai",
         "cancelled": "Dibatalkan",
-        "failed": "Gagal"
+        "failed": "Gagal",
+        "sent": "Terkirim",
+        "notSent": "Tidak terkirim"
       },
       "progress": "Terkirim {{sent}} dari {{total}} · {{failed}} gagal · {{pending}} menunggu",
+      "progressEnded": "Terkirim {{sent}} dari {{total}} · {{failed}} gagal · {{notSent}} tidak terkirim",
       "cancel": "Batalkan Batch",
       "cancelling": "Membatalkan...",
-      "progressUnavailable": "Pemantauan progres langsung memerlukan izin messages:read."
+      "progressUnavailable": "Pemantauan progres langsung memerlukan izin messages:read.",
+      "results": "Hasil per penerima",
+      "recipient": "Penerima",
+      "copyFailedRecipients": "Salin penerima yang gagal"
     },
     "uncertainLabel": "Hasil Tidak Pasti",
     "sendUncertain": "Hasil tidak pasti. Periksa chat sebelum mengirim ulang."

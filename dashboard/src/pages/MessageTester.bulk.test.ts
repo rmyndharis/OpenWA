@@ -1,6 +1,6 @@
 // The Message Tester's bulk mode against a stand-in gateway, on the MessageTester.test.ts harness.
 import '../test-helpers/register-hooks.ts';
-import { test, before, afterEach } from 'node:test';
+import { test, before, afterEach, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -52,8 +52,45 @@ const ORDER_READY = 'Hello\n\nHi {{name}},\nyour order is ready.\n\nThe shop';
 const CLOSED_FRIDAY = 'We are closed on Friday.';
 const FILL_IN = "Fill in the template's placeholders before sending.";
 
-/** Two ready sessions, templates on the first, and the bulk routes. `requests` lists every call but the session list, as `METHOD path`. */
-function stubGateway(routes: { sendBulk?: (body: BulkBody) => Answer; templates?: Answer } = {}): {
+interface Result {
+  chatId: string;
+  status: 'sent' | 'failed';
+  sentAt?: string;
+  error?: { code: string; message: string };
+}
+
+const sentTo = (chatId: string, sentAt = '2026-12-27T08:15:30.000Z'): Result => ({ chatId, status: 'sent', sentAt });
+const failedFor = (chatId: string, error: string): Result => ({
+  chatId,
+  status: 'failed',
+  error: { code: 'SEND_FAILED', message: error },
+});
+
+/**
+ * A batch as its status route answers it: a result only for a recipient that was tried, in the order of the batch.
+ * The counts of the answer are those of `counted`, for a read that finds a result written and not yet counted.
+ */
+function batch(status: string, total: number, results: Result[], counted = results): Answer {
+  const sent = counted.filter(result => result.status === 'sent').length;
+  const untried = total - counted.length;
+  const cancelled = status === 'cancelled' ? untried : 0;
+  return {
+    body: {
+      status,
+      progress: { total, sent, failed: counted.length - sent, pending: untried - cancelled, cancelled },
+      results,
+    },
+  };
+}
+
+/**
+ * Two ready sessions, templates on the first, and the bulk routes. The batch route gives the answers of `batch` in
+ * turn and repeats the last, and a cancel answers its counts without the results. `requests` lists every call but the
+ * session list, as `METHOD path`.
+ */
+function stubGateway(
+  routes: { sendBulk?: (body: BulkBody) => Answer; templates?: Answer; batch?: Answer[]; cancel?: Answer } = {},
+): {
   bodies: BulkBody[];
   requests: string[];
 } {
@@ -76,6 +113,14 @@ function stubGateway(routes: { sendBulk?: (body: BulkBody) => Answer; templates?
       const body = JSON.parse(String(init?.body)) as BulkBody;
       bodies.push(body);
       return Promise.resolve(json((routes.sendBulk ?? accepted)(body)));
+    }
+    if (path.startsWith('/s1/messages/batch/')) {
+      const [, , , , batchId, cancel] = path.split('/');
+      const answers = cancel ? [routes.cancel!] : routes.batch!;
+      const { status, body } = answers.length > 1 ? answers.shift()! : answers[0];
+      return Promise.resolve(
+        json({ status, body: { batchId, ...(body as object), ...(cancel && { results: undefined }) } }),
+      );
     }
     if (path === '/s1/templates') return Promise.resolve(json(routes.templates ?? { body: TEMPLATES }));
     return Promise.resolve(json({ body: [] }));
@@ -289,4 +334,270 @@ test('a session without templates says so', async () => {
   stubGateway({ templates: { body: [] } });
   await renderBulk();
   await rtl.screen.findByRole('option', { name: 'No templates saved' });
+});
+
+const batchReads = (requests: string[]) => requests.filter(request => request.startsWith('GET /s1/messages/batch/'));
+const progressLine = () => document.querySelector('.batch-progress-line')?.textContent;
+const timeOf = (iso: string) => new Date(iso).toLocaleTimeString();
+
+/** The results table row by row: the recipient, then everything its status cell says. */
+const rows = () =>
+  Array.from(document.querySelectorAll('.batch-results tbody tr'), row =>
+    Array.from(row.querySelectorAll('td'), cell => cell.textContent),
+  );
+
+/** Send to `chatIds` with the 2 s status poll run by hand: `poll()` lets one interval pass and its read land. */
+async function sendBatch(t: TestContext, gateway: ReturnType<typeof stubGateway>, chatIds: string[]) {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  type(recipients(), chatIds.join('\n'));
+  type(message(), 'hi');
+  await send(gateway.bodies, gateway.bodies.length + 1);
+  await rtl.screen.findByRole('button', { name: 'Cancel Batch' });
+  return {
+    poll: () =>
+      rtl.act(async () => {
+        t.mock.timers.tick(2_000);
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }),
+  };
+}
+
+const [ANN, BEN, CAT, DAN] = [1, 2, 3, 4].map(n => `1555000000${n}@c.us`);
+
+test('every recipient is listed with its result, and the list stays once the batch has ended', async t => {
+  const gateway = stubGateway({
+    batch: [
+      batch('processing', 3, [sentTo(ANN)]),
+      batch('completed', 3, [sentTo(ANN), failedFor(BEN, 'This number is not on WhatsApp'), sentTo(CAT)]),
+    ],
+  });
+  await renderBulk();
+  const { poll } = await sendBatch(t, gateway, [ANN, BEN, CAT]);
+  assert.deepEqual(rows(), [], 'nothing is known about a recipient before the first answer');
+
+  // The list is the batch's own, whatever the box holds by now.
+  type(recipients(), '15559999999');
+  await poll();
+  const time = timeOf('2026-12-27T08:15:30.000Z');
+  assert.deepEqual(rows(), [
+    [ANN, `Sent${time}`],
+    [BEN, 'Pending'],
+    [CAT, 'Pending'],
+  ]);
+  assert.equal(progressLine(), 'Sent 1 of 3 · 0 failed · 2 pending');
+
+  await poll();
+  await poll();
+  assert.deepEqual(rows(), [
+    [ANN, `Sent${time}`],
+    [BEN, 'FailedThis number is not on WhatsApp'],
+    [CAT, `Sent${time}`],
+  ]);
+  assert.equal(batchReads(gateway.requests).length, 2, 'the reads went on after the batch had ended');
+});
+
+test('a batch whose first answer was lost is listed once the resend finds it', async t => {
+  let sends = 0;
+  const gateway = stubGateway({
+    sendBulk: ({ batchId }) =>
+      ++sends === 1
+        ? { status: 504, body: { message: 'Gateway Timeout' } }
+        : { status: 400, body: { message: `Batch ID '${batchId}' already exists` } },
+    batch: [batch('processing', 2, [sentTo(ANN)])],
+  });
+  await renderBulk();
+  type(recipients(), [ANN, BEN].join('\n'));
+  type(message(), 'hi');
+  await send(gateway.bodies, 1);
+  await rtl.screen.findByText('Outcome Uncertain');
+
+  const { poll } = await sendBatch(t, gateway, [ANN, BEN]);
+  await poll();
+  assert.equal(gateway.bodies[1].batchId, gateway.bodies[0].batchId);
+  assert.deepEqual(rows(), [
+    [ANN, `Sent${timeOf('2026-12-27T08:15:30.000Z')}`],
+    [BEN, 'Pending'],
+  ]);
+});
+
+test('a batch that stopped at an error lists the others as not sent', async t => {
+  const gateway = stubGateway({
+    batch: [batch('failed', 4, [sentTo(ANN), failedFor(BEN, 'Send refused')])],
+  });
+  await renderBulk();
+  toggle('Stop at the first failed message');
+  const { poll } = await sendBatch(t, gateway, [ANN, BEN, CAT, DAN]);
+  // The option is the batch's own, whatever the form says by now.
+  toggle('Stop at the first failed message');
+  await poll();
+  assert.deepEqual(
+    rows().map(([, status]) => status),
+    [`Sent${timeOf('2026-12-27T08:15:30.000Z')}`, 'FailedSend refused', 'Not sent', 'Not sent'],
+  );
+  assert.equal(progressLine(), 'Sent 1 of 4 · 1 failed · 2 not sent');
+});
+
+// A restart of the gateway ends a running batch as failed, and the message it was at by then may have gone out.
+for (const [when, stops, result] of [
+  ['before any failure', true, sentTo(ANN)],
+  ['after a failure it was to go on from', false, failedFor(ANN, 'Send refused')],
+] as const) {
+  test(`a batch cut off ${when} leaves the recipient it was at uncertain`, async t => {
+    const gateway = stubGateway({ batch: [batch('failed', 3, [result])] });
+    await renderBulk();
+    if (stops) toggle('Stop at the first failed message');
+    const { poll } = await sendBatch(t, gateway, [ANN, BEN, CAT]);
+    await poll();
+    assert.deepEqual(rows().slice(1), [
+      [BEN, 'Outcome uncertain. Check the chat before resending.'],
+      [CAT, 'Not sent'],
+    ]);
+    assert.match(progressLine() ?? '', /^Sent \d of 3 · \d failed · 1 not sent$/);
+  });
+}
+
+for (const by of ['this page', 'another client']) {
+  test(`a message on its way when ${by} cancels the batch is listed as sent once it lands`, async t => {
+    const gateway = stubGateway({
+      batch: [
+        batch('processing', 3, [sentTo(ANN)]),
+        batch('cancelled', 3, [sentTo(ANN)]),
+        batch('cancelled', 3, [sentTo(ANN), sentTo(BEN)]),
+      ],
+      cancel: batch('cancelled', 3, [sentTo(ANN)]),
+    });
+    await renderBulk();
+    const { poll } = await sendBatch(t, gateway, [ANN, BEN, CAT]);
+    await poll();
+    if (by === 'this page') {
+      rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Cancel Batch' }));
+      await rtl.screen.findAllByText('Cancelled');
+    } else {
+      await poll();
+    }
+    const statuses = () => rows().map(([, status]) => status?.replace(/^Sent.+/, 'Sent'));
+    assert.deepEqual(statuses(), ['Sent', 'Cancelled', 'Cancelled']);
+    assert.equal(progressLine(), 'Sent 1 of 3 · 0 failed · 2 not sent');
+
+    await poll();
+    if (by === 'this page') await poll();
+    assert.deepEqual(statuses(), ['Sent', 'Sent', 'Cancelled']);
+    assert.equal(progressLine(), 'Sent 2 of 3 · 0 failed · 1 not sent');
+
+    for (let i = 0; i < 110; i++) await poll();
+    const settled = batchReads(gateway.requests).length;
+    await poll();
+    assert.equal(batchReads(gateway.requests).length, settled, 'a cancelled batch is read for ever');
+  });
+}
+
+test('a message that ended after the last read is not called cancelled', async t => {
+  const gateway = stubGateway({
+    batch: [batch('processing', 3, [sentTo(ANN)]), batch('cancelled', 3, [sentTo(ANN), sentTo(BEN)])],
+    cancel: batch('cancelled', 3, [sentTo(ANN), sentTo(BEN)]),
+  });
+  await renderBulk();
+  const { poll } = await sendBatch(t, gateway, [ANN, BEN, CAT]);
+  await poll();
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Cancel Batch' }));
+  await rtl.waitFor(() => assert.equal(progressLine(), 'Sent 2 of 3 · 0 failed · 1 not sent'));
+  const time = timeOf('2026-12-27T08:15:30.000Z');
+  assert.deepEqual(rows(), [
+    [ANN, `Sent${time}`],
+    [CAT, 'Cancelled'],
+  ]);
+
+  await poll();
+  assert.deepEqual(rows(), [
+    [ANN, `Sent${time}`],
+    [BEN, `Sent${time}`],
+    [CAT, 'Cancelled'],
+  ]);
+});
+
+test('a result that is not counted yet is listed once', async t => {
+  const gateway = stubGateway({
+    batch: [
+      batch('processing', 3, [sentTo(ANN), sentTo(BEN)], [sentTo(ANN)]),
+      batch('failed', 3, [sentTo(ANN), sentTo(BEN), sentTo(CAT)], [sentTo(ANN), sentTo(BEN)]),
+    ],
+  });
+  await renderBulk();
+  const { poll } = await sendBatch(t, gateway, [ANN, BEN, CAT]);
+  const time = timeOf('2026-12-27T08:15:30.000Z');
+  await poll();
+  assert.deepEqual(rows(), [
+    [ANN, `Sent${time}`],
+    [BEN, `Sent${time}`],
+    [CAT, 'Pending'],
+  ]);
+
+  // Cut off between storing the last result and counting it: nobody is left to be in doubt about.
+  await poll();
+  assert.deepEqual(rows(), [
+    [ANN, `Sent${time}`],
+    [BEN, `Sent${time}`],
+    [CAT, `Sent${time}`],
+  ]);
+});
+
+test('recipients the gateway joined into one are not lined up with its results', async t => {
+  // The second is the first on one of its devices: the gateway sends to them once and counts two, not three.
+  const device = ANN.replace('@', ':2@');
+  const gateway = stubGateway({ batch: [batch('cancelled', 2, [sentTo(ANN)])] });
+  await renderBulk();
+  const { poll } = await sendBatch(t, gateway, [ANN, device, CAT]);
+  await poll();
+  assert.deepEqual(
+    rows().map(([chatId]) => chatId),
+    [ANN],
+  );
+  assert.equal(progressLine(), 'Sent 1 of 2 · 0 failed · 1 not sent');
+});
+
+test('a key that may not read messages is shown no rows, and its cancel starts no reads', async t => {
+  const gateway = stubGateway({ cancel: batch('cancelled', 2, []) });
+  await renderBulk('operator', ['messages:read']);
+  const { poll } = await sendBatch(t, gateway, [ANN, BEN]);
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Cancel Batch' }));
+  await rtl.screen.findByText('Cancelled');
+  await poll();
+  assert.deepEqual(rows(), []);
+  assert.deepEqual(batchReads(gateway.requests), []);
+});
+
+test('the failed recipients can be copied, one per line, for the recipients box', async t => {
+  const copied: string[] = [];
+  let refuse = false;
+  Object.defineProperty(window.navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: (text: string) => {
+        if (refuse) return Promise.reject(new Error('not allowed'));
+        copied.push(text);
+        return Promise.resolve();
+      },
+    },
+  });
+  t.after(() => Reflect.deleteProperty(window.navigator, 'clipboard'));
+  const gateway = stubGateway({
+    batch: [
+      batch('processing', 4, [sentTo(ANN)]),
+      batch('completed', 4, [sentTo(ANN), failedFor(BEN, 'x'), sentTo(CAT), failedFor(DAN, 'y')]),
+    ],
+  });
+  await renderBulk();
+  const { poll } = await sendBatch(t, gateway, [ANN, BEN, CAT, DAN]);
+  await poll();
+  const name = 'Copy the failed recipients';
+  assert.equal(rtl.screen.queryByRole('button', { name }) === null, true, 'nobody has failed yet');
+
+  await poll();
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name }));
+  await rtl.screen.findByRole('button', { name: 'Copied' });
+  assert.deepEqual(copied, [`${BEN}\n${DAN}`]);
+
+  refuse = true;
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Copied' }));
+  await rtl.screen.findByRole('button', { name: 'Could not copy to clipboard' });
 });

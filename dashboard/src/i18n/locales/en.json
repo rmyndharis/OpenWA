@@ -1096,12 +1096,18 @@
         "processing": "Processing",
         "completed": "Completed",
         "cancelled": "Cancelled",
-        "failed": "Failed"
+        "failed": "Failed",
+        "sent": "Sent",
+        "notSent": "Not sent"
       },
       "progress": "Sent {{sent}} of {{total}} · {{failed}} failed · {{pending}} pending",
+      "progressEnded": "Sent {{sent}} of {{total}} · {{failed}} failed · {{notSent}} not sent",
       "cancel": "Cancel Batch",
       "cancelling": "Cancelling...",
-      "progressUnavailable": "Live progress polling requires the messages:read permission."
+      "progressUnavailable": "Live progress polling requires the messages:read permission.",
+      "results": "Results per recipient",
+      "recipient": "Recipient",
+      "copyFailedRecipients": "Copy the failed recipients"
     },
     "uncertainLabel": "Outcome Uncertain",
     "sendUncertain": "Outcome uncertain. Check the chat before resending."

@@ -1096,12 +1096,18 @@
         "processing": "İşleniyor",
         "completed": "Tamamlandı",
         "cancelled": "İptal Edildi",
-        "failed": "Başarısız"
+        "failed": "Başarısız",
+        "sent": "Gönderildi",
+        "notSent": "Gönderilmedi"
       },
       "progress": "{{total}} içerisinden {{sent}} gönderildi · {{failed}} başarısız · {{pending}} beklemede",
+      "progressEnded": "{{total}} içerisinden {{sent}} gönderildi · {{failed}} başarısız · {{notSent}} gönderilmedi",
       "cancel": "Toplu İşlemi İptal Et",
       "cancelling": "İptal ediliyor...",
-      "progressUnavailable": "Canlı ilerleme takibi için messages:read izni gereklidir."
+      "progressUnavailable": "Canlı ilerleme takibi için messages:read izni gereklidir.",
+      "results": "Alıcı başına sonuçlar",
+      "recipient": "Alıcı",
+      "copyFailedRecipients": "Başarısız alıcıları kopyala"
     },
     "uncertainLabel": "Sonuç Belirsiz",
     "sendUncertain": "Sonuç belirsiz. Tekrar göndermeden önce sohbeti kontrol edin."

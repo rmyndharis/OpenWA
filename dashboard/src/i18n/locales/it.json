@@ -1102,12 +1102,18 @@
         "processing": "In elaborazione",
         "completed": "Completato",
         "cancelled": "Annullato",
-        "failed": "Non riuscito"
+        "failed": "Non riuscito",
+        "sent": "Inviato",
+        "notSent": "Non inviato"
       },
       "progress": "Inviati {{sent}} di {{total}} · {{failed}} non riusciti · {{pending}} in attesa",
+      "progressEnded": "Inviati {{sent}} di {{total}} · {{failed}} non riusciti · {{notSent}} non inviati",
       "cancel": "Annulla batch",
       "cancelling": "Annullamento...",
-      "progressUnavailable": "Il polling dell'avanzamento in tempo reale richiede l'autorizzazione messages:read."
+      "progressUnavailable": "Il polling dell'avanzamento in tempo reale richiede l'autorizzazione messages:read.",
+      "results": "Risultati per destinatario",
+      "recipient": "Destinatario",
+      "copyFailedRecipients": "Copia i destinatari non riusciti"
     },
     "uncertainLabel": "Esito incerto",
     "sendUncertain": "Esito incerto. Controlla la chat prima di inviare di nuovo."

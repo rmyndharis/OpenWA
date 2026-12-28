@@ -1096,12 +1096,18 @@
         "processing": "處理中",
         "completed": "已完成",
         "cancelled": "已取消",
-        "failed": "失敗"
+        "failed": "失敗",
+        "sent": "已傳送",
+        "notSent": "未傳送"
       },
       "progress": "已發送 {{sent}}/{{total}} · {{failed}} 失敗 · {{pending}} 待發送",
+      "progressEnded": "已發送 {{sent}}/{{total}} · {{failed}} 失敗 · {{notSent}} 未發送",
       "cancel": "取消批次",
       "cancelling": "取消中...",
-      "progressUnavailable": "即時進度輪詢需要 messages:read 權限。"
+      "progressUnavailable": "即時進度輪詢需要 messages:read 權限。",
+      "results": "每位收件人的結果",
+      "recipient": "收件人",
+      "copyFailedRecipients": "複製傳送失敗的收件人"
     },
     "uncertainLabel": "結果不確定",
     "sendUncertain": "傳送結果不確定。重新傳送前請先檢查對話記錄。"

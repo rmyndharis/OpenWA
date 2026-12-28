@@ -1096,12 +1096,18 @@
         "processing": "प्रक्रिया में",
         "completed": "पूर्ण",
         "cancelled": "रद्द",
-        "failed": "विफल"
+        "failed": "विफल",
+        "sent": "भेजा गया",
+        "notSent": "नहीं भेजा गया"
       },
       "progress": "{{total}} में से {{sent}} भेजे गए · {{failed}} विफल · {{pending}} लंबित",
+      "progressEnded": "{{total}} में से {{sent}} भेजे गए · {{failed}} विफल · {{notSent}} नहीं भेजे गए",
       "cancel": "बैच रद्द करें",
       "cancelling": "रद्द किया जा रहा है...",
-      "progressUnavailable": "लाइव प्रगति पोलिंग के लिए messages:read अनुमति आवश्यक है।"
+      "progressUnavailable": "लाइव प्रगति पोलिंग के लिए messages:read अनुमति आवश्यक है।",
+      "results": "प्रति प्राप्तकर्ता परिणाम",
+      "recipient": "प्राप्तकर्ता",
+      "copyFailedRecipients": "विफल प्राप्तकर्ताओं को कॉपी करें"
     },
     "uncertainLabel": "परिणाम अनिश्चित",
     "sendUncertain": "परिणाम अनिश्चित है। दोबारा भेजने से पहले चैट जांच लें।"

@@ -1096,12 +1096,18 @@
         "processing": "Wird verarbeitet",
         "completed": "Abgeschlossen",
         "cancelled": "Abgebrochen",
-        "failed": "Fehlgeschlagen"
+        "failed": "Fehlgeschlagen",
+        "sent": "Gesendet",
+        "notSent": "Nicht gesendet"
       },
       "progress": "{{sent}} von {{total}} gesendet · {{failed}} fehlgeschlagen · {{pending}} ausstehend",
+      "progressEnded": "{{sent}} von {{total}} gesendet · {{failed}} fehlgeschlagen · {{notSent}} nicht gesendet",
       "cancel": "Batch abbrechen",
       "cancelling": "Wird abgebrochen...",
-      "progressUnavailable": "Für die laufende Fortschrittsabfrage ist die Berechtigung messages:read erforderlich."
+      "progressUnavailable": "Für die laufende Fortschrittsabfrage ist die Berechtigung messages:read erforderlich.",
+      "results": "Ergebnisse je Empfänger",
+      "recipient": "Empfänger",
+      "copyFailedRecipients": "Fehlgeschlagene Empfänger kopieren"
     },
     "uncertainLabel": "Ergebnis unklar",
     "sendUncertain": "Ergebnis unklar. Prüfe den Chat, bevor du erneut sendest."
