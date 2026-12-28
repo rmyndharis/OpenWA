@@ -185,7 +185,8 @@ describe('fetching the file of one message', () => {
       const to = mediaFetch(ds);
       const persisted = jest.fn().mockReturnValue({ continue: true });
       to.hooks.register('plugin', 'message:persisted', persisted);
-      const message = described({ timestamp: daysAgo(200).getTime() / 1000 });
+      const sentAt = daysAgo(200);
+      const message = described({ timestamp: sentAt.getTime() / 1000 });
       let before: Message | null = null;
       to.download.mockImplementation(async () => {
         before = await to.row();
@@ -203,7 +204,7 @@ describe('fetching the file of one message', () => {
         body: 'a caption',
         type: 'image',
         direction: MessageDirection.INCOMING,
-        createdAt: daysAgo(200),
+        createdAt: sentAt,
       });
       expect(await to.served()).toEqual(BYTES);
       expect(to.dispatch).not.toHaveBeenCalled();
