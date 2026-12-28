@@ -303,8 +303,8 @@ export class BatchMessageErrorDto {
     description:
       'With `SEND_FAILED`: `true` when the message may have reached the recipient all the same, because the engine was ' +
       'asked to send it and gave no clear answer, such as a timeout, a lost connection or a reload of its WhatsApp Web ' +
-      'page. Check the chat before sending to them again. Never `false`: nothing was sent where it is absent, except ' +
-      'in a result stored by an earlier version, which never has it.',
+      'page. Check the chat before sending to them again. Never `false`: every other failure goes without it, a ' +
+      'recipient WhatsApp cannot resolve included, and so does a result stored by an earlier version.',
     example: true,
   })
   outcomeUnknown?: boolean;
