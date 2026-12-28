@@ -1608,6 +1608,196 @@ for (const target of ['person', 'group'] as const) {
   });
 }
 
+/** Answer every send but the `landing`th with a 503, which leaves its outcome open, and list the keys they came with. */
+function stubUnclearSends(landing?: number): Array<string | null> {
+  const keys: Array<string | null> = [];
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = String(input);
+    if (url.endsWith('/sessions')) {
+      return Promise.resolve(
+        jsonResponse([
+          { id: 's1', name: 'Main', status: 'ready', phone: '15550000000' },
+          { id: 's2', name: 'Spare', status: 'ready', phone: '15550000008' },
+        ]),
+      );
+    }
+    if (url.endsWith('/groups')) {
+      return Promise.resolve(
+        jsonResponse([
+          { id: 'g1@g.us', name: 'Family' },
+          { id: 'g2@g.us', name: 'Work' },
+        ]),
+      );
+    }
+    const [, checked] = /\/contacts\/check\/(\d+)/.exec(url) ?? [];
+    if (checked) return Promise.resolve(jsonResponse({ number: checked, exists: true, whatsappId: `${checked}@c.us` }));
+    if (!url.includes('/messages/')) return Promise.resolve(jsonResponse([]));
+    keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+    if (keys.length === landing) return Promise.resolve(jsonResponse({ messageId: 'm-1', timestamp: 1 }, 201));
+    return Promise.resolve(jsonResponse({ message: 'Service Unavailable' }, 503));
+  }) as typeof fetch;
+  return keys;
+}
+
+const choose = (name: string) => rtl.fireEvent.click(rtl.screen.getByRole('button', { name }));
+
+async function sendUnclear(keys: Array<string | null>): Promise<string> {
+  const before = keys.length;
+  assert.equal(sendButton().disabled, false);
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('Outcome Uncertain');
+  assert.equal(keys.length, before + 1);
+  const key = keys[before];
+  assert.ok(key);
+  return key;
+}
+
+const setId = (id: string, value: string) => () => setValue(byId(id), value);
+const setOption = (index: number, value: string) => () =>
+  setValue(rtl.screen.getByPlaceholderText(`Option ${index}`), value);
+const LATITUDE_ELSEWHERE = ['Location', setId('mt-4', '9')] as const;
+const TEXT_ELSEWHERE = ['Text', setId('mt-2', 'words')] as const;
+type Edit = () => void;
+
+// What fills the form of a type, what is typed under another one meanwhile, and the edits that make it another send.
+const SENDS: Array<[type: string, filled: Edit[], elsewhere: readonly [type: string, edit: Edit], edits: Edit[]]> = [
+  [
+    'Text',
+    [setId('mt-2', 'hi')],
+    LATITUDE_ELSEWHERE,
+    [
+      setId('mt-2', 'ho'),
+      setId('mt-13', '15550000009@c.us'),
+      // The same digits, and somebody else.
+      setId('mt-13', '15550000009@lid'),
+      setId('mt-1', 's2'),
+    ],
+  ],
+  [
+    'Image',
+    [setId('mt-3', 'https://example.com/a.jpg')],
+    LATITUDE_ELSEWHERE,
+    [setId('mt-3', 'https://example.com/b.jpg'), setId('mt-14', 'a caption'), () => choose('Video')],
+  ],
+  ['Audio', [setId('mt-3', 'https://example.com/a.mp3')], TEXT_ELSEWHERE, [setId('mt-3', 'https://example.com/b.mp3')]],
+  [
+    'Location',
+    [setId('mt-4', '1'), setId('mt-5', '2')],
+    TEXT_ELSEWHERE,
+    [setId('mt-4', '3'), setId('mt-5', '4'), setId('mt-15', 'a place'), setId('mt-16', 'a street')],
+  ],
+  [
+    'Contact',
+    [setId('mt-6', 'Ann'), setId('mt-7', '15550000002')],
+    ['Image', setId('mt-3', 'https://example.com/a.jpg')],
+    [setId('mt-6', 'Ben'), setId('mt-7', '15550000003')],
+  ],
+  [
+    'Poll',
+    [setId('mt-8', 'When?'), setOption(1, 'today'), setOption(2, 'tomorrow')],
+    LATITUDE_ELSEWHERE,
+    [
+      setId('mt-8', 'Where?'),
+      setOption(2, 'never'),
+      () => rtl.fireEvent.click(rtl.screen.getByRole('checkbox', { name: 'Allow multiple answers' })),
+    ],
+  ],
+  [
+    // From a chat of its own, so the recipient above it is not used.
+    'Forward',
+    [setId('mt-17', '15550000004@c.us'), setId('mt-9', '15550000005'), setId('mt-10', 'id-1')],
+    ['Text', () => [setId('mt-2', 'words'), setId('mt-13', '15550000009@c.us')].forEach(edit => edit())],
+    [setId('mt-17', '15550000006@c.us'), setId('mt-9', '15550000007@c.us'), setId('mt-10', 'id-2')],
+  ],
+];
+
+for (const [name, filled, [other, edit], edits] of SENDS) {
+  test(`an unclear ${name} send keeps its Idempotency-Key until something it sends is changed`, async () => {
+    const keys = stubUnclearSends();
+    renderTesterAsWriter();
+    await rtl.screen.findByRole('option', { name: /Main/ });
+    setValue(byId('mt-13'), '15550000001');
+    choose(name);
+    for (const fill of filled) fill();
+    const first = await sendUnclear(keys);
+
+    choose(other);
+    edit();
+    choose(name);
+    // A URL and a number that are typed another way go out as they did.
+    for (const [id, before, after] of [
+      ['mt-3', ' ', ' '],
+      ['mt-9', '+', ''],
+      ['mt-13', '+', ''],
+    ]) {
+      const field = document.getElementById(id) as HTMLInputElement | null;
+      if (field) setValue(field, `${before}${field.value}${after}`);
+    }
+    assert.equal(await sendUnclear(keys), first, 'a fresh key would send the same message again');
+
+    for (const change of edits) {
+      change();
+      await sendUnclear(keys);
+    }
+    assert.equal(new Set(keys).size, 1 + edits.length, 'a key stands for one send, and is refused for another');
+  });
+}
+
+/** Pick a picture whose name, size and first 24 bytes are always the same. */
+async function pickClip(tail: string, type = 'image/png'): Promise<void> {
+  if (rtl.screen.queryByText('clip.png') !== null) choose('Remove file');
+  const clip = new window.File(['A'.repeat(24) + tail.repeat(40)], 'clip.png', { type });
+  const picker = document.querySelector('input[type="file"][accept="image/*"]')!;
+  rtl.fireEvent.change(picker, { target: { files: [clip] } });
+  await rtl.screen.findByText('clip.png');
+}
+
+for (const target of ['a person', 'a group', 'two groups']) {
+  test(`an unclear send of a file to ${target} keeps its Idempotency-Key until the content is another`, async () => {
+    const keys = stubUnclearSends();
+    renderTesterAsWriter();
+    await rtl.screen.findByRole('option', { name: /Main/ });
+    if (target === 'a person') setValue(byId('mt-13'), '15550000001@c.us');
+    else {
+      choose('Group');
+      rtl.fireEvent.click(await rtl.screen.findByRole('checkbox', { name: 'Family' }));
+      if (target === 'two groups') rtl.fireEvent.click(rtl.screen.getByRole('checkbox', { name: 'Work' }));
+    }
+    choose('Image');
+    const sendClip = async (tail: string, type?: string) => {
+      await pickClip(tail, type);
+      return sendUnclear(keys);
+    };
+    const first = await sendClip('B');
+    assert.equal(await sendClip('B'), first, 'a fresh key would send the same file again');
+    const other = await sendClip('C');
+    assert.notEqual(other, first, 'the gateway refuses a key for another file');
+    assert.notEqual(await sendClip('C', 'image/jpeg'), other, 'nor does it take one for another type of file');
+  });
+}
+
+test('a file sent to one group leaves the other the Idempotency-Key of its unclear send', async () => {
+  const keys = stubUnclearSends(2);
+  renderTesterAsWriter();
+  await rtl.screen.findByRole('option', { name: /Main/ });
+  choose('Group');
+  const family = await rtl.screen.findByRole('checkbox', { name: 'Family' });
+  const work = rtl.screen.getByRole('checkbox', { name: 'Work' });
+  choose('Image');
+  await pickClip('B');
+  rtl.fireEvent.click(family);
+  const first = await sendUnclear(keys);
+
+  rtl.fireEvent.click(family);
+  rtl.fireEvent.click(work);
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('m-1');
+
+  rtl.fireEvent.click(work);
+  rtl.fireEvent.click(family);
+  assert.equal(await sendUnclear(keys), first, 'a fresh key would send the file to that group again');
+});
+
 for (const [status, code] of [
   [409, 'IDEMPOTENCY_OUTCOME_UNKNOWN'],
   [422, 'IDEMPOTENCY_KEY_REUSED'],

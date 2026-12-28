@@ -891,6 +891,66 @@ test('the content of the picked file is part of that form', async t => {
   assert.deepEqual(sendState(), ['held', 'Sending...']);
 });
 
+test('what leaves the request of a batch as it is leaves it the same batch', async t => {
+  let sends = 0;
+  const gateway = stubGateway({
+    sendBulk: body => (++sends === 1 ? { status: 504, body: { message: 'Gateway Timeout' } } : accepted(body)),
+  });
+  await renderBulk();
+  const url = () => rtl.screen.getByLabelText(/^Media URL/);
+  const detach = () => rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Remove file' }));
+  type(recipients(), ANN);
+  type(message(), 'hi');
+  const first = await send(gateway.bodies, 1);
+  await rtl.screen.findByText('Outcome Uncertain');
+  // Either one picks the kind of an attachment that is gone again.
+  type(url(), 'https://example.com/a.mp4');
+  type(url(), '');
+  await sendBatch(t, gateway, [ANN]);
+  assert.equal(gateway.bodies[1].batchId, first.batchId, 'another ID would reach everybody a second time');
+
+  assert.deepEqual(sendState(), ['held', 'Sending...']);
+  await attach('promo.png', 'A');
+  assert.deepEqual(sendState(), ['free', '']);
+  detach();
+  assert.deepEqual(sendState(), ['held', 'Sending...']);
+  type(url(), ' ');
+  assert.deepEqual(sendState(), ['held', 'Sending...']);
+
+  // A picture goes out without its name, and a caption of spaces is none.
+  await attach('promo.png', 'A');
+  type(message(), '');
+  type(rtl.screen.getByLabelText(/^Delay Between Messages/), '2000');
+  await send(gateway.bodies, 3);
+  await rtl.waitFor(() => assert.deepEqual(sendState(), ['held', 'Sending...']));
+  await attach('promo-2.png', 'A');
+  type(message(), ' ');
+  assert.deepEqual(sendState(), ['held', 'Sending...']);
+  for (const change of [
+    () => type(rtl.screen.getByLabelText(/^Delay Between Messages/), '3000'),
+    () => type(message(), 'news'),
+    () => {
+      const kinds = rtl.screen.getByRole('group', { name: 'Send as' });
+      rtl.fireEvent.click(rtl.within(kinds).getByRole('button', { name: 'Document' }));
+    },
+    detach,
+    () => type(url(), 'https://example.com/a.pdf'),
+  ]) {
+    change();
+    assert.deepEqual(sendState(), ['free', '']);
+    await send(gateway.bodies, gateway.bodies.length + 1);
+    await rtl.waitFor(() => assert.deepEqual(sendState(), ['held', 'Sending...']));
+  }
+
+  for (const [id, state] of [
+    ['s2', ['free', '']],
+    ['s1', ['held', 'Sending...']],
+  ] as const) {
+    type(rtl.screen.getByLabelText('Session'), id);
+    assert.deepEqual(sendState(), state);
+  }
+});
+
 test('a cancel frees Send once it is answered', async t => {
   const gateway = stubGateway({ batch: [batch('processing', 2, [])], cancel: batch('cancelled', 2, []) });
   await renderBulk();

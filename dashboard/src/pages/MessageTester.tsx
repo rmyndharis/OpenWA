@@ -62,10 +62,10 @@ interface ApiResponse {
   };
 }
 
-/** What a bulk send was made of: its fields as one text, and the content of its file. */
+/** What a send asked for: all of it but its file as one text, and the content of the file. */
 interface SentForm {
   form: string;
-  file?: string;
+  file: string | undefined;
 }
 
 const GROUP_SEND_DELAY_MS = 3000;
@@ -136,10 +136,12 @@ const fallbackMime: Record<(typeof messageTypes)[number], string> = {
 // A leading 00 is the international exit code (no number starts with 0): dropped before measuring, as the Number
 // Checker drops it.
 const PHONE_DIGITS_MAX = 15;
+// The chat a recipient field names: a chat id as it is, a number by its digits.
+const chatTyped = (text: string): string => (text.includes('@') ? text.trim() : normalizePhoneDigits(text));
 // Whether a recipient field names anything: a digit to look up once the exit code is dropped, or an @ of a chat id as
 // typed, which is how the send reads it. With neither, the number check went out as GET .../contacts/check/, which the
 // gateway routes to the contact read of the id "check".
-const namesRecipient = (text: string): boolean => text.includes('@') || normalizePhoneDigits(text) !== '';
+const namesRecipient = (text: string): boolean => chatTyped(text) !== '';
 const phoneDigits = (text: string): string | null => {
   const digits = normalizePhoneDigits(text);
   return digits.length > PHONE_DIGITS_MAX ? null : digits;
@@ -279,88 +281,11 @@ export function MessageTester() {
   // Reset on every mount: StrictMode runs mount, unmount, mount.
   const unmountedRef = useRef(false);
   const sendGenerationRef = useRef(0);
-  const contentFingerprint = useMemo(
-    () =>
-      JSON.stringify([
-        session,
-        recipientType,
-        messageType,
-        content,
-        mediaUrl,
-        mediaFile
-          ? [mediaFile.filename, mediaFile.mimetype, mediaFile.base64.length, mediaFile.base64.slice(0, 32)]
-          : null,
-        latitude,
-        longitude,
-        locationDescription,
-        locationAddress,
-        contactName,
-        contactNumber,
-        pollQuestion,
-        pollOptions,
-        allowMultipleAnswers,
-        forwardFrom,
-        forwardTo,
-        forwardMessageId,
-      ]),
-    [
-      session,
-      recipientType,
-      messageType,
-      content,
-      mediaUrl,
-      mediaFile,
-      latitude,
-      longitude,
-      locationDescription,
-      locationAddress,
-      contactName,
-      contactNumber,
-      pollQuestion,
-      pollOptions,
-      allowMultipleAnswers,
-      forwardFrom,
-      forwardTo,
-      forwardMessageId,
-    ],
-  );
-  const sendFingerprint = useMemo(
-    () => JSON.stringify([contentFingerprint, recipient, selectedGroups]),
-    [contentFingerprint, recipient, selectedGroups],
-  );
   const bulkRecipientList = useMemo(() => parseBulkRecipients(bulkRecipients), [bulkRecipients]);
-  // Only what a bulk send uses: a location typed in between, or a line break below the list, leaves it the same send.
-  const bulkForm = useMemo(
-    () =>
-      JSON.stringify([
-        session,
-        content,
-        mediaUrl,
-        mediaFile?.filename,
-        mediaFile?.mimetype,
-        bulkRecipientList,
-        bulkDelay,
-        bulkRandomizeDelay,
-        bulkStopOnError,
-        bulkMediaKind,
-      ]),
-    [
-      session,
-      content,
-      mediaUrl,
-      mediaFile,
-      bulkRecipientList,
-      bulkDelay,
-      bulkRandomizeDelay,
-      bulkStopOnError,
-      bulkMediaKind,
-    ],
-  );
-  const isSameBulkSend = (sent: SentForm) => sent.form === bulkForm && sent.file === mediaFile?.base64;
-  // The key of a send that may have gone out, beside the form it was sent from. Only the next send compares the two: an
-  // edit taken back leaves it the same send, and the key has to outlast that.
-  const retrySendKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
-  const retryGroupKeysRef = useRef<{ fingerprint: string; keys: Map<string, string> } | null>(null);
+  // The key of a send that may have gone out, beside what it asked for. Only the next send compares the two: an edit
+  // taken back leaves it the same send, and the key has to outlast that.
+  const retrySendKeyRef = useRef<(SentForm & { key: string }) | null>(null);
+  const retryGroupKeysRef = useRef<(SentForm & { keys: Map<string, string> }) | null>(null);
   const retryBatchRef = useRef<(SentForm & { batchId: string }) | null>(null);
 
   useEffect(() => {
@@ -524,12 +449,58 @@ export function MessageTester() {
   // A personal recipient is only the default chat a forward is taken from, so a forward from a named chat uses none.
   const recipientUnused = messageType === 'forward' && recipientType !== 'group' && forwardFrom.trim().length > 0;
 
+  // What a send asks for. Made of what goes out and not of every field: one left over from another type or from an
+  // attachment that is gone again leaves it the same send.
+  const fieldsSent: Partial<Record<(typeof messageTypes)[number], unknown[]>> = {
+    location: [lat, lng, locationDescription.trim(), locationAddress.trim()],
+    contact: [contactName.trim(), contactNumber.trim()],
+    poll: [pollQuestion.trim(), pollOptionsFilled, allowMultipleAnswers],
+    forward: [forwardFrom.trim(), chatTyped(forwardTo), forwardMessageId.trim()],
+  };
+  const contentForm = JSON.stringify([
+    session,
+    messageType,
+    textMessageTypes.includes(messageType) && content,
+    isMediaMessageType && [mediaUrl.trim(), mediaFile?.mimetype],
+    fieldsSent[messageType],
+  ]);
+  const sendForm = JSON.stringify([contentForm, recipientUnused || chatTyped(recipient)]);
+  const bulkForm = useMemo(
+    () =>
+      JSON.stringify([
+        session,
+        bulkRecipientList,
+        buildBulkMessages(
+          [''],
+          content,
+          toBulkAttachment(bulkMediaKind, mediaFile && { ...mediaFile, base64: '' }, mediaUrl),
+        ),
+        delayMs,
+        bulkRandomizeDelay,
+        bulkStopOnError,
+      ]),
+    [
+      session,
+      bulkRecipientList,
+      content,
+      bulkMediaKind,
+      mediaFile,
+      mediaUrl,
+      delayMs,
+      bulkRandomizeDelay,
+      bulkStopOnError,
+    ],
+  );
+  /** An earlier send, if the page would ask for the same again. */
+  const sameSend = <T extends SentForm>(sent: T | null, form: string): T | null =>
+    sent?.form === form && sent.file === mediaFile?.base64 ? sent : null;
+
   // The gateway takes the same list twice, so another press would reach everybody in it again. A key without
   // messages:read never sees its batch end, and is not held.
   const sameBatchRuns =
     messageType === 'bulk' &&
     canReadMessages &&
-    batches.some(batch => batch.state === 'running' && isSameBulkSend(batch));
+    batches.some(batch => batch.state === 'running' && sameSend(batch, bulkForm));
 
   const isSendDisabled =
     !canWrite ||
@@ -687,8 +658,7 @@ export function MessageTester() {
       // Bulk is a batch, not a single send: 202 + batchId, then poll progress until terminal.
       if (messageType === 'bulk') {
         const sentForm: SentForm = { form: bulkForm, file: mediaFile?.base64 };
-        const reusedBatch =
-          retryBatchRef.current && isSameBulkSend(retryBatchRef.current) ? retryBatchRef.current : null;
+        const reusedBatch = sameSend(retryBatchRef.current, bulkForm);
         const batchId = reusedBatch ? reusedBatch.batchId : mintIdempotencyKey();
         retryBatchRef.current = null;
         const messages = buildBulkMessages(bulkRecipientList, content, bulkAttachment);
@@ -830,10 +800,7 @@ export function MessageTester() {
 
       const plan = recipientType === 'group' ? planGroupSend(selectedGroups, messageType) : null;
       if (plan?.mode === 'sequential') {
-        const nextGroupKeys =
-          retryGroupKeysRef.current?.fingerprint === contentFingerprint
-            ? new Map(retryGroupKeysRef.current.keys)
-            : new Map<string, string>();
+        const nextGroupKeys = new Map(sameSend(retryGroupKeysRef.current, contentForm)?.keys);
         retryGroupKeysRef.current = null;
         const outcome = await sendToGroups(
           plan.chatIds,
@@ -853,7 +820,7 @@ export function MessageTester() {
         );
         if (isCurrent()) {
           retryGroupKeysRef.current =
-            nextGroupKeys.size > 0 ? { fingerprint: contentFingerprint, keys: nextGroupKeys } : null;
+            nextGroupKeys.size > 0 ? { form: contentForm, file: mediaFile?.base64, keys: nextGroupKeys } : null;
           if (outcome && outcome.sent > 0 && outcome.sent < plan.chatIds.length) {
             const remaining = new Set([...outcome.failures.map(failure => failure.target), ...outcome.notAttempted]);
             setSelectedGroups(prev => prev.filter(id => remaining.has(id)));
@@ -863,19 +830,15 @@ export function MessageTester() {
       }
 
       const isGroupSingle = recipientType === 'group';
-      const existingGroupKeys =
-        isGroupSingle && retryGroupKeysRef.current?.fingerprint === contentFingerprint
-          ? new Map(retryGroupKeysRef.current.keys)
-          : new Map<string, string>();
-      const idempotencyKey = isGroupSingle
-        ? (existingGroupKeys.get(chatId) ?? mintIdempotencyKey())
-        : retrySendKeyRef.current?.fingerprint === sendFingerprint
-          ? retrySendKeyRef.current.key
-          : mintIdempotencyKey();
+      const file = mediaFile?.base64;
+      const existingGroupKeys = new Map(sameSend(retryGroupKeysRef.current, contentForm)?.keys);
+      const idempotencyKey =
+        (isGroupSingle ? existingGroupKeys.get(chatId) : sameSend(retrySendKeyRef.current, sendForm)?.key) ??
+        mintIdempotencyKey();
       if (isGroupSingle) {
         existingGroupKeys.delete(chatId);
         retryGroupKeysRef.current =
-          existingGroupKeys.size > 0 ? { fingerprint: contentFingerprint, keys: existingGroupKeys } : null;
+          existingGroupKeys.size > 0 ? { form: contentForm, file, keys: existingGroupKeys } : null;
       } else {
         retrySendKeyRef.current = null;
       }
@@ -886,9 +849,9 @@ export function MessageTester() {
         if (isCurrent() && shouldRetainRetryKey(err)) {
           if (isGroupSingle) {
             existingGroupKeys.set(chatId, idempotencyKey);
-            retryGroupKeysRef.current = { fingerprint: contentFingerprint, keys: existingGroupKeys };
+            retryGroupKeysRef.current = { form: contentForm, file, keys: existingGroupKeys };
           } else {
-            retrySendKeyRef.current = { fingerprint: sendFingerprint, key: idempotencyKey };
+            retrySendKeyRef.current = { form: sendForm, file, key: idempotencyKey };
           }
         }
         throw err;
