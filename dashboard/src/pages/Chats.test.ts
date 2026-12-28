@@ -4756,6 +4756,34 @@ for (const [event, data] of changesOfACopy.slice(2)) {
   });
 }
 
+for (const [event, data, changed] of changesOfACopy) {
+  test(`${event} changes a message that only the history of the engine has`, async () => {
+    window.sessionStorage.setItem('openwa_engine_type', 'whatsapp-web.js');
+    listAnaAndBen();
+    const id = copyIn(ANA).waMessageId as string;
+    const sent = { from: 'me', to: ANA, fromMe: true, isGroup: false, kind: 'individual', type: 'text' } as const;
+    historyExtra = [{ ...sent, id, chatId: ANA, body: 'our offer', timestamp: 1_700_000_001 }];
+    const { container } = renderChats();
+    const thread = await openWith(container, 'Ana', [DB_MESSAGE]);
+    await rtl.within(thread).findByText('our offer');
+    receiveEvent(event, { id, messageId: id, revokedId: id, chatId: ANA, ...data });
+    await rtl.waitFor(() => assert.ok(changed(thread), 'the message did not change'));
+  });
+}
+
+// An id of Baileys does not name the chat, so a message sent to both at once has the same one in both.
+test('a deletion leaves the list text of a chat whose newest message is another one', async () => {
+  listAnaAndBen();
+  const { container } = renderChats();
+  const mistyped = { waMessageId: '3EB0LIST', body: 'our ofer' };
+  await openWith(container, 'Ben', [copyIn(BEN, mistyped)]);
+  const newest = copyIn(ANA, { id: 'row-newest', waMessageId: '3EB0NEXT', timestamp: 1_700_000_001 });
+  const thread = await openWith(container, 'Ana', [newest, copyIn(ANA, mistyped)]);
+  receiveEvent('message.revoked', { ...DELETED, id: '3EB0LIST', revokedId: '3EB0LIST', chatId: ANA });
+  await rtl.waitFor(() => assert.equal(thread.textContent?.includes('our ofer'), false));
+  assert.equal(listRow(container, 'Ana').querySelector('.chat-item-snippet')?.textContent, 'our offer');
+});
+
 for (const numberFirst of [false, true]) {
   test(`changes of a message stored under both its ids, the older ${numberFirst ? 'above' : 'below'}`, async () => {
     const { fireEvent, waitFor, within } = rtl;
@@ -4789,14 +4817,13 @@ for (const numberFirst of [false, true]) {
     receiveEvent('message.edited', { ...change, body: 'our new offer', timestamp: 1 });
     await waitFor(() => assert.ok(bubbleOf(present).textContent?.includes('our new offer')));
     assert.ok(bubbleOf(older).textContent?.includes('our offer'));
-    if (numberFirst) {
-      // The one the edit names is the newest of the chat then.
-      const listed = () => listRow(container, 'Ana').querySelector('.chat-item-snippet')?.textContent;
-      await waitFor(() => assert.equal(listed(), 'our new offer', 'the chat list keeps the old text'));
-    }
+    const listed = () => listRow(container, 'Ana').querySelector('.chat-item-snippet')?.textContent ?? '';
+    // The one the edit names is the newest of the chat then.
+    if (numberFirst) await waitFor(() => assert.equal(listed(), 'our new offer', 'the chat list keeps the old text'));
 
     receiveEvent('message.revoked', { ...DELETED, ...change });
     await waitFor(() => assert.equal(/our (new )?offer/.test(thread.textContent ?? ''), false, 'a text was left'));
+    assert.equal(listed().includes('offer'), false, 'the chat list keeps the deleted text');
   });
 }
 
