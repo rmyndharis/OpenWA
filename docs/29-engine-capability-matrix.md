@@ -1610,8 +1610,8 @@ adapter boundary — none silently stubs.
   encoding so over-cap payloads never reach Node, and releasing the caller at
   `MEDIA_DOWNLOAD_TIMEOUT_MS`); WhatsApp Web's own `msg.downloadMedia()` resolve step runs only as
   a fallback after a failed fetch for media the page had not resolved (at most
-  `INBOUND_MEDIA_CONCURRENCY` active steps on the page at once), has no size bound or abort signal
-  of its own, and holds its download slot until it settles. Transfers use an explicit MMS
+  `INBOUND_MEDIA_CONCURRENCY` active steps on the page at once, and one for a file asked for), has no size bound or
+  abort signal of its own, and holds its download slot until it settles. Transfers use an explicit MMS
   media-type allow-list (falling back to interactive header/mimetype extraction for composite types
   such as `hsm`, `buttons`, and `template`), expose outcome counts via
   `openwa_inbound_media_downloads_total{outcome=...}`, and emit a once-per-WhatsApp-Web-build

@@ -3,6 +3,7 @@ import { BadRequestException, HttpException, PayloadTooLargeException } from '@n
 import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
 import { BaileysEvents, type BaileysEventsHost } from './baileys-events';
 import { BaileysMessaging, type BaileysMessagingHost } from './baileys-messaging';
+import { __resetGlobalInboundMediaGate } from './inbound-media-cap';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { createLogger } from '../../common/services/logger.service';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
@@ -41,7 +42,6 @@ function wire(messages: WAMessage[], slots = 4) {
   const ensureReady = (): void => {
     if (!ready) throw new EngineNotReadyError();
   };
-  const inboundLimiter = new ConcurrencyLimiter(slots);
   const host = {
     ensureReady,
     getSocket: () => sock as WASocket,
@@ -58,7 +58,7 @@ function wire(messages: WAMessage[], slots = 4) {
         downloadMediaMessage,
       } as never),
     getFetchDispatcher: () => undefined,
-    inboundLimiter,
+    inboundLimiter: new ConcurrencyLimiter(slots),
     getStoredMessage: (id: string) => Promise.resolve(messages.find(m => m.key.id === id) ?? null),
     wasDeletedForEveryone: () => false,
     pendingEditOf: () => undefined,
@@ -71,9 +71,9 @@ function wire(messages: WAMessage[], slots = 4) {
   } as unknown as BaileysMessagingHost);
   return {
     messaging,
+    events,
     downloadMediaMessage,
     updateMediaMessage,
-    inboundLimiter,
     stop: () => void (ready = false),
     reconnect: () => void (sock = { updateMediaMessage }),
   };
@@ -95,6 +95,8 @@ afterEach(() => {
   jest.restoreAllMocks();
   delete process.env.MEDIA_DOWNLOAD_MAX_BYTES;
   delete process.env.MEDIA_DOWNLOAD_TIMEOUT_MS;
+  delete process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY;
+  __resetGlobalInboundMediaGate();
 });
 
 describe('finding one message for its file on Baileys', () => {
@@ -137,8 +139,8 @@ describe('finding one message for its file on Baileys', () => {
 });
 
 describe('downloading the file of a message found on Baileys', () => {
-  const found = async (message: unknown = image(), slots?: number) => {
-    const w = wire([stored('PHOTO', message)], slots);
+  const found = async (message: unknown = image()) => {
+    const w = wire([stored('PHOTO', message)]);
     const media = await w.messaging.findMessageMedia(CHAT, 'PHOTO');
     return { ...w, download: () => media.download() };
   };
@@ -204,22 +206,39 @@ describe('downloading the file of a message found on Baileys', () => {
     expect(await failureOf(download())).toBeInstanceOf(EngineTransportError);
   });
 
-  it('counts the wait for a slot toward the deadline, and starts nothing after it', async () => {
-    process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = '30';
-    const { download, downloadMediaMessage, inboundLimiter } = await found(image(), 1);
-    let free: () => void = () => undefined;
-    const held = inboundLimiter.run(() => new Promise<void>(resolve => (free = resolve)));
+  // A live message waits for a slot, so requests in the slots would hold it up.
+  it.each([
+    ['the session', '0', 1],
+    ['the process', '1', 4],
+  ])(
+    'leaves the live messages every slot of %s, and waits for its own turn within its deadline',
+    async (_whose, ceiling, slots) => {
+      process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY = ceiling;
+      process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = '100';
+      const { messaging, events, downloadMediaMessage } = wire([stored('PHOTO'), stored('OLDER')], slots);
+      const asked: unknown[] = [];
+      downloadMediaMessage.mockImplementation(({ key }: WAMessage) => {
+        asked.push(key.id);
+        return key.id === 'LIVE' ? Promise.resolve(streamOf('IMG')) : new Promise(() => undefined);
+      });
+      const refused: HttpException[] = [];
+      const requests = ['PHOTO', 'OLDER'].map(async id => {
+        refused.push(await failureOf((await messaging.findMessageMedia(CHAT, id)).download()));
+      });
+      await new Promise(resolve => setImmediate(resolve));
 
-    const error = await failureOf(download());
-    expect(error).toBeInstanceOf(EngineTransportError);
-    expect(error.message).toContain('MEDIA_DOWNLOAD_TIMEOUT_MS');
+      const { media } = await events.mapMessage(stored('LIVE'), 'imageMessage');
+      expect(media).toMatchObject({ data: Buffer.from('IMG').toString('base64') });
+      expect(refused).toEqual([]);
 
-    free();
-    await held;
-    // The slot is free again for the next download, and the one nobody waits for did not run in it.
-    await inboundLimiter.run(() => Promise.resolve());
-    expect(downloadMediaMessage).not.toHaveBeenCalled();
-  });
+      await Promise.all(requests);
+      expect(refused.map(error => error.message)).toEqual([
+        expect.stringContaining('MEDIA_DOWNLOAD_TIMEOUT_MS'),
+        expect.stringContaining('MEDIA_DOWNLOAD_TIMEOUT_MS'),
+      ]);
+      expect(asked).toEqual(['PHOTO', 'LIVE']);
+    },
+  );
 
   it.each([
     ['stops before the download', 'before', 'stop'],

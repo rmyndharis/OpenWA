@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { WAMessage } from '@whiskeysockets/baileys';
 import { MessageMediaGoneError } from '../../common/errors/message-media-gone.error';
+import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import type { InboundTicket, IncomingMessage, MessageMediaFile } from '../interfaces/whatsapp-engine.interface';
 import {
   buildIncomingMessageFromBaileys,
@@ -31,6 +32,7 @@ import {
   inboundMediaTimeoutMs,
   isDroppedEphemeral,
   isMediaDownloadEnabled,
+  runRequestedMediaDownload,
   runUnderGlobalMediaGate,
   withInboundDownloadTimeout,
 } from './inbound-media-cap';
@@ -260,6 +262,8 @@ function dropsAsEphemeral(msg: WAMessage, ephemeralDuration: number | undefined)
  */
 export class BaileysInboundMedia {
   private readonly unansweredReuploads = new WeakMap<object, number>();
+  /** The one slot of the files somebody asks for, see {@link runRequestedMediaDownload}. */
+  private readonly requestedLimiter = new ConcurrencyLimiter(1);
 
   constructor(private readonly host: BaileysEventsHost) {}
 
@@ -359,12 +363,14 @@ export class BaileysInboundMedia {
    * `downloadMediaMessage(..., 'stream')` (not the raw `downloadContentFromMessage`) so the library's
    * re-upload hook stays wired, and retries an expired address itself when the library does not; for
    * under-cap media the concatenated buffer is byte-identical to the 'buffer' mode it replaces.
+   * `requestedMs`, for a file somebody asked for: what is left of its deadline.
    */
   private async downloadInboundMediaCapped(
     msg: WAMessage,
     maxBytes: number,
-    timeoutMs = inboundMediaTimeoutMs(),
+    requestedMs?: number,
   ): Promise<Buffer | { overflowBytes: number } | null> {
+    const timeoutMs = requestedMs ?? inboundMediaTimeoutMs();
     // Hold the stream handle in the outer scope so the timeout can destroy it. A genuine
     // download/read error still rejects (propagating to the caller's catch as before).
     let stream: (AsyncIterable<Buffer> & { destroy?: () => void }) | undefined;
@@ -519,7 +525,7 @@ export class BaileysInboundMedia {
     };
     // The wait for the process-wide gate sits inside the deadline below, so a contended gate cannot
     // hold this session's inbound handler longer than MEDIA_DOWNLOAD_TIMEOUT_MS.
-    const download = runUnderGlobalMediaGate(() => {
+    const download = (requestedMs === undefined ? runUnderGlobalMediaGate : runRequestedMediaDownload)(() => {
       const run = body();
       // The abandoned body can still reject later (the socket closing under a re-upload wait).
       run.catch(() => undefined);
@@ -552,7 +558,7 @@ export class BaileysInboundMedia {
     let file: Awaited<ReturnType<BaileysInboundMedia['downloadInboundMediaCapped']>>;
     try {
       file = await withInboundDownloadTimeout(
-        this.host.inboundLimiter.run(async () => {
+        this.requestedLimiter.run(async () => {
           const left = deadline - Date.now();
           return left > 0 ? this.downloadInboundMediaCapped(msg, maxBytes, left) : null;
         }),

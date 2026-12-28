@@ -575,7 +575,8 @@ export async function downloadCappedMedia(
     msgId: readWid(msg.id) ?? '',
     maxBytes,
     timeoutMs,
-    maxResolveSteps: inboundMediaConcurrency(),
+    // One more than the slots of the live messages, for the file somebody asked for beside them.
+    maxResolveSteps: inboundMediaConcurrency() + 1,
   });
 }
 

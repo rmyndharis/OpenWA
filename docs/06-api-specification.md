@@ -1895,7 +1895,8 @@ time. After that the phone is asked once to upload it again, so it has to be onl
 
 The answer comes when the file is stored. A client or a reverse proxy that waits less than `MEDIA_DOWNLOAD_TIMEOUT_MS`
 can give up first, while the gateway goes on: the same request again joins the download under way, or finds the file
-stored.
+stored. A session downloads the files asked for one after the other, beside those of the messages that arrive. The wait
+for the others counts toward `MEDIA_DOWNLOAD_TIMEOUT_MS`, so ask for the next file once the last one is answered.
 
 **Errors:** `400` session not active, or the message has no file (that of a status is served by
 `GET /api/sessions/:sessionId/status/:statusId/media`) · `401` missing/invalid API key · `403` key role below OPERATOR,

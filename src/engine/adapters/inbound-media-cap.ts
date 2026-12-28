@@ -63,9 +63,23 @@ export function runUnderGlobalMediaGate<T>(task: () => Promise<T>): Promise<T> {
   return gate ? gate.run(task) : task();
 }
 
-/** Forget the built gate so the next call reads INBOUND_MEDIA_GLOBAL_CONCURRENCY again. Tests only. */
+let requestedGate: ConcurrencyLimiter | undefined;
+
+/**
+ * Run the download of a file somebody asked for, beside that gate and one at a time in the process while the gate is on.
+ * Each engine also runs one at a time per session, beside its own slots: a live message waits for a slot within its
+ * deadline, so requests in the slots would cost it its file.
+ */
+export function runRequestedMediaDownload<T>(task: () => Promise<T>): Promise<T> {
+  if (!globalInboundMediaGate()) return task();
+  requestedGate ??= new ConcurrencyLimiter(1);
+  return requestedGate.run(task);
+}
+
+/** Forget the built gates so the next call reads INBOUND_MEDIA_GLOBAL_CONCURRENCY again. Tests only. */
 export function __resetGlobalInboundMediaGate(): void {
   globalGate = undefined;
+  requestedGate = undefined;
 }
 
 /** Default inbound media download timeout: 30s. Shares MEDIA_DOWNLOAD_TIMEOUT_MS with the outbound download. */

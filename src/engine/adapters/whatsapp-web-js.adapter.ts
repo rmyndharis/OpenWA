@@ -77,6 +77,7 @@ import {
   inboundMediaMaxBytes,
   inboundMediaTimeoutMs,
   isMediaDownloadEnabled,
+  runRequestedMediaDownload,
   runUnderGlobalMediaGate,
   withInboundDownloadTimeout,
 } from './inbound-media-cap';
@@ -166,6 +167,8 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   // waiting download, and only the download runs inside the limiter: each message awaits its own
   // capInboundMediaFor, so a parked one delays itself and a text message never enters the gate.
   private readonly inboundLimiter = new ConcurrencyLimiter(inboundMediaConcurrency());
+  /** The one slot of the files somebody asks for, see {@link runRequestedMediaDownload}. */
+  private readonly requestedLimiter = new ConcurrencyLimiter(1);
   private readonly warnedMediaFailureBuilds = new Set<string>();
 
   private callbacks: EngineEventCallbacks = {};
@@ -482,7 +485,9 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     };
     // Per-session slot first, then the process-wide one, so a session parks at most its own
     // INBOUND_MEDIA_CONCURRENCY waiters on the shared gate. Both are held until the download settles.
-    const slotHeld = this.inboundLimiter.run(() => runUnderGlobalMediaGate(downloadInSlot));
+    const slotHeld = onUnavailable
+      ? this.requestedLimiter.run(() => runRequestedMediaDownload(downloadInSlot))
+      : this.inboundLimiter.run(() => runUnderGlobalMediaGate(downloadInSlot));
     // The payload can reach Node after the wait below gave up on it: keep the room until it settles.
     ticket?.holdUntil(slotHeld);
     // Defensive only, and deliberately kept. `run()` rejects on a full queue (gone, since the queue is

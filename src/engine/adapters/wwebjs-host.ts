@@ -44,8 +44,9 @@ export interface WwebjsEngineHost {
   ensureNotChannelRecipient(chatId: string): void;
   getNumberId(number: string): Promise<string | null>;
   /**
-   * `endsRead`: a download failure it accepts is thrown instead of answered with the omitted marker. `onUnavailable`:
-   * told why the page had no file to hand over, which the marker does not say.
+   * `endsRead`: a download failure it accepts is thrown instead of answered with the omitted marker. `onUnavailable`,
+   * set for a file somebody asked for: told why the page had none to hand over, which the marker does not say. Such a
+   * download takes none of the slots of the live messages.
    */
   capInboundMediaFor(
     msg: Message,

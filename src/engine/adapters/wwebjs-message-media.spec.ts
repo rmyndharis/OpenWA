@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events';
 import { BadRequestException, HttpException, PayloadTooLargeException } from '@nestjs/common';
+import { __resetGlobalInboundMediaGate } from './inbound-media-cap';
 import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
 import { WwebjsLifecycle } from './wwebjs-lifecycle';
 import { downloadMediaInPage, type PageMediaUnavailable } from './wwebjs-messaging';
@@ -72,6 +73,25 @@ function wire(lidMappingStore?: Partial<LidMappingStore>) {
   return { adapter, client, page, held, hold, setStatus, navigate, lifecycle };
 }
 
+/** The modules of WhatsApp Web that the download reads in the page, and a page that runs it. `served`: file by path. */
+function inPage(w: ReturnType<typeof wire>, messages: Record<string, object>, served: Record<string, string>): void {
+  const downloadAndMaybeDecrypt = ({ directPath }: { directPath: string }) =>
+    directPath in served
+      ? Promise.resolve(Uint8Array.from(Buffer.from(served[directPath])).buffer)
+      : Promise.reject(Object.assign(new Error('gone'), { status: 404 }));
+  const modules: Record<string, unknown> = {
+    WAWebCollections: { Msg: { get: (id: string) => messages[id], getMessagesById: () => Promise.resolve({}) } },
+    WAWebDownloadManager: { downloadManager: { downloadAndMaybeDecrypt } },
+  };
+  (globalThis as { window?: unknown }).window = {
+    require: (name: string) => modules[name],
+    WWebJS: {
+      arrayBufferToBase64Async: (bytes: ArrayBuffer) => Promise.resolve(Buffer.from(bytes).toString('base64')),
+    },
+  };
+  w.page.evaluate.mockImplementation((run: (args: unknown) => unknown, args: unknown) => run(args));
+}
+
 const failureOf = async (asked: Promise<unknown>): Promise<HttpException> => {
   const error = await asked.then(
     () => undefined,
@@ -88,6 +108,10 @@ afterEach(() => {
   jest.restoreAllMocks();
   delete process.env.MEDIA_DOWNLOAD_MAX_BYTES;
   delete process.env.MEDIA_DOWNLOAD_TIMEOUT_MS;
+  delete process.env.INBOUND_MEDIA_CONCURRENCY;
+  delete process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY;
+  __resetGlobalInboundMediaGate();
+  delete (globalThis as { window?: unknown }).window;
 });
 
 describe('finding one message for its file on whatsapp-web.js', () => {
@@ -366,6 +390,91 @@ describe('downloading the file of a message found on whatsapp-web.js', () => {
 
     expect(await failureOf(download())).toBeInstanceOf(EngineTransportError);
     expect(reported).toHaveBeenCalledWith(dead, 'findMessageMedia');
+  });
+
+  // A live message waits for a slot within its deadline, and goes out without its file when none comes free.
+  describe('while live messages arrive', () => {
+    const OLDER = `false_${CHAT}_3EB0OLDER`;
+    const LIVE = `false_${CHAT}_3EB0LIVE`;
+    const live = ({ adapter, page }: ReturnType<typeof wire>): Promise<unknown> =>
+      (adapter as unknown as { capInboundMediaFor: (msg: unknown) => Promise<unknown> }).capInboundMediaFor(
+        photo(LIVE, page),
+      );
+    const request = async ({ adapter, hold }: ReturnType<typeof wire>, id: string) => {
+      hold(id);
+      return (await adapter.findMessageMedia(CHAT, id)).download();
+    };
+    const turn = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+
+    it.each(['INBOUND_MEDIA_CONCURRENCY', 'INBOUND_MEDIA_GLOBAL_CONCURRENCY'])(
+      'leaves them every slot of %s, and waits for its own turn within its deadline',
+      async setting => {
+        process.env[setting] = '1';
+        process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = '100';
+        const w = wire();
+        const asked: string[] = [];
+        w.page.evaluate.mockImplementation((_run: unknown, { msgId }: { msgId: string }) => {
+          asked.push(msgId);
+          return msgId === LIVE ? Promise.resolve(FILE) : new Promise(() => undefined);
+        });
+        const refused: HttpException[] = [];
+        const requests = [IN, OLDER].map(async id => void refused.push(await failureOf(request(w, id))));
+        await turn();
+
+        await expect(live(w)).resolves.toMatchObject({ data: FILE.data });
+        expect(refused).toEqual([]);
+
+        await Promise.all(requests);
+        expect(refused.map(error => error.message)).toEqual([
+          expect.stringContaining('MEDIA_DOWNLOAD_TIMEOUT_MS'),
+          expect.stringContaining('MEDIA_DOWNLOAD_TIMEOUT_MS'),
+        ]);
+        expect(asked).toEqual([IN, LIVE]);
+      },
+    );
+
+    it.each([
+      ['of one session', '0', 1],
+      ['of two sessions while INBOUND_MEDIA_GLOBAL_CONCURRENCY is set', '4', 2],
+    ])('is fetched after the other files asked for, %s', async (_which, ceiling, count) => {
+      process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY = ceiling;
+      const sessions = Array.from({ length: count }, () => wire());
+      const answers: Array<(file: unknown) => void> = [];
+      for (const { page } of sessions) {
+        page.evaluate.mockImplementation(() => new Promise(resolve => answers.push(resolve)));
+      }
+      const requests = [IN, OLDER].map((id, i) => request(sessions[i % count], id));
+
+      for (const started of [1, 2]) {
+        await turn();
+        expect(answers).toHaveLength(started);
+        answers[started - 1](FILE);
+      }
+      await expect(Promise.all(requests)).resolves.toHaveLength(2);
+    });
+
+    it('leaves one whose file expired its turn to have the phone upload it again', async () => {
+      process.env.INBOUND_MEDIA_CONCURRENCY = '1';
+      process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = '100';
+      const w = wire();
+      const expired = (downloadMedia: () => Promise<void>) => ({
+        type: 'image',
+        mimetype: 'image/jpeg',
+        directPath: '/expired',
+        mediaData: { mediaStage: 'INIT' },
+        downloadMedia,
+      });
+      const received = expired(() => {
+        Object.assign(received, { directPath: '/again', mediaData: { mediaStage: 'RESOLVED' } });
+        return Promise.resolve();
+      });
+      inPage(w, { [IN]: expired(() => new Promise(() => undefined)), [LIVE]: received }, { '/again': 'ABC' });
+      const asked = failureOf(request(w, IN));
+      await turn();
+
+      await expect(live(w)).resolves.toMatchObject({ data: FILE.data });
+      expect((await asked).message).toContain('MEDIA_DOWNLOAD_TIMEOUT_MS');
+    });
   });
 
   it.each([
