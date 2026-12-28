@@ -1501,7 +1501,10 @@ for (const scenario of [
   { name: 'when the page lands before its frame', order: ['request', 'decode', 'land', 'frame'] },
   { name: 'when the reader scrolls before its frame', order: ['request', 'decode', 'scroll', 'frame', 'land'] },
   { name: 'when a commit comes before its frame', order: ['request', 'decode', 'commit', 'frame', 'land'] },
-  { name: 'when a commit comes before its load', order: ['request', 'grow', 'commit', 'decode', 'frame', 'land'] },
+  {
+    name: 'when a commit comes before its load and the page before its frame',
+    order: ['request', 'grow', 'commit', 'decode', 'land', 'frame'],
+  },
   { name: 'when the image is in the row the reader is on', order: ['request', 'decode', 'frame', 'land'], inRow: true },
   { name: 'when no message row is in view', order: ['request', 'decode', 'frame', 'land'], noAnchors: true },
 ]) {

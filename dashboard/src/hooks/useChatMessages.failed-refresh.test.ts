@@ -684,7 +684,7 @@ test('the messages a thread has are not written over or shown twice by those rea
     status: 'sent' as const,
     body,
   });
-  const known = other(2, 'as it was sent');
+  const known = { ...other(2, 'as it was sent'), metadata: { media: photo } };
   newest = [outgoing(now), known];
   const { client, result } = await open(false);
   // The composer shows what the reader sends under an id of its own, and keeps it for what was not sent.
@@ -716,6 +716,7 @@ test('the messages a thread has are not written over or shown twice by those rea
     ['missed', 'on its way'],
     'not added oldest first',
   );
+  assert.equal(stored.filter(read => read.media).length, 1, 'read again for a file the thread has');
 });
 
 for (const [what, id, reads] of [
