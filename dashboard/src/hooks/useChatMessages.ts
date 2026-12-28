@@ -419,6 +419,9 @@ async function askAboutSends(queryClient: QueryClient, key: MessagesQueryKey): P
   const { messages } = await sessionApi.getChatMessages(key[1], key[2], limit, 0, false);
   const readBackTo = messages.length < limit ? 0 : Date.parse(messages[limit - 1].createdAt);
   for (const send of sends) {
+    // One that left the thread while the answer was out went with the others when the chat was cleared.
+    const thread = queryClient.getQueryData<MessagesData>(key)?.pages.flatMap(page => page.db) ?? [];
+    if (!thread.some(m => m.id === send.id)) continue;
     const stored = messages.find(m => m.id === send.id);
     if (stored && !beingSent(stored)) {
       // Merged into the row it was read with, which holds the media this answer leaves out.
@@ -428,7 +431,6 @@ async function askAboutSends(queryClient: QueryClient, key: MessagesQueryKey): P
       // WhatsApp's own copy was stored first and took the row's place. The event of that one can have named the chat by
       // its other id, so what the thread lacks comes from the answer. What it has may be newer than that, and a row
       // without a WhatsApp id may be one it shows under an id of its own.
-      const thread = queryClient.getQueryData<MessagesData>(key)?.pages.flatMap(page => page.db) ?? [];
       for (const message of [...messages].reverse()) {
         const id = message.waMessageId;
         if (id && !thread.some(byMessageId(id))) upsertCachedMessage(queryClient, key, message);

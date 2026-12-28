@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createElement, type ReactNode } from 'react';
 import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type {
+  clearThread as clearFn,
   loadMoreOfThread as loadMoreFn,
   readThreadsAgain as readAgainFn,
   updateCachedMessages as updateFn,
@@ -19,6 +20,7 @@ import type {
 type RTL = typeof import('@testing-library/react');
 let rtl: RTL;
 let useChatMessages: typeof useChatMessagesFn;
+let clearThread: typeof clearFn;
 let loadMoreOfThread: typeof loadMoreFn;
 let readThreadsAgain: typeof readAgainFn;
 let updateCachedMessages: typeof updateFn;
@@ -117,7 +119,7 @@ before(async () => {
     return Promise.resolve(json({ message: 'unstubbed ' + url.pathname }, 404));
   }) as typeof fetch;
   rtl = await import('@testing-library/react');
-  ({ useChatMessages, loadMoreOfThread, readThreadsAgain, updateCachedMessages, upsertCachedMessage } =
+  ({ useChatMessages, clearThread, loadMoreOfThread, readThreadsAgain, updateCachedMessages, upsertCachedMessage } =
     await import('./useChatMessages.ts'));
 });
 
@@ -678,6 +680,31 @@ test('the messages a thread has are not written over or shown twice by those rea
     'not added oldest first',
   );
 });
+
+for (const [what, id] of [
+  ['under its own id', 'stored'],
+  ['as the copy WhatsApp reported', 'echo'],
+] as const) {
+  test(`a message found ${what} does not come back into a chat that was cleared while it was asked about`, async () => {
+    const send = outgoing(Date.now());
+    const before = { ...send, id: 'before', waMessageId: 'WA0', status: 'sent' as const };
+    older = 0;
+    newest = [send, before];
+    const { client, result } = await open(false);
+    unanswered = 0;
+    newest = [{ ...send, id, waMessageId: 'WA1', status: 'sent' }, before];
+    await rtl.waitFor(() => assert.equal(late.length, 1));
+    unanswered = undefined;
+    newest = [];
+    await rtl.act(() => clearThread(client, KEY));
+    await rtl.waitFor(() => assert.deepEqual(result.current.data, []));
+    await rtl.act(async () => {
+      late[0]();
+      await moment();
+    });
+    assert.deepEqual(result.current.data, []);
+  });
+}
 
 test('what became of a message leaves the mark of a thread that is due for a new read', async t => {
   newest = [outgoing(Date.now())];
