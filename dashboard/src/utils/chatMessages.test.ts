@@ -615,6 +615,12 @@ test('fileKindOf goes by the type of a message, and by the file above a text or 
   assert.equal(kindOf('product', 'image/jpeg'), 'image');
   assert.equal(kindOf('text', 'video/mp4'), 'video');
   assert.equal(kindOf('text', 'application/pdf'), 'document');
+  for (const drawn of ['image/jpg', 'IMAGE/PNG', 'image/webp', 'image/gif'])
+    assert.equal(kindOf('text', drawn), 'image');
+  for (const undrawn of ['image/heic', 'image/tiff', 'image/svg+xml']) {
+    assert.equal(kindOf('product', undrawn), 'document');
+    assert.equal(kindOf('image', undrawn), 'image');
+  }
   assert.equal(kindOf('unknown', ''), 'document');
   assert.equal(kindOf('text'), 'document');
 });

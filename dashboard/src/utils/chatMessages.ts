@@ -199,8 +199,12 @@ export function fileKindOf({ type, metadata }: Pick<ChatMessageView, 'type' | 'm
     case 'video':
     case 'document':
       return type;
-    default:
-      return mediaKindFromMime(metadata?.media?.mimetype ?? '');
+    default: {
+      const mimetype = metadata?.media?.mimetype ?? '';
+      const kind = mediaKindFromMime(mimetype);
+      // A picture some browsers do not draw is worth more as a document, which saves it.
+      return kind === 'image' && !/^image\/(jpe?g|png|gif|webp)\b/i.test(mimetype) ? 'document' : kind;
+    }
   }
 }
 
