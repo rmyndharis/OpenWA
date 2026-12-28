@@ -11,6 +11,7 @@ import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-
 import type {
   loadMoreOfThread as loadMoreFn,
   readThreadsAgain as readAgainFn,
+  updateCachedMessages as updateFn,
   upsertCachedMessage as upsertFn,
   useChatMessages as useChatMessagesFn,
 } from './useChatMessages.ts';
@@ -20,6 +21,7 @@ let rtl: RTL;
 let useChatMessages: typeof useChatMessagesFn;
 let loadMoreOfThread: typeof loadMoreFn;
 let readThreadsAgain: typeof readAgainFn;
+let updateCachedMessages: typeof updateFn;
 let upsertCachedMessage: typeof upsertFn;
 const clients: QueryClient[] = [];
 const stored: Array<{ chat: string; offset: number; limit: number; media: boolean }> = [];
@@ -115,7 +117,8 @@ before(async () => {
     return Promise.resolve(json({ message: 'unstubbed ' + url.pathname }, 404));
   }) as typeof fetch;
   rtl = await import('@testing-library/react');
-  ({ useChatMessages, loadMoreOfThread, readThreadsAgain, upsertCachedMessage } = await import('./useChatMessages.ts'));
+  ({ useChatMessages, loadMoreOfThread, readThreadsAgain, updateCachedMessages, upsertCachedMessage } =
+    await import('./useChatMessages.ts'));
 });
 
 afterEach(async () => {
@@ -596,16 +599,52 @@ test('every message read while it was being sent is asked about, whatever came b
 });
 
 for (const chat of ['a long chat', 'a chat with no other message']) {
-  test(`in ${chat}, a message whose own copy from WhatsApp took its place is shown once`, async () => {
-    older = chat === 'a long chat' ? 250 : 0;
-    newest = [outgoing(Date.now())];
-    const { client, result } = await open(false);
-    const echo = { ...newest[0], id: 'echo', waMessageId: 'WA1', status: 'sent' as const };
-    rtl.act(() => upsertCachedMessage(client, KEY, { ...echo, id: 'WA1' }));
-    newest = [echo];
-    await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
-  });
+  for (const told of [true, false]) {
+    test(`in ${chat}, a message whose own copy from WhatsApp took its place is shown once${told ? '' : ', though no event told this thread of it'}`, async () => {
+      older = chat === 'a long chat' ? 250 : 0;
+      newest = [outgoing(Date.now())];
+      const { client, result } = await open(false);
+      const echo = { ...newest[0], id: 'echo', waMessageId: 'WA1', status: 'sent' as const };
+      // On whatsapp-web.js the event can name the chat by its other id, which is another thread here.
+      const thread = told ? KEY : (['messages', 's1', '1@lid'] as const);
+      client.setQueryData(['messages', 's1', '1@lid'], {
+        pages: [{ db: [], history: [], fetched: 0 }],
+        pageParams: [0],
+      });
+      rtl.act(() => upsertCachedMessage(client, thread, { ...echo, id: 'WA1' }));
+      newest = [echo];
+      await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
+      assert.equal(result.current.data?.length, Math.min(older, 99) + 1);
+    });
+  }
 }
+
+test('the messages a thread has are not written over or shown twice by those read to ask about one being sent', async () => {
+  newest = [outgoing(Date.now())];
+  const { client, result } = await open(false);
+  // The composer shows what the reader sends under an id of its own, and keeps it for what was not sent.
+  const own = (['failed', 'pending'] as const).map((status, n) => ({
+    ...outgoing(Date.now() + n),
+    body: 'mine',
+    status,
+  }));
+  rtl.act(() => {
+    updateCachedMessages(client, KEY, list => list.map(m => (m.id === 'm0' ? { ...m, body: 'edited' } : m)));
+    own.forEach(m => upsertCachedMessage(client, KEY, { ...m, id: `temp_${m.status}` }));
+  });
+  const echo = { ...newest[0], id: 'echo', waMessageId: 'WA1', status: 'sent' as const };
+  newest = [...own.map(m => ({ ...m, id: `stored_${m.status}` })).reverse(), echo];
+  await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
+  assert.deepEqual(
+    result.current.data?.slice(-4).map(m => [m.body, m.status]),
+    [
+      ['edited', undefined],
+      ['on its way', 'sent'],
+      ['mine', 'failed'],
+      ['mine', 'pending'],
+    ],
+  );
+});
 
 test('what became of a message leaves the mark of a thread that is due for a new read', async t => {
   newest = [outgoing(Date.now())];

@@ -9,6 +9,7 @@ import {
 import type { QueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo } from 'react';
 import {
+  byMessageId,
   mergeChatMessages,
   mergeOrAppend,
   mapEngineHistoryMessage,
@@ -421,7 +422,14 @@ async function askAboutSends(queryClient: QueryClient, key: MessagesQueryKey): P
       const [settled] = mergeOrAppend([{ ...send, waMessageId: stored.waMessageId }], stored);
       upsertCachedMessage(queryClient, key, settled, { dropId: send.id });
     } else if (!stored && readBackTo < Date.parse(send.createdAt)) {
-      // WhatsApp's own copy was stored first and took the row's place; the thread has that one from its event.
+      // WhatsApp's own copy was stored first and took the row's place. The event of that one can have named the chat by
+      // its other id, so what the thread lacks comes from the answer. What it has may be newer than that, and a row
+      // without a WhatsApp id may be one it shows under an id of its own.
+      const thread = queryClient.getQueryData<MessagesData>(key)?.pages.flatMap(page => page.db) ?? [];
+      for (const message of [...messages].reverse()) {
+        const id = message.waMessageId;
+        if (id && !thread.some(byMessageId(id))) upsertCachedMessage(queryClient, key, message);
+      }
       updateCachedMessages(queryClient, key, list => removeMessageById(list, send.id));
     }
   }
