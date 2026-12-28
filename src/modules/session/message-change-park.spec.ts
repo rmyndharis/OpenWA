@@ -386,6 +386,35 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       expect(await rowOf('DF-1')).toMatchObject({ chatId: OTHER_CHAT, type: 'text', body: 'first text' });
     });
 
+    it.each<[Change, string, Record<string, unknown>]>([
+      ['an edit', 'the newer text', { type: 'text', body: 'edited text' }],
+      ['a delete through the API', 'no text', { type: 'revoked', body: '' }],
+    ])('leaves %s, landing while an edit kept before reaches the deliveries, %s there', async (change, _what, left) => {
+      await storeRow('O-3');
+      outage = 'on';
+      projector.applyMessageEditQueued(sessionId, {
+        messageId: 'O-3',
+        chatId: CHAT,
+        body: 'first fix',
+        fromMe: false,
+      } as never);
+      await settle();
+      outage = 'off';
+      // The change comes between the read of a delivery and its write.
+      const rows = ds.getRepository(WebhookOutboxEvent);
+      const update = rows.update.bind(rows);
+      jest.spyOn(rows, 'update').mockImplementationOnce(async (...args) => {
+        changes[change]('O-3');
+        await settle();
+        return update(...args);
+      });
+      await recover();
+
+      expect(await rowOf('O-3')).toMatchObject(left);
+      const [delivery] = await rows.find({ where: { sessionId } });
+      expect(delivery.payload).toMatchObject(left);
+    });
+
     it('lets a newer edit that lands replace a kept one, and keeps a later revoke over a kept edit', async () => {
       await storeRow('O-1');
       await storeRow('O-2');

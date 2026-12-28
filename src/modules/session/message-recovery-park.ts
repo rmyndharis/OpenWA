@@ -125,7 +125,8 @@ export class MessageRecoveryPark {
   private historySeq = 0;
 
   private readonly parkSteps: ParkedChangeSteps = {
-    outbox: change => this.parkedOutboxSteps(change),
+    // On the message's chain too: a newer change must not come between the read of a delivery and its write.
+    outbox: change => this.onChain(change.sessionId, change.waMessageId, () => this.parkedOutboxSteps(change)),
     pending: change =>
       this.rowPending(change.sessionId, change.waMessageId) ||
       (change.deferred === true &&
