@@ -93,12 +93,12 @@ test('posts refused for another reason are asked for once more, then show the fa
   assert.equal(reads, 2);
 });
 
-test('posts refused for another reason once the page is back show the failure', async () => {
+test('posts refused for another reason once the page is back are asked for once more, then show the failure', async () => {
   answer = reloading;
   const { result } = open();
   await rtl.waitFor(() => assert.ok(reads > 1));
   const asked = reads;
   answer = () => json({ message: 'down' }, 503);
   await rtl.waitFor(() => assert.equal((result.current.error as { status?: number } | null)?.status, 503));
-  assert.equal(reads, asked + 1);
+  assert.equal(reads, asked + 2);
 });
