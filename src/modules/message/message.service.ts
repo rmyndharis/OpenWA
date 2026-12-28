@@ -888,6 +888,14 @@ export class MessageService implements PluginMessagePort {
         row = await this.messageProjector.inMessageTurn(sessionId, messageId, () => findRow(chatIds));
         if (!row || row.type === 'revoked') throw notFound();
       }
+      // An id of Baileys names neither the chat nor the author, so another member of a group can send a message under it.
+      // The engine holds that one until the session has judged it.
+      if (
+        !messageId.includes('@') &&
+        (await this.messageProjector.isAnotherMessage(sessionId, found.message, chatId))
+      ) {
+        throw notFound();
+      }
 
       const file = await found.download();
       const known = (row.metadata as { media?: { filename?: string } } | null)?.media;

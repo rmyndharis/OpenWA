@@ -140,6 +140,36 @@ describe('fetching the file of one message', () => {
       expect(to.findMessageMedia).not.toHaveBeenCalled();
     });
 
+    // Another member of a group can send a message under the id of this one, and Baileys keeps messages by id alone.
+    it('is not found while the engine holds a message of somebody else under its id', async () => {
+      const to = mediaFetch(ds);
+      const group = { chatId: '120363001@g.us', from: '120363001@g.us' };
+      const held = (author: string) => ({
+        message: described({ ...group, id: 'AAAA', author, isGroup: true, kind: 'group' }),
+        download: to.download,
+      });
+      await to.store({ ...group, waMessageId: 'AAAA', author: CHAT });
+
+      to.findMessageMedia.mockResolvedValue(held('628333@c.us'));
+      await expect(to.fetch('AAAA', group.chatId)).rejects.toMatchObject({ status: 404 });
+      expect(to.download).not.toHaveBeenCalled();
+
+      to.findMessageMedia.mockResolvedValue(held(CHAT));
+      await expect(to.fetch('AAAA', group.chatId)).resolves.toMatchObject({ fetched: true });
+    });
+
+    // The id of whatsapp-web.js says who wrote it, and WhatsApp names an older author by a lid by now.
+    it('is found when WhatsApp names its author by a lid the gateway has no number for', async () => {
+      const to = mediaFetch(ds);
+      const group = { chatId: '120363001@g.us', from: '120363001@g.us' };
+      const id = `false_${group.chatId}_AAAA_${CHAT}`;
+      await to.store({ ...group, waMessageId: id, author: CHAT });
+      const message = described({ ...group, id, author: '777@lid', isGroup: true, kind: 'group' });
+      to.findMessageMedia.mockResolvedValue({ message, download: to.download });
+
+      await expect(to.fetch(id, group.chatId)).resolves.toMatchObject({ fetched: true });
+    });
+
     it('is left as it was when WhatsApp no longer has the file', async () => {
       const to = mediaFetch(ds);
       const { metadata } = await to.store();

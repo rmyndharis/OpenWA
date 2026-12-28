@@ -45,6 +45,7 @@ import { type PreparedWebhookDelivery, WebhookService } from '../webhook/webhook
 import { HookManager } from '../../core/hooks';
 import {
   LAST_ACTIVE_WRITE_WINDOW_MS,
+  claimOf,
   holdEdit,
   noteMessageId,
   type EngineIdentity,
@@ -673,6 +674,12 @@ export class MessageProjector implements OnModuleDestroy {
   /** Queue a message-scoped mutation. A failed operation is isolated so later events still run. */
   enqueueMessageMutation(id: string, messageId: string, work: () => Promise<void>): void {
     this.mutationProjector.enqueueMessageMutation(id, messageId, work);
+  }
+
+  /** Whether a message the engine found is another one than the row under its id is of, as a repeat is judged. */
+  async isAnotherMessage(id: string, message: IncomingMessage, callerChatId: string): Promise<boolean> {
+    const source = { ...claimOf(message), callerChatId };
+    return (await this.mutationProjector.foreignRowReason(id, message.id, source)) !== null;
   }
 
   /** Run `work` in the message's turn: an edit, a reaction or a deletion that comes meanwhile waits for its end. */
