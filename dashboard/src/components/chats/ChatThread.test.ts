@@ -755,11 +755,22 @@ test('a message with neither a text nor a file to show says what it was, and no 
   ]);
 });
 
-test('a text that came with a file shows both', () => {
-  const media = { mimetype: 'image/jpeg', data: '/9j/4AAQ' };
-  const { container } = renderThread('viewer', [{ ...PROMPT, metadata: { media } }]);
-  assert.ok(container.querySelector('.message-bubble.media-type .chat-document-card'));
-  assert.equal(container.querySelector('.message-text')?.textContent, 'Confirm?');
+test('a text or a product that came with a file shows both, and a picture as one', () => {
+  const files = [
+    [{ mimetype: 'image/jpeg', data: '/9j/4AAQ' }, 'img.chat-image-media'],
+    [{ mimetype: 'video/mp4', data: 'AAAA' }, 'video.chat-video-media'],
+    [{ mimetype: 'application/pdf', data: 'JVBERi0=' }, '.chat-document-card'],
+    [{ mimetype: 'application/pdf', omitted: true }, '.message-media-omitted.chat-document-card'],
+    [{ mimetype: 'image/jpeg', omitted: true }, '.message-media-omitted:not(.chat-document-card)'],
+  ] as const;
+  for (const type of ['text', 'product'] as const) {
+    for (const [media, drawn] of files) {
+      const { container } = renderThread('viewer', [{ ...PROMPT, type, metadata: { media } }]);
+      assert.ok(container.querySelector(`.message-bubble.media-type ${drawn}`), `${type}, ${JSON.stringify(media)}`);
+      assert.equal(container.querySelector('.message-text')?.textContent, 'Confirm?');
+      rtl.cleanup();
+    }
+  }
 });
 
 test('an archived sticker previews as an image and an archived voice note as audio', async () => {

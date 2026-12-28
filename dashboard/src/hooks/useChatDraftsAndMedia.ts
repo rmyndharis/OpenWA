@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Chat } from '../services/api';
-import { getMediaSrc, type ChatMessageView } from '../utils/chatMessages';
+import { fileKindOf, getMediaSrc, type ChatMessageView } from '../utils/chatMessages';
 import type { ChatComposerHandle, PendingRetryKey, StagedAttachment } from '../components/chats/ChatComposer';
 import type { LightboxItem } from '../components/chats/MediaLightbox';
 import { readKey } from './useChatsSessionList';
@@ -201,10 +201,7 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
   const imageMessages = useMemo(
     () =>
       messages.filter(
-        m =>
-          !m.metadata?.hdCopyOf &&
-          (m.type === 'image' || m.type === 'sticker') &&
-          Boolean(getMediaSrc(m.metadata?.media)),
+        m => !m.metadata?.hdCopyOf && fileKindOf(m) === 'image' && Boolean(getMediaSrc(m.metadata?.media)),
       ),
     [messages],
   );
