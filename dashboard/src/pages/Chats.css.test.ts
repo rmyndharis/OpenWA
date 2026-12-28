@@ -124,8 +124,9 @@ test('the room is never narrower than its composer, so the emoji button cannot s
     return parts.length === 1 ? 2 * parts[0] : parts[0] + parts[1];
   };
   const pill = '.chats-page .message-input-pill';
+  const footer = sides(value('.chats-page .room-input-footer', 'padding-inline'));
   const floor =
-    sides(value('.chats-page .room-input-footer', 'padding-inline')) +
+    footer +
     2 * px(value('.chats-page .input-form', 'gap')) +
     px(value('.chats-page .btn-input-accessory', 'width')) +
     sides(value(pill, 'padding-inline')) +
@@ -135,6 +136,12 @@ test('the room is never narrower than its composer, so the emoji button cannot s
     px(value('.chats-page .btn-input-accessory.inside', 'width')) +
     px(value('.chats-page .btn-send-message', 'width'));
   assert.ok(px(value('.chats-page .chats-room', 'min-width')) >= floor, `the composer needs ${floor}px`);
+  // The canned replies button comes on top of that, and goes where the footer has no room for it.
+  const both = floor - footer + px(value(pill, 'gap')) + px(value('.chats-page .btn-input-accessory.inside', 'width'));
+  const gone = /@container \(max-width: (.+?)\) \{\s*\.chats-page \.btn-canned-replies \{\s*display: none/.exec(css);
+  assert.ok(gone, 'the canned replies button stays in a room of any width');
+  assert.ok(px(gone[1]) >= both, `with the canned replies button the footer needs ${both}px`);
+  assert.equal(value('.chats-page .room-input-footer', 'container-type'), 'inline-size');
   // The list column is what gives way when the room needs the width.
   assert.notEqual(value('.chats-page .chats-sidebar', 'flex-shrink'), '0');
 });

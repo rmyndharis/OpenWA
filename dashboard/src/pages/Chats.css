@@ -3245,6 +3245,8 @@
   padding-inline: 1rem;
   box-sizing: border-box;
   flex-shrink: 0;
+  /* What fits in the pill is set against the width of the footer (the container query below). */
+  container-type: inline-size;
 }
 
 /* The field grows upwards with its draft, and the buttons stay beside its last line. */
@@ -3291,6 +3293,14 @@
   height: 36px;
   /* The same inside the pill, whose border leaves 44px. */
   margin-block-end: 4px;
+}
+
+/* With both toggles in the pill the composer needs 270px. Where the footer holds less, as beside the contact panel
+   (see .chats-room), the canned replies button goes, and the templates are left to `/name`. */
+@container (max-width: 17rem) {
+  .chats-page .btn-canned-replies {
+    display: none;
+  }
 }
 
 .chats-page .message-input-pill {

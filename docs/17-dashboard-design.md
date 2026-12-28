@@ -494,7 +494,8 @@ like any other message; Escape or the picker's close button leaves the draft to 
 and a send the gateway refuses gives the draft back with the picker still closed for it.
 The canned replies button beside the emoji toggle, there for any API key that has the picker, lists the
 same templates with a search over their names and texts. The one picked goes in at the caret of the
-draft, and takes the place of the draft only where that is a `/` word.
+draft, and takes the place of the draft only where that is a `/` word. A composer too narrow for both
+toggles leaves this button out.
 A template with placeholders such as `{{name}}` is not sent exactly as inserted, and the composer
 says the placeholders are to be filled in for as long as one of them is left in the draft. A thread
 at its bottom stays there when the composer under it changes height, and a thread the page scrolled

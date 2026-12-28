@@ -1032,7 +1032,7 @@ function ChatComposer({
                   setShowCannedReplies(!showCannedReplies);
                 }}
                 disabled={sending}
-                className={`btn-input-accessory inside ${showCannedReplies ? 'active' : ''}`}
+                className={`btn-input-accessory inside btn-canned-replies ${showCannedReplies ? 'active' : ''}`}
                 title={t('chats.slash.title')}
                 aria-label={t('chats.slash.title')}
                 aria-expanded={showCannedReplies}
