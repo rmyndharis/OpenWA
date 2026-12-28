@@ -675,6 +675,20 @@ for (const [what, told, media, mediaPath] of [
   });
 }
 
+test('a picture whose own copy took its place is shown sent, though the read that brings its file is refused', async () => {
+  newest = [{ ...outgoing(Date.now()), metadata: { media: photo } }];
+  const { result } = await open(false);
+  unanswered = 0;
+  newest = [{ ...newest[0], id: 'echo', waMessageId: 'WA1', status: 'sent' }];
+  await rtl.waitFor(() => assert.equal(late.length, 1));
+  storedStatus = 500;
+  late[0]();
+  await rtl.waitFor(() => assert.equal(late.length, 2));
+  assert.equal(stored.at(-1)?.media, true);
+  late[1]();
+  await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
+});
+
 test('the messages a thread has are not written over or shown twice by those read to ask about one being sent', async () => {
   const now = Date.now();
   const other = (n: number, body: string) => ({

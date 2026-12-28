@@ -438,9 +438,10 @@ async function askAboutSends(queryClient: QueryClient, key: MessagesQueryKey): P
       // The path as well: a file that only the archive holds is drawn from there.
       return [{ ...known, mediaPath: m.mediaPath, metadata: { ...known.metadata, media } }];
     });
-  // The row that goes can hold the picture it was sent with, so a file the thread lacks is not left out.
+  // The row that goes can hold the picture it was sent with, so a file the thread lacks is not left out. Where that read
+  // is refused, the message is still shown as sent, with the button that loads its file.
   if (sends.some(replaced) && lacking(inThread()).some(m => m.metadata?.media?.omitted)) {
-    ({ messages } = await read(true));
+    ({ messages } = await read(true).catch(() => ({ messages })));
   }
   for (const send of sends) {
     // One that left the thread while an answer was out went with the others when the chat was cleared.
