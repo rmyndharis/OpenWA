@@ -508,6 +508,8 @@ before(async () => {
   });
   ({ installJsdomGlobals } = await import('../test-helpers/jsdom.ts'));
   await installJsdomGlobals();
+  // jsdom has no layout, and so no scrollIntoView.
+  Element.prototype.scrollIntoView = () => undefined;
   installFetchStub();
   // RoleProvider initializes from sessionStorage; 'admin' makes canWrite true so the composer
   // controls render enabled.

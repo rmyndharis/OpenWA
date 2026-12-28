@@ -886,8 +886,12 @@ function ChatThread({
                 <button
                   type="button"
                   className={`message-media-omitted ${msg.type === 'document' ? 'chat-document-card' : ''}`}
-                  onClick={() => {
-                    if (!isInert) void downloadMedia(msg, previewKind !== null);
+                  onClick={event => {
+                    if (isInert) return;
+                    // The file opens in this place. Partly above the edge of the thread it would count as above the
+                    // reader, who is held through all that grows there, and end out of sight.
+                    if (previewKind) event.currentTarget.scrollIntoView({ block: 'nearest' });
+                    void downloadMedia(msg, previewKind !== null);
                   }}
                   disabled={!sessionId || !msg.waMessageId}
                   // Not disabled, so the keyboard stays on the button. A fetch from WhatsApp can take a minute: a

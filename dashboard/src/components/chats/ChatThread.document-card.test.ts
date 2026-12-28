@@ -17,6 +17,8 @@ let RoleProvider: typeof import('../RoleProvider.tsx').RoleProvider;
 before(async () => {
   const { installJsdomGlobals } = await import('../../test-helpers/jsdom.ts');
   await installJsdomGlobals();
+  // jsdom has no layout, and so no scrollIntoView.
+  Element.prototype.scrollIntoView = () => undefined;
   const { i18nReady } = await import('../../i18n/index.ts');
   await i18nReady;
   rtl = await import('@testing-library/react');

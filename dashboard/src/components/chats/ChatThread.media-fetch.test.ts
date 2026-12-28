@@ -74,6 +74,8 @@ type Answer = () => Response | Promise<Response>;
 
 let calls: string[];
 let saved: string[];
+/** What was brought into view, and how. */
+let broughtIn: Array<{ el: Element; how: unknown }>;
 /** Opens another chat in the page of renderThread, or closes the one that is open. */
 let open: (chat: Chat | null) => void;
 const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
@@ -91,6 +93,11 @@ function serve(...answers: Answer[]): void {
 beforeEach(() => {
   calls = [];
   saved = [];
+  broughtIn = [];
+  // jsdom has no layout, and so no scrollIntoView.
+  Element.prototype.scrollIntoView = function (this: Element, how) {
+    broughtIn.push({ el: this, how });
+  };
   URL.createObjectURL = () => 'blob:file';
   URL.revokeObjectURL = () => {};
   Object.defineProperty(window.HTMLAnchorElement.prototype, 'click', {
@@ -232,6 +239,21 @@ test('a picture the gateway does not hold is fetched from WhatsApp and shown in 
   assert.equal(picture.getAttribute('src'), 'blob:file');
   assert.deepEqual(calls, [`GET ${PATH}`, `POST ${PATH}`, `GET ${PATH}`]);
   assert.deepEqual(saved, [], 'the picture was saved as a file instead');
+});
+
+test('a press brings the button wholly into view before the picture opens in its place, and only that press', async () => {
+  let answer!: (blob: Response) => void;
+  serve(() => new Promise(resolve => (answer = resolve)));
+  const container = renderThread(fromHistory('image'));
+  const button = marker(container);
+  rtl.fireEvent.click(button);
+  assert.ok(broughtIn[0]?.el === button, 'a button half above the edge has its picture open above the thread');
+  assert.deepEqual(broughtIn[0].how, { block: 'nearest' });
+  await waitFor(() => assert.ok(inert(container)));
+  rtl.fireEvent.click(marker(container));
+  answer(file());
+  await waitFor(() => assert.ok(container.querySelector('img.chat-image-media')));
+  assert.equal(broughtIn.length, 1, 'the reader is moved again');
 });
 
 test('a document is saved under the name the gateway answers, which its card shows from then on', async () => {
