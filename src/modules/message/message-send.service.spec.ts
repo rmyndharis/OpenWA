@@ -1600,7 +1600,7 @@ describe('MessageSendService', () => {
 
       expect(repository.findOne).toHaveBeenCalledWith({
         where: { sessionId: 'sess-1', waMessageId: 'wa-quoted-9' },
-        select: { id: true, body: true },
+        select: { id: true, type: true, body: true },
       });
       expect(repository.create).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1609,6 +1609,23 @@ describe('MessageSendService', () => {
           }) as unknown,
         }),
       );
+    });
+
+    // whatsapp-web.js keeps the map picture of a location in its body, and rows of earlier versions hold the preview of
+    // other kinds there.
+    it.each([
+      ['the map of a location', 'location', '/9j/4AAQSkZJRgABAQAA', ''],
+      ['the picture an earlier version stored for a prompt', 'unknown', 'iVBORw0KGgoAAAANSUhEUg==', ''],
+      ['the text of a location', 'location', 'Our shop', 'Our shop'],
+      ['a text that looks like a picture', 'text', '/9j/4AAQSkZJRgABAQAA', '/9j/4AAQSkZJRgABAQAA'],
+      ['a message without a text', 'image', null, ''],
+    ])('stores as the quote what was written, for %s', async (_label, type, body, quoted) => {
+      (repository.findOne as jest.Mock).mockResolvedValueOnce({ id: 'row-9', type, body });
+
+      await service.sendText('sess-1', { chatId: 'test@c.us', text: 'hi', quotedMessageId: 'wa-quoted-9' });
+
+      const [[row]] = (repository.create as jest.Mock).mock.calls as [[{ metadata: { quotedMessage: unknown } }]];
+      expect(row.metadata.quotedMessage).toEqual({ id: 'wa-quoted-9', body: quoted });
     });
 
     it('still stores the quote when the quoted row cannot be read', async () => {
@@ -1949,7 +1966,7 @@ describe('MessageSendService', () => {
       // into another session's outgoing row.
       expect(repository.findOne).toHaveBeenCalledWith({
         where: { sessionId: 'sess-1', chatId: In(['test@c.us', 'test@s.whatsapp.net']), waMessageId: 'PROMPT-1' },
-        select: { id: true, body: true },
+        select: { id: true, type: true, body: true },
       });
       expect(repository.create).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1998,6 +2015,7 @@ describe('MessageSendService', () => {
           toUnixSeconds: (ts: number) => ts,
           loadLib: () =>
             Promise.resolve({
+              proto: { Message: { fromObject: (c: unknown) => c } },
               normalizeMessageContent: (c: unknown) => c,
               getContentType: (c: Record<string, unknown> | undefined) =>
                 Object.keys(c ?? {}).find(k => k === 'conversation' || k.includes('Message')),

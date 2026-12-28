@@ -81,6 +81,7 @@ function makeMessaging(stored: unknown = PROMPT, opts: { ephemeralExpiration?: n
       Promise.resolve({
         normalizeMessageContent: (c: unknown) => c,
         getContentType: (c: unknown) => contentTypeOf(c),
+        proto: { Message: { fromObject: (content: unknown) => content } },
       } as never),
     getStoredMessage,
     wasDeletedForEveryone: () => false,

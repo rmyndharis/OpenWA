@@ -17,6 +17,8 @@ import {
   buildIncomingMessageBase,
   mapContactFields,
   mapWwebjsMessageType,
+  PICTURE_BODY_TYPES,
+  type RawMessageFields,
   wwebjsBody,
 } from './message-mapper';
 import { extractWwebjsCall, plannedInboundDownload, wwebjsAckToDeliveryStatus } from './wwebjs-messaging';
@@ -89,14 +91,14 @@ export interface WwebjsDropLogger {
   debug: (message: string, meta?: Record<string, unknown>) => void;
 }
 
-/** What the two checks below read. A chat's `lastMessage` carries less than a Message, so each field is optional. */
+/** What the two checks below read of a message. */
 export interface WwebjsEntryProbe {
   id?: SerializedWid | string;
   type: string;
   body?: string;
   hasMedia?: boolean;
   /** WhatsApp Web's own model: `viewMode` is `HIDDEN` on one shown nowhere, `SCHEDULED_MESSAGE` on one not sent yet. */
-  _data?: { viewMode?: string };
+  _data?: RawMessageFields['_data'] & { viewMode?: string };
 }
 
 /**
@@ -126,7 +128,7 @@ export function isNotice(msg: WwebjsEntryProbe, logger?: WwebjsDropLogger): bool
 export function isUnlistedContentless(msg: WwebjsEntryProbe, logger?: WwebjsDropLogger): boolean {
   if (msg._data?.viewMode === 'SCHEDULED_MESSAGE') return true;
   const hidden = msg._data?.viewMode === 'HIDDEN';
-  if ((Boolean(msg.body) || Boolean(msg.hasMedia)) && !(hidden && msg.type === 'interactive_response')) {
+  if ((Boolean(wwebjsBody(msg)) || Boolean(msg.hasMedia)) && !(hidden && msg.type === 'interactive_response')) {
     return false;
   }
   const kind = mapWwebjsMessageType(msg.type);
@@ -561,9 +563,11 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
   client.on('message_edit', (message, newBody) => {
     try {
       // Raised for any change of a message's body or caption attribute, with `message` read after it. Users edit
-      // only texts and captions, and `message.body` is the text shown: for a message with a file its caption, as
-      // the body attribute holds a thumbnail WhatsApp Web may replace. Any other change is no edit.
-      if ((message.type !== MessageTypes.TEXT && !message.hasMedia) || String(newBody ?? '') !== message.body) {
+      // only texts and captions: the body attribute of a photo, video or document holds a thumbnail WhatsApp Web may
+      // replace. Any other change is no edit.
+      const text = wwebjsBody(message);
+      const captioned = message.hasMedia || (PICTURE_BODY_TYPES.has(message.type) && text);
+      if ((message.type !== MessageTypes.TEXT && !captioned) || String(newBody ?? '') !== text) {
         host.logger.debug('Ignoring a message_edit that is no edit of a text or caption', {
           msgId: message.id?._serialized,
           type: message.type,
@@ -573,18 +577,7 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
       // whatsapp-web.js keeps `message.timestamp` at the ORIGINAL creation time. Consumers need
       // occurrence time for ordering multiple edits, so stamp the edit at receipt and project the
       // otherwise-normal message fields through the same adapter mapper used by inbound messages.
-      const editTimestamp = Math.floor(Date.now() / 1000);
-      const base = buildIncomingMessageBase({
-        id: message.id,
-        from: message.from,
-        to: message.to,
-        body: message.body,
-        type: message.type,
-        timestamp: editTimestamp,
-        fromMe: message.fromMe,
-        author: message.author,
-        mentionedIds: message.mentionedIds,
-      });
+      const base = buildIncomingMessageBase({ ...message, timestamp: Math.floor(Date.now() / 1000) });
       const payload: EditedMessage = buildEditedMessage(base, Boolean(message.hasMedia));
       if (isDecryption(payload)) {
         host.logger.debug('Ignoring the message_edit of a message decrypted in place', { msgId: payload.messageId });

@@ -16,7 +16,7 @@ import type { ChatRowActions } from '../components/chats/chatActionItems';
 import type { MuteDuration } from '../components/chats/ChatDialogs';
 import { useToastActions } from './useToast';
 import { useDeniedPermissions } from './useRole';
-import { messagesQueryKey } from './useChatMessages';
+import { clearThread, messagesQueryKey } from './useChatMessages';
 import { resolvedPhoneQuery } from './useResolvedPhone';
 import { readKey, type ChatsSessionList } from './useChatsSessionList';
 import type { ChatMarkReadState } from './useChatMarkRead';
@@ -384,7 +384,7 @@ export function useChatRowActions({
           unreadCount: 0,
         });
         // The thread cache holds the messages just deleted; the next open reads the empty chat.
-        await queryClient.invalidateQueries({ queryKey: messagesQueryKey(sessionId, chat.id) });
+        await clearThread(queryClient, messagesQueryKey(sessionId, chat.id));
       } else {
         expectSuccess(await sessionApi.deleteChat(sessionId, chat.id));
         showSuccessToast(t('chats.rowActions.deleted', { name }));

@@ -52,7 +52,7 @@ function messaging(
     normalizedSelfJid: () => '628177@s.whatsapp.net',
     getEphemeralExpiration: () => undefined,
     toUnixSeconds: () => 1,
-    loadLib: () => Promise.resolve({} as never),
+    loadLib: () => Promise.resolve({ proto: { Message: { fromObject: (content: unknown) => content } } } as never),
     getStoredMessage: () => Promise.resolve({ key: { ...LAST.key, fromMe: true }, message: {}, messageTimestamp: 1 }),
     wasDeletedForEveryone: () => false,
     pendingEditOf: () => undefined,

@@ -5125,10 +5125,10 @@ describe('BaileysAdapter inbound fan-out', () => {
     });
   });
 
-  it('EDIT protocolMessage: extracts media caption correctly (e.g. image caption)', async () => {
+  it.each(['imageMessage', 'instantImageMessage'])('EDIT protocolMessage: reads the caption of an %s', async kind => {
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
     const baileys = jest.requireMock('@whiskeysockets/baileys') as { getContentType: jest.Mock };
-    baileys.getContentType.mockReturnValueOnce('protocolMessage').mockReturnValueOnce('imageMessage');
+    baileys.getContentType.mockReturnValueOnce('protocolMessage').mockReturnValueOnce(kind);
 
     const onMessage = jest.fn();
     const onMessageEdited = jest.fn();
@@ -5149,7 +5149,10 @@ describe('BaileysAdapter inbound fan-out', () => {
               key: { id: 'ORIGINAL_MSG_ID' },
               type: 14, // MESSAGE_EDIT
               editedMessage: {
-                imageMessage: { caption: 'Edited image caption text' },
+                [kind]: {
+                  caption: 'Edited image caption text',
+                  contextInfo: { mentionedJid: ['628222@s.whatsapp.net'] },
+                },
               },
             },
           },
@@ -5169,6 +5172,7 @@ describe('BaileysAdapter inbound fan-out', () => {
     expect(edited.timestamp).toBe(1700000035);
     expect(edited.type).toBe('image');
     expect(edited.hasMedia).toBe(true);
+    expect(edited.mentionedIds).toEqual(['628222@c.us']);
   });
 
   it('EDIT protocolMessage: correctly maps senderId for own outgoing edits (fromMe = true)', async () => {
@@ -6970,13 +6974,19 @@ describe('BaileysAdapter store-backed ops', () => {
     },
   );
 
+  // Recipients read the new caption from content of the message's own kind, and nothing else in it.
+  const recaptioned = (kind: string) => ({ forward: { key: ownStored.key, message: { [kind]: { caption: 'new' } } } });
   it.each([
-    ['a text with a link preview', { extendedTextMessage: { text: 'hi' } }],
-    ['a photo caption', { imageMessage: { caption: 'old' } }],
-    ['a video caption', { videoMessage: { caption: 'old' } }],
-    ['a document caption', { documentMessage: { caption: 'old', fileName: 'a.pdf' } }],
-    ['a text in a disappearing chat', { ephemeralMessage: { message: { conversation: 'hi' } } }],
-  ])('editMessage still edits %s', async (_kind, message) => {
+    ['a text with a link preview', { extendedTextMessage: { text: 'hi' } }, { text: 'new', linkPreview: null }],
+    ['a photo caption', { imageMessage: { caption: 'old', directPath: '/a' } }, recaptioned('imageMessage')],
+    ['a video sent without a caption', { videoMessage: { directPath: '/a' } }, recaptioned('videoMessage')],
+    ['a document caption', { documentMessage: { caption: 'old', fileName: 'a.pdf' } }, recaptioned('documentMessage')],
+    [
+      'a text in a disappearing chat',
+      { ephemeralMessage: { message: { conversation: 'hi' } } },
+      { text: 'new', linkPreview: null },
+    ],
+  ])('editMessage still edits %s', async (_kind, message, content) => {
     jest
       .requireMock<Record<string, jest.Mock>>('@whiskeysockets/baileys')
       .normalizeMessageContent.mockImplementation((c: { ephemeralMessage?: { message: unknown } } | undefined) =>
@@ -6990,7 +7000,9 @@ describe('BaileysAdapter store-backed ops', () => {
       timestamp: SENT_AT,
       engineChatId: '628111@c.us',
     });
-    expect(fakeSock.sendMessage).toHaveBeenCalledTimes(1);
+    expect(fakeSock.sendMessage.mock.calls.map(([, sent]) => sent as unknown)).toEqual([
+      { ...content, edit: ownStored.key },
+    ]);
   });
 
   it('editMessage throws MessageNotFoundError when the stored key belongs to another chat', async () => {

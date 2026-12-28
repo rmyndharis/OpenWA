@@ -76,7 +76,10 @@ const lib = {
   getContentType: (content: Record<string, unknown> | undefined) => Object.keys(content ?? {})[0],
   isRealMessage: () => true,
   proto: {
-    Message: { ProtocolMessage: { Type: { REVOKE: 0, MESSAGE_EDIT: 14 } } },
+    Message: {
+      fromObject: (content: unknown) => content,
+      ProtocolMessage: { Type: { REVOKE: 0, MESSAGE_EDIT: 14 } },
+    },
     PinInChat: { Type: { PIN_FOR_ALL: 1, UNPIN_FOR_ALL: 2 } },
   },
   BufferJSON: { replacer: (_k: string, v: unknown) => v, reviver: (_k: string, v: unknown) => v },

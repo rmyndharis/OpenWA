@@ -1,14 +1,22 @@
 import { useState, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { MessageSquare, Copy } from 'lucide-react';
 import { applyChatListFilter, filterChats, type ChatListFilter } from '../utils/chatFilters';
 import type { Chat, Channel } from '../services/api';
 import { isRenderableMessage, type ChatMessageView } from '../utils/chatMessages';
 import { copyToClipboard } from '../utils/clipboard';
+import { beingSent } from '../utils/messagePages';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useToastActions } from '../hooks/useToast';
 import { useDeniedPermissions, useRole } from '../hooks/useRole';
-import { useChatMessages, loadMoreOfThread, refreshFailed } from '../hooks/useChatMessages';
+import {
+  useChatMessages,
+  useHistoryPending,
+  loadMoreOfThread,
+  messagesQueryKey,
+  refreshFailed,
+} from '../hooks/useChatMessages';
 import { useChatScrollPosition } from '../hooks/useChatScrollPosition';
 import { useChatsSessionList, readKey } from '../hooks/useChatsSessionList';
 import { useChatsTabData } from '../hooks/useChatsTabData';
@@ -147,6 +155,7 @@ export function Chats() {
 
   // 3. Message history query
   const threadQuery = useChatMessages(selectedSessionId, activeChat?.id ?? null, engineType !== 'baileys');
+  const historyPending = useHistoryPending(selectedSessionId, activeChat?.id ?? null);
   const messages = threadQuery.data ?? EMPTY_MESSAGES;
 
   // 4. Drafts, staged attachments, reply target, and media lightbox (runs before scroll restore)
@@ -165,7 +174,7 @@ export function Chats() {
   } = useChatScrollPosition(
     activeChat ? `${selectedSessionId}:${activeChat.id}` : null,
     hasRenderableMessages,
-    threadQuery.isFetchingNextPage,
+    threadQuery.isFetching || historyPending || messages.some(beingSent),
   );
 
   const {
@@ -174,6 +183,7 @@ export function Chats() {
     refetch: refetchMessages,
     fetchNextPage,
   } = threadQuery;
+  const queryClient = useQueryClient();
   const handleLoadOlderMessages = useCallback(() => {
     const query = {
       isRefetchError: threadRefreshError,
@@ -182,8 +192,17 @@ export function Chats() {
       fetchNextPage,
     };
     if (!refreshFailed(query)) onOlderMessagesRequested();
-    void loadMoreOfThread(query);
-  }, [threadRefreshError, olderPageError, refetchMessages, fetchNextPage, onOlderMessagesRequested]);
+    void loadMoreOfThread(queryClient, messagesQueryKey(selectedSessionId, activeChat?.id ?? ''), query);
+  }, [
+    threadRefreshError,
+    olderPageError,
+    refetchMessages,
+    fetchNextPage,
+    onOlderMessagesRequested,
+    queryClient,
+    selectedSessionId,
+    activeChat?.id,
+  ]);
 
   // 6. Mark-as-read coalescing and visibility/unseen-thread handling
   const markRead = useChatMarkRead({

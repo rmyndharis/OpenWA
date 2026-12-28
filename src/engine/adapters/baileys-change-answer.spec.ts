@@ -95,7 +95,10 @@ describe('a Baileys change WhatsApp has to accept', () => {
           normalizeMessageContent: (content: unknown) => content,
           proto: {
             PinInChat: { Type: { PIN_FOR_ALL: 1, UNPIN_FOR_ALL: 2 } },
-            Message: { ProtocolMessage: { Type: { GROUP_MEMBER_LABEL_CHANGE: 30 } } },
+            Message: {
+              fromObject: (content: unknown) => content,
+              ProtocolMessage: { Type: { GROUP_MEMBER_LABEL_CHANGE: 30 } },
+            },
           },
         }),
       rememberOwnSend: () => undefined,

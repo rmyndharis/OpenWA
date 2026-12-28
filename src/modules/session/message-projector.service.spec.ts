@@ -924,6 +924,17 @@ describe('MessageProjector (inbound projection)', () => {
       expect(projector.inFlightInbound('other-session', 'wamid.1')).toBeUndefined();
     });
 
+    it('lends a quote no map picture, which is the body of a location on whatsapp-web.js', async () => {
+      const engine = makeEngine();
+      engines.set(SESSION_ID, engine);
+      hookManager.execute.mockImplementationOnce(() => new Promise(() => undefined));
+
+      projector.handleInboundMessage(SESSION_ID, engine, makeIncoming({ type: 'location', body: '/9j/4AAQSkZJRg==' }));
+      await settle();
+
+      expect(projector.inFlightInbound(SESSION_ID, 'wamid.1')).toEqual({ chatId: '15550001111@c.us', body: '' });
+    });
+
     it('lends no text to a quote once the message is revoked before its row is written', async () => {
       const engine = makeEngine();
       engines.set(SESSION_ID, engine);

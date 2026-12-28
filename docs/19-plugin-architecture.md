@@ -532,7 +532,9 @@ reads `input.chatId` on a single send reads it here too. A handler may rewrite t
 rewritten `chatId` is ignored: the item always goes to its own recipient. On a single send the rewritten
 `input` is what gets sent, but not where it goes: the gate puts back the caller's `chatId`, `toChatId`,
 `fromChatId`, `quotedMessageId` and `messageId` (and a status post's `options.recipients`), and drops any of
-them the caller did not send, so a handler can rewrite content but never retarget a send.
+them the caller did not send, so a handler can rewrite content but never retarget a send. A text message, a
+reply, an edit or a text status that a handler leaves without its text is refused with `400`; answer `false`
+to stop a send.
 
 An album send (`POST /api/sessions/:sessionId/messages/send-album`) runs `message:sending` once per photo,
 with type `image` and the `input` a single `send-image` has, all of them before anything goes out, so a veto of

@@ -11,6 +11,17 @@ const logger = createLogger('SendingGate');
  */
 const PINNED_ROUTING_FIELDS = ['chatId', 'toChatId', 'fromChatId', 'quotedMessageId', 'messageId'] as const;
 
+/**
+ * Where a send that is nothing but its text holds it, by type. A handler may rewrite that text, not take it away: the
+ * send would go out empty. A bulk item is held to the same rule by `BulkMessageService.assertItemContent`.
+ */
+const TEXT_FIELDS = new Map([
+  ['text', 'text'],
+  ['reply', 'text'],
+  ['edit', 'body'],
+  ['status-text', 'text'],
+]);
+
 const PROTOTYPE_POLLUTION_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
 const MAX_SANITIZE_DEPTH = 64;
@@ -280,5 +291,14 @@ export async function applySendingGate<T extends object>(
     );
   }
   // Use the potentially plugin-modified content while stripping dangerous keys and pinning caller routing fields.
-  return applyPinnedRouting(envelope.input as Record<string, unknown>, pinnedRouting) as T;
+  const gated = applyPinnedRouting(envelope.input as Record<string, unknown>, pinnedRouting);
+  const textField = TEXT_FIELDS.get(type);
+  // Only a text the handler took away: a plugin's own send can come without one.
+  if (textField && (input as Record<string, unknown>)[textField]) {
+    const text = gated[textField];
+    if (typeof text !== 'string' || !text) {
+      throw new BadRequestException(`A message:sending handler left the send without its ${textField}`);
+    }
+  }
+  return gated as T;
 }

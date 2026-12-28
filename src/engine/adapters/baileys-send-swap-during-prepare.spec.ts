@@ -105,6 +105,7 @@ describe('Baileys sends whose socket or readiness changes during pre-send prepar
           prepareWAMessageMedia,
           normalizeMessageContent: (m: unknown) => m,
           getContentType: () => 'conversation',
+          proto: { Message: { fromObject: (content: unknown) => content } },
         } as never),
       getStoredMessage: jest.fn(() => {
         onQuoteLookup?.();

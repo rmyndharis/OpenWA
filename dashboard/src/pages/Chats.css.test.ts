@@ -221,3 +221,12 @@ test('forced colours draw an edge around every message bubble, whose fill and sh
   const forced = [...css.matchAll(/@media \(forced-colors: active\)\s*\{([\s\S]*?)\n\}/g)].map(m => m[1]).join('\n');
   assert.match(forced, /\.chats-page \.message-bubble\s*\{[^}]*border:\s*1px solid CanvasText/);
 });
+
+test('what stands in for the posts of a channel is centred in the pane, though the posts keep to its start edge', () => {
+  assert.equal(declared('.chats-page .messages-list', 'align-items'), 'flex-start');
+  // Each centres its own content, across a width it only has when it is stretched.
+  for (const note of ['messages-loading', 'messages-empty']) {
+    assert.equal(declared(`.chats-page .${note}`, 'align-items'), 'center');
+    assert.equal(declared(`.chats-page .messages-list > .${note}`, 'align-self'), 'stretch');
+  }
+});

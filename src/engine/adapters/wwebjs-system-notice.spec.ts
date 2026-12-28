@@ -331,7 +331,7 @@ describe('a whatsapp-web.js system notice', () => {
     it('logs nothing for a kept entry that carries something, or whose kind the gateway maps', async () => {
       const { client, logger, onMessage } = wired();
 
-      client.emit('message', model('interactive', { body: 'Pick one' }));
+      client.emit('message', model('interactive', { data: { caption: 'Pick one' } }));
       client.emit('message', model('unknown', { hasMedia: true }));
       client.emit('message', model('chat'));
       client.emit('message', model('revoked'));

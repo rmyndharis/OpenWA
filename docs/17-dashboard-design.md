@@ -512,9 +512,16 @@ inside either panel does the same, and so does starting a reply from the menu of
 The message thread is paged. `useChatMessages` is a `useInfiniteQuery` whose cursor is the number
 of DB rows fetched so far, not the length of the rendered list — the thread also carries engine
 history and drops the duplicates between the two, so its length is not an offset the gateway would
-agree with. Reaching the top requests the next page; the reading position is held across the
-prepend rather than jumping. Both rules are pure functions with tests: `utils/messagePages.ts` for
-the cursor, `shouldFetchOlderMessages` in `utils/scrollDecision.ts` for when to ask.
+agree with. Reaching the top requests the next page. Both rules are pure functions with tests:
+`utils/messagePages.ts` for the cursor, `shouldFetchOlderMessages` in `utils/scrollDecision.ts` for
+when to ask. Older messages that land above the reader leave the reading position where it is,
+whether they come with such a page, with a refresh or with a history that was late. The position is
+that of a message, so a chat opened again shows the one its reader left. One whose messages are all
+gone, as after a clear, opens at its newest message.
+
+What the thread was read too early for is asked for on its own every five seconds, without reading
+its pages again: the history that WhatsApp Web refuses while it reloads its page, and the outcome of
+a message that was still being sent. A channel asks for its posts as often while the page reloads.
 
 Pages live under `dashboard/src/pages/`, each as a `*.tsx` + `*.css` pair (e.g. `Sessions.tsx` +
 `Sessions.css`). Pages are lazy-loaded in `App.tsx` via `React.lazy` + `Suspense`.

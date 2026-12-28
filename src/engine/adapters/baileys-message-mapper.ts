@@ -384,11 +384,14 @@ export function mapBaileysMessageType(
     case 'conversation':
     case 'extendedTextMessage':
       return 'text';
+    // An instant photo or video, which disappears after a day at most, is an ImageMessage or VideoMessage under a
+    // content key of its own, and so is a round video note.
     case 'imageMessage':
+    case 'instantImageMessage':
       return 'image';
     case 'videoMessage':
+    case 'instantVideoMessage':
     case 'ptvMessage':
-      // A round video note is a VideoMessage under its own content key.
       return 'video';
     case 'audioMessage':
       return isPtt ? 'voice' : 'audio';
@@ -456,12 +459,16 @@ export interface BaileysBodyContent {
   extendedTextMessage?: { text?: string | null } | null;
   imageMessage?: { caption?: string | null } | null;
   videoMessage?: { caption?: string | null } | null;
+  instantImageMessage?: { caption?: string | null } | null;
+  instantVideoMessage?: { caption?: string | null } | null;
   documentMessage?: { caption?: string | null } | null;
   interactiveMessage?: { body?: { text?: string | null } | null } | null;
   buttonsMessage?: { contentText?: string | null } | null;
   templateMessage?: {
     hydratedTemplate?: { hydratedContentText?: string | null } | null;
     hydratedFourRowTemplate?: { hydratedContentText?: string | null } | null;
+    /** A template can hold an interactive message instead, which is what WhatsApp Web shows of it. */
+    interactiveMessageTemplate?: { body?: { text?: string | null } | null } | null;
   } | null;
   interactiveResponseMessage?: { body?: { text?: string | null } | null } | null;
   /** A business list prompt's description (or title when description is absent). */
@@ -487,6 +494,11 @@ export interface BaileysBodyContent {
   contactsArrayMessage?: { contacts?: Array<{ vcard?: string | null }> | null } | null;
   /** A placed order: the customer's note, else the order's own title. */
   orderMessage?: { message?: string | null; orderTitle?: string | null } | null;
+  /** What somebody wrote with a live location, or with an invite to a group or to manage or follow a channel. */
+  liveLocationMessage?: { caption?: string | null } | null;
+  groupInviteMessage?: { caption?: string | null } | null;
+  newsletterAdminInviteMessage?: { caption?: string | null } | null;
+  newsletterFollowerInviteMessageV2?: { caption?: string | null } | null;
   /** A shared product card: the accompanying text, else the product's — or the catalog's — title. */
   productMessage?: {
     body?: string | null;
@@ -532,6 +544,7 @@ const pollCreationOf = <P>(content: PollCreationKeys<P> | null | undefined): P |
  * name, which button label the user tapped, a list row's title, and a shared contact card's
  * vCard(s). Multiple vCards from a `contactsArrayMessage` are newline-joined; RFC 6350 allows
  * concatenated vCards in one stream, so this is a single valid multi-card body, not string mangling.
+ * Then what somebody wrote with a live location or an invite, and with an order or a product.
  * Returns `''` when the message carries no extractable text. Pass the NORMALIZED content
  * (ephemeral/viewOnce/documentWithCaption wrappers already unwrapped), as the adapter does.
  */
@@ -541,14 +554,16 @@ export function extractBaileysBody(content: BaileysBodyContent): string {
     content.extendedTextMessage?.text ??
     content.imageMessage?.caption ??
     content.videoMessage?.caption ??
+    content.instantImageMessage?.caption ??
+    content.instantVideoMessage?.caption ??
     content.documentMessage?.caption ??
     content.interactiveMessage?.body?.text ??
     content.buttonsMessage?.contentText ??
-    content.templateMessage?.hydratedTemplate?.hydratedContentText ??
-    content.templateMessage?.hydratedFourRowTemplate?.hydratedContentText ??
+    (content.templateMessage?.hydratedTemplate?.hydratedContentText ||
+      content.templateMessage?.hydratedFourRowTemplate?.hydratedContentText ||
+      content.templateMessage?.interactiveMessageTemplate?.body?.text) ??
     content.interactiveResponseMessage?.body?.text ??
-    content.listMessage?.description ??
-    content.listMessage?.title ??
+    (content.listMessage?.description || content.listMessage?.title) ??
     pollQuestion(content.pollCreationMessage?.name) ??
     pollQuestion(content.pollCreationMessageV2?.name) ??
     pollQuestion(content.pollCreationMessageV3?.name) ??
@@ -561,11 +576,14 @@ export function extractBaileysBody(content: BaileysBodyContent): string {
     content.listResponseMessage?.title ??
     content.contactMessage?.vcard ??
     extractContactsArrayVcards(content.contactsArrayMessage) ??
-    content.orderMessage?.message ??
-    content.orderMessage?.orderTitle ??
-    content.productMessage?.body ??
-    content.productMessage?.product?.title ??
-    content.productMessage?.catalog?.title ??
+    content.liveLocationMessage?.caption ??
+    content.groupInviteMessage?.caption ??
+    content.newsletterAdminInviteMessage?.caption ??
+    content.newsletterFollowerInviteMessageV2?.caption ??
+    (content.orderMessage?.message || content.orderMessage?.orderTitle) ??
+    (content.productMessage?.body ||
+      content.productMessage?.product?.title ||
+      content.productMessage?.catalog?.title) ??
     ''
   );
 }
@@ -618,7 +636,13 @@ export function baileysMessageText(message: unknown): string {
 export function setBaileysText(
   content: Pick<
     BaileysBodyContent,
-    'conversation' | 'extendedTextMessage' | 'imageMessage' | 'videoMessage' | 'documentMessage'
+    | 'conversation'
+    | 'extendedTextMessage'
+    | 'imageMessage'
+    | 'videoMessage'
+    | 'instantImageMessage'
+    | 'instantVideoMessage'
+    | 'documentMessage'
   >,
   text: string,
 ): boolean {
@@ -630,7 +654,12 @@ export function setBaileysText(
     content.extendedTextMessage.text = text;
     return true;
   }
-  const media = content.imageMessage ?? content.videoMessage ?? content.documentMessage;
+  const media =
+    content.imageMessage ??
+    content.videoMessage ??
+    content.instantImageMessage ??
+    content.instantVideoMessage ??
+    content.documentMessage;
   if (media) {
     media.caption = text;
     return true;
@@ -807,6 +836,16 @@ interface BaileysHydratedTemplateButton {
   callButton?: { phoneNumber?: string | null; displayText?: string | null } | null;
 }
 
+/** The buttons of a native flow, in an interactive message or in the template that holds one. */
+interface BaileysNativeFlowPrompt {
+  nativeFlowMessage?: {
+    buttons?: Array<{
+      name?: string | null;
+      buttonParamsJson?: string | null;
+    } | null> | null;
+  } | null;
+}
+
 /**
  * The inbound message-content subset the prompt-buttons extractor reads. Declared structurally, as
  * {@link BaileysBodyContent} is.
@@ -824,14 +863,7 @@ export interface BaileysButtonsPromptContent {
       nativeFlowInfo?: { name?: string | null } | null;
     } | null> | null;
   } | null;
-  interactiveMessage?: {
-    nativeFlowMessage?: {
-      buttons?: Array<{
-        name?: string | null;
-        buttonParamsJson?: string | null;
-      } | null> | null;
-    } | null;
-  } | null;
+  interactiveMessage?: BaileysNativeFlowPrompt | null;
   templateMessage?: {
     hydratedTemplate?: {
       hydratedButtons?: Array<BaileysHydratedTemplateButton | null> | null;
@@ -839,6 +871,7 @@ export interface BaileysButtonsPromptContent {
     hydratedFourRowTemplate?: {
       hydratedButtons?: Array<BaileysHydratedTemplateButton | null> | null;
     } | null;
+    interactiveMessageTemplate?: BaileysNativeFlowPrompt | null;
   } | null;
   listMessage?: {
     sections?: Array<{
@@ -993,9 +1026,14 @@ export function extractBaileysClickableButtons(
     );
   }
 
-  if (contentType === 'interactiveMessage') {
+  const template = contentType === 'templateMessage' ? content.templateMessage : undefined;
+  const hydratedButtons =
+    template?.hydratedTemplate?.hydratedButtons ?? template?.hydratedFourRowTemplate?.hydratedButtons;
+
+  if (contentType === 'interactiveMessage' || (template?.interactiveMessageTemplate && !hydratedButtons?.length)) {
+    const prompt = template ? template.interactiveMessageTemplate : content.interactiveMessage;
     return collectChoices(
-      (content.interactiveMessage?.nativeFlowMessage?.buttons ?? []).map((button, position) => {
+      (prompt?.nativeFlowMessage?.buttons ?? []).map((button, position) => {
         const name = button?.name ?? 'quick_reply';
         if (!CLICKABLE_NATIVE_FLOW_NAMES.has(name)) {
           return undefined;
@@ -1010,10 +1048,7 @@ export function extractBaileysClickableButtons(
   }
 
   if (contentType === 'templateMessage') {
-    const hydrated =
-      content.templateMessage?.hydratedTemplate?.hydratedButtons ??
-      content.templateMessage?.hydratedFourRowTemplate?.hydratedButtons ??
-      [];
+    const hydrated = hydratedButtons ?? [];
     // One index namespace per prompt. `selectedIndex` goes back to the business bot verbatim, and a
     // hydrated template numbers its buttons itself, so the array position is only a stand-in for a
     // template that carries no numbering at all. Falling back per entry mixed the two inside one
@@ -1072,9 +1107,9 @@ function collectChoices(entries: Array<BaileysClickableChoice | undefined>): Bai
 }
 
 /**
- * Map a resolved click onto Baileys' `sendMessage` helpers (`buttonReply` / `listReply`). Native-flow
- * `interactiveMessage` has no helper; it uses the template `buttonReply` shape, which is unverified
- * against a live business native-flow prompt and must not be advertised as `interactiveResponseMessage`.
+ * Map a resolved click onto Baileys' `sendMessage` helpers (`buttonReply` / `listReply`). A quick reply of a native-flow
+ * `interactiveMessage` takes the template `buttonReply` shape, as WhatsApp Web sends it; that is unverified against a
+ * live business native-flow prompt.
  */
 export function toBaileysButtonClickContent(
   contentType: string,
@@ -1097,15 +1132,8 @@ export function toBaileysButtonClickContent(
         },
       };
     case 'templateMessage':
-      return {
-        buttonReply: { displayText: text, id: buttonId, index },
-        type: 'template',
-      };
     case 'interactiveMessage':
     default:
-      // Unverified: Baileys has InteractiveResponseMessage.nativeFlowResponseMessage, but we have
-      // not confirmed the server accepts it (or this template stand-in) when *sending* a reply to a
-      // native-flow prompt. Keep the template helper so the send still inherits ephemeral/store/echo.
       return {
         buttonReply: { displayText: text, id: buttonId, index },
         type: 'template',

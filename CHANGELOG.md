@@ -87,7 +87,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was off confirmed a message as `sent` after it had been `delivered` or `read`, and a refused copy, sent again to one
   device, reported it as `failed`, so whoever keeps the last status saw it go back.
 - A message reported as `failed` that reaches its recipient after all moves on to `delivered` and `read`. Its stored
-  status stayed `failed`, while `message.ack` said otherwise.
+  status, and its mark in an open chat of the dashboard, stayed `failed`, while `message.ack` said otherwise.
 - Baileys: the receipts of several recipients that WhatsApp puts into one stanza are read, for a message to a group, a
   status or a broadcast list. They were dropped, so a group message or a status had no `message.receipt` for them, and a
   group message could stay `sent` after all members had received or read it.
@@ -168,6 +168,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: the message list of a channel holds as many posts as `limit` asks for, looking back over the
   channel's newest 500 entries. Deleted posts are left out but counted towards the limit, so a channel that deletes its
   posts answered with few or none.
+- whatsapp-web.js: the chat history holds as many messages as `limit` asks for, looking back over up to 500 more entries
+  of the chat. Album headers, notices and the other entries it leaves out were counted towards the limit, so a chat with
+  many albums answered short.
+- whatsapp-web.js: a reply, a forward, a reaction, an edit, a deletion, a pin, a star, a poll vote and the list of a
+  message's reactions find the message among the newest 600 entries of its chat. They looked at the newest 100, album
+  headers and notices included, so a message the chat history lists could answer `404`. One that only a history with
+  `deep=true` reaches still does.
+- whatsapp-web.js: a chat or channel history, and the lookup of the message a reply, a reaction or another action names,
+  answers the retryable `409` when WhatsApp Web reloads its page meanwhile. It could answer an empty or short list, or
+  `404`.
+- whatsapp-web.js: an edit, a pin, a vote, a reaction, the reactions or receipts of a message and the deletion of a
+  status answer that `409` too when the page reloads under them. They could answer `403`, `404`, an empty list or
+  success with nothing done. A vote or a reaction can have gone through before the reload; a repeat changes nothing.
+- Dashboard: a chat opened after a reconnect loads the messages it missed also when a new one, or older ones asked for
+  before, came in first. Either counted as that load, and a new one took the retry of a failed load from an open chat.
+- Dashboard: a chat that loads what it missed during a reconnect while its reader scrolls back for older messages gets
+  both. The one asked for last took the place of the other.
+- Dashboard: a chat or channel opened while WhatsApp Web reloads its page gets the messages only WhatsApp Web holds
+  once the page is back, and one already open keeps them. A chat stayed without them, and a channel showed an error.
+- Dashboard: a chat read while a message was still being sent shows it once, with its outcome. It appeared twice, and
+  one of the two stayed pending until the thread was read again.
+- Dashboard: a chat stays where its reader is, and opens again at the message they left, when a late history or a
+  refresh changes what is above. It moved by as much, and one at the newest message no longer followed the next.
+- Dashboard: a chat cleared while its reader is further back shows the messages that come next. They stayed below the
+  fold.
+- whatsapp-web.js: a status is deleted also while WhatsApp Web has not loaded the statuses of the account yet, as right
+  after a start. The request answered `200`, and the status stayed.
+- whatsapp-web.js: the status backfill of `STATUS_SEED_ON_READY` is repeated when WhatsApp Web reloads its page
+  meanwhile. No status posted before the session was ready was imported then.
+- whatsapp-web.js: a chat or channel history lists the messages of one second in the order WhatsApp Web holds them.
+  WhatsApp dates a message to the second, and where the chat held more than `limit` they came out in reverse, a bot's
+  reply ahead of the question. A chat read to its start is listed by time too, where a call could stand far from its
+  place.
+- whatsapp-web.js: a chat history with `includeMedia=true` inlines the newest media first. The budget of one answer went
+  to the oldest, so in a chat with much media the newest came as `omitted`.
+- whatsapp-web.js: a WhatsApp Business message with buttons or rows under its text arrives as type `text` with that text,
+  as on Baileys. It was `unknown`, without a text or with the bytes of its picture as the text. The chat list, the
+  chat history and a reply that quotes such a message carry the text too. A row stored as `unknown` keeps that type.
+- whatsapp-web.js: a photo, video or document WhatsApp Web holds no file for keeps its caption, a location keeps the text
+  a business sent under it, and a reply to a location no longer quotes the bytes of its map picture.
+- whatsapp-web.js: the `body` of a shared product is the text it was sent with, else its title, as on Baileys. It was
+  empty for a product sent without a text.
+- whatsapp-web.js: the `body` of an order is the customer's note, else the title of the order, as on Baileys. It was
+  empty.
+- The text written with a live location, or with an invite to a group or a channel, arrives as its `body` on both
+  engines. It was missing, and whatsapp-web.js left such an invite to a channel out.
+- Baileys: a WhatsApp Business template that holds an interactive message arrives with its text and its reply buttons.
+  Its `body` was empty and it had no `buttons`.
+- Baileys: an instant photo or video, which disappears within a day, arrives as type `image` or `video` with its caption
+  and its file, as on whatsapp-web.js. It was `unknown`, with neither.
+- Baileys: a stored message that is forwarded, quoted or sent again to a device that asks for it keeps the values
+  WhatsApp picks from a fixed set. They were lost, so a photo sent again no longer said it belongs to an album.
+- Baileys: the edit of a caption reaches the recipients as the new caption. WhatsApp Web showed the photo, video or
+  document with no caption at all after it, while the API answered `200`.
+- Baileys: the `message.edited` of a caption edited through the API carries the type of the message and `hasMedia: true`,
+  as for one edited on the phone. Its `type` was `text`.
+- Plugins: a text message, a reply, an edit or a text status that a `message:sending` handler leaves without its text is
+  refused with `400`, as a text item of a bulk send is. It went out empty.
+- Dashboard: a picture that an earlier version stored as the text of a message is no longer printed as text in the chat,
+  a quote or a search result, nor is the map of a location in a search result. The chat shows the text the history has
+  for the message.
+- Dashboard: a message with neither a text nor a file to show says in the chat what kind it is, such as `[Order]`. Its
+  bubble was empty.
+- Dashboard: a quote of a message without a text, such as a photo or a voice note, reads `[Message]`. Its box was empty.
+- Dashboard: a channel without posts no longer invites to send the first message, which its pane has no field for.
+- Dashboard: in forced colours the chat list and an open chat show their scrollbar. It was painted in the page colour.
 - Plugins: a message that a `message:sent` hook sends runs no `message:sent` hook itself however late the engine
   hands it over. The mark that says so expired after five minutes, which a raised `MEDIA_DOWNLOAD_TIMEOUT_MS` on a
   page that does not answer could outlast.

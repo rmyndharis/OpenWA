@@ -2,7 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 
 /**
  * Thrown by the engine layer when a message referenced by id can't be found — it is outside the
- * adapter's fetch/store window (e.g. older than the ~100-message lookup, or absent from the Baileys
+ * adapter's fetch/store window (e.g. older than the newest 600 entries of its chat, or absent from the Baileys
  * store) or was revoked.
  *
  * Extends NestJS `NotFoundException` so it maps to **HTTP 404** through the built-in exception

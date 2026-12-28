@@ -246,6 +246,7 @@ export function summarizeChat(chat: Chat, id: string): ChatSummary {
     chat.lastMessage && !isNotice(chat.lastMessage) && !isUnlistedContentless(chat.lastMessage)
       ? chat.lastMessage
       : undefined;
+  const text = lastMessage && wwebjsBody(lastMessage);
 
   return {
     id,
@@ -255,9 +256,8 @@ export function summarizeChat(chat: Chat, id: string): ChatSummary {
     unreadCount: chat.unreadCount || 0,
     timestamp: chat.timestamp || 0,
     // A location message's body is the base64 map thumbnail; don't surface it as the chat preview.
-    lastMessage:
-      lastMessage?.type === MessageTypes.LOCATION ? '📍' : (lastMessage && wwebjsBody(lastMessage)) || undefined,
-    lastMessageType: lastMessage ? mapWwebjsMessageType(lastMessage.type) : undefined,
+    lastMessage: lastMessage?.type === MessageTypes.LOCATION ? '📍' : text || undefined,
+    lastMessageType: lastMessage ? mapWwebjsMessageType(lastMessage.type, text) : undefined,
     // The library copies it from the page's message key, which a WhatsApp Web build can rename: unreadable is unknown.
     lastMessageFromMe: typeof lastMessage?.fromMe === 'boolean' ? lastMessage.fromMe : undefined,
     archived: Boolean(chat.archived),

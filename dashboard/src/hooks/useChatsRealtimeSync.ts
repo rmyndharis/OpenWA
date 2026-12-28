@@ -33,6 +33,7 @@ import {
   updateCachedMessages,
   cachedSessionThreads,
   hasCachedSessionMessage,
+  readThreadsAgain,
 } from './useChatMessages';
 import { createReloadCoalescer, type ReloadCoalescer } from '../utils/reloadCoalescer';
 import { BACKGROUND_RELOAD_DEADLINE_MS, readKey, type ChatsSessionList } from './useChatsSessionList';
@@ -688,8 +689,7 @@ export function useChatsRealtimeSync({
     reconnectWasDisconnected.current = decision.wasDisconnected;
     const rejoined = rejoins !== rejoinsSeen.current;
     rejoinsSeen.current = rejoins;
-    if (rejoined && selectedSessionId)
-      void queryClient.invalidateQueries({ queryKey: ['messages', selectedSessionId] });
+    if (rejoined && selectedSessionId) void readThreadsAgain(queryClient, ['messages', selectedSessionId]);
     if (decision.invalidate || rejoined) {
       // Statuses are live now (status.received): a story posted during the socket gap would
       // otherwise stay invisible until a focus refetch.
@@ -731,7 +731,7 @@ export function useChatsRealtimeSync({
   // another session was selected or the page was away. Mark them stale on a mount or a session switch
   // so the open one refetches and the others do when opened, with or without a live feed.
   useEffect(() => {
-    if (selectedSessionId) void queryClient.invalidateQueries({ queryKey: ['messages', selectedSessionId] });
+    if (selectedSessionId) void readThreadsAgain(queryClient, ['messages', selectedSessionId]);
   }, [selectedSessionId, queryClient]);
 
   useEffect(() => {
@@ -740,7 +740,7 @@ export function useChatsRealtimeSync({
       subscribe(selectedSessionId, SESSION_EVENTS);
       // Events sent while the socket was down were not delivered: after a reconnect, a cached thread
       // may miss some. Mark them stale the same way.
-      void queryClient.invalidateQueries({ queryKey: ['messages', selectedSessionId] });
+      void readThreadsAgain(queryClient, ['messages', selectedSessionId]);
       return () => {
         // A session that stays on for alerts keeps the rooms they use (the effect below joins them again, which changes
         // nothing): leaving all of them would miss what it receives until that join is checked and done.

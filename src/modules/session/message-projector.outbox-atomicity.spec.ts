@@ -1073,10 +1073,11 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
     const cleared = { type: 'revoked', body: '', metadata: null, mediaPath: null, mediaMimetype: null };
 
     // A row no judgement can read may be another chat's: nothing is written to it until a read tells, and then it is.
-    const parked = (): boolean =>
-      (LoggerService.prototype.warn as jest.Mock).mock.calls.some(
-        ([, meta]) => (meta as { action?: string } | undefined)?.action === 'message_change_parked',
-      );
+    const parked = (messageId: string): boolean =>
+      (LoggerService.prototype.warn as jest.Mock).mock.calls.some(([, meta]) => {
+        const logged = meta as { action?: string; messageId?: string } | undefined;
+        return logged?.action === 'message_change_parked' && logged.messageId === messageId;
+      });
     it('keeps a held edit and receipt for the row its retried insert lost to until a judgement can read it', async () => {
       await seedWebhook([event]);
       const msg = incomingMsg({ ...direction, id: 'WA-RETRIED-DUP-EDITED-UNREAD-1', body: 'first text' });
@@ -1098,8 +1099,8 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
 
       hand(msg);
       // Waited for as events, however long the database takes on this runner.
-      await waitUntil(() => parked());
-      expect(parked()).toBe(true);
+      await waitUntil(() => parked(msg.id));
+      expect(parked(msg.id)).toBe(true);
       expect(await storedRow(msg.id)).toMatchObject({ body: 'first text' });
       expect((await storedRow(msg.id))?.status).not.toBe(MessageStatus.READ);
 
@@ -1120,8 +1121,8 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
       });
 
       hand(msg);
-      await waitUntil(() => parked());
-      expect(parked()).toBe(true);
+      await waitUntil(() => parked(msg.id));
+      expect(parked(msg.id)).toBe(true);
       expect(await storedRow(msg.id)).toMatchObject({ type: 'text', body: text });
 
       (ds.getRepository(Message).findOne as jest.Mock).mockRestore();

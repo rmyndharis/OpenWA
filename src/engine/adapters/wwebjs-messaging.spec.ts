@@ -205,8 +205,9 @@ describe('WwebjsMessaging bare message ID parity and history page death', () => 
   });
 
   // Each message of a history page costs up to three more page calls: its sender, its quoted message and its
-  // media (downloaded through the adapter, see the next describe). Three messages from different senders, and the
-  // second one's call fails, so what was read before the failure and what is asked after it are both observable.
+  // media (downloaded through the adapter, see the next describe). Three messages from different senders, read from
+  // the newest, and the second one's call fails, so what was read before the failure and what is asked after it are
+  // both observable.
   const historyPage = () => {
     const historyMsg = (n: number) => ({
       id: { _serialized: `M${n}` },
@@ -234,19 +235,19 @@ describe('WwebjsMessaging bare message ID parity and history page death', () => 
       if (site === 'sender') m2.getContact.mockImplementation(fail);
       else m2.getQuotedMessage.mockImplementation(fail);
     };
-    return { ...setup, m3, failSecond };
+    return { ...setup, m1, failSecond };
   };
   const SITES = ['sender', 'quoted message'] as const;
 
   it.each(SITES)(
     'answers a page that dies reading the %s of a message with the 503, not the messages read before it',
     async site => {
-      const { messaging, reportIfPageTransportError, transportErr, m3, failSecond } = historyPage();
+      const { messaging, reportIfPageTransportError, transportErr, m1, failSecond } = historyPage();
       failSecond(site, transportErr);
 
       await expect(messaging.getChatHistory('628111@c.us', 10, true)).rejects.toThrow(EngineTransportError);
       expect(reportIfPageTransportError).toHaveBeenCalledWith(transportErr, 'getChatHistory');
-      expect(m3.getContact).not.toHaveBeenCalled();
+      expect(m1.getContact).not.toHaveBeenCalled();
     },
   );
 
@@ -258,12 +259,12 @@ describe('WwebjsMessaging bare message ID parity and history page death', () => 
   ] as Array<[(typeof SITES)[number], Error]>)(
     'answers a reload that cuts the read of the %s of a message with the 409: %s',
     async (site, error) => {
-      const { messaging, reportIfPageTransportError, m3, failSecond } = historyPage();
+      const { messaging, reportIfPageTransportError, m1, failSecond } = historyPage();
       failSecond(site, error, error instanceof TypeError);
 
       await expect(messaging.getChatHistory('628111@c.us', 10, true)).rejects.toThrow(EnginePageReloadingError);
       expect(reportIfPageTransportError).not.toHaveBeenCalled();
-      expect(m3.getContact).not.toHaveBeenCalled();
+      expect(m1.getContact).not.toHaveBeenCalled();
     },
   );
 

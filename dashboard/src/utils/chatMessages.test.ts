@@ -10,6 +10,7 @@ import {
   liveMessageMetadata,
   unacknowledgedIncomingIds,
   getMediaSrc,
+  isPictureBody,
   inertMediaMimetype,
   inlineMediaToBlob,
   normalizeSessionPhone,
@@ -113,6 +114,54 @@ test('mergeChatMessages: the DB row wins over the engine copy of the same messag
   assert.equal(merged[0].status, 'read'); // DB status preserved, not the engine default
 });
 
+test('isPictureBody: a base64 JPEG or PNG and nothing else', () => {
+  const bodies = ['/9j/4AAQSkZJRg==', 'iVBORw0KGgoAAAA=', '/9j/ is how it starts', 'a text', '', undefined];
+  assert.deepEqual(bodies.map(isPictureBody), [true, true, false, false, false, false]);
+});
+
+test('mergeChatMessages: a row stored without its text, or with a picture for it, takes the one the engine reads', () => {
+  const PICTURE = '/9j/4AAQSkZJRgABAQAA';
+  const row = (id: string, over: Partial<ChatMessage>) => db({ id, waMessageId: id, ...over });
+  const quoting = (id: string) => row(id, { metadata: { quotedMessage: { id: 'Q', body: PICTURE } } });
+  const merged = mergeChatMessages(
+    [
+      row('prompt', { type: 'unknown', body: PICTURE }),
+      row('old-prompt', { type: 'unknown', body: PICTURE }),
+      row('empty-order', { type: 'order', body: '' }),
+      row('order', { type: 'order', body: 'As stored' }),
+      row('file', { type: 'document', body: '', metadata: { media: { mimetype: 'application/pdf' } } }),
+      row('place', { type: 'location', body: PICTURE }),
+      row('place-with-text', { type: 'location', body: PICTURE }),
+      row('typed', { type: 'text', body: PICTURE }),
+      quoting('reply'),
+      quoting('old-reply'),
+    ],
+    [
+      mapEngineHistoryMessage(hist({ id: 'prompt', body: 'Your code is 1234' })),
+      mapEngineHistoryMessage(hist({ id: 'empty-order', type: 'order', body: 'Two boxes, please' })),
+      mapEngineHistoryMessage(hist({ id: 'order', type: 'order', body: 'other' })),
+      mapEngineHistoryMessage(hist({ id: 'file', type: 'document', body: 'report.pdf' })),
+      mapEngineHistoryMessage(hist({ id: 'place', type: 'location', body: PICTURE })),
+      mapEngineHistoryMessage(hist({ id: 'place-with-text', type: 'location', body: 'We are here' })),
+      mapEngineHistoryMessage(hist({ id: 'typed', body: 'other' })),
+      mapEngineHistoryMessage(hist({ id: 'reply', quotedMessage: { id: 'Q', body: 'Your code is 1234' } })),
+    ],
+  );
+  const shown = Object.fromEntries(merged.map(m => [m.id, m.metadata?.quotedMessage?.body ?? m.body]));
+  assert.deepEqual(shown, {
+    prompt: 'Your code is 1234',
+    'old-prompt': PICTURE,
+    'empty-order': 'Two boxes, please',
+    order: 'As stored',
+    file: '',
+    place: PICTURE,
+    'place-with-text': 'We are here',
+    typed: PICTURE,
+    reply: 'Your code is 1234',
+    'old-reply': '',
+  });
+});
+
 test('mergeChatMessages: returns ascending by timestamp (oldest first, newest last)', () => {
   const older = mapEngineHistoryMessage(hist({ id: 'a', timestamp: 1000 }));
   const newer = mapEngineHistoryMessage(hist({ id: 'b', timestamp: 2000 }));
@@ -209,6 +258,35 @@ test('mergeOrAppend: incoming media WITH a payload replaces the existing marker'
   });
   const after = mergeOrAppend(before, live);
   assert.equal(after[0].metadata?.media?.data, 'FRESH');
+});
+
+// A picture that only the gateway's archive holds is drawn from there, which takes the mark and the path.
+const inArchive = msg({
+  id: 'm-1',
+  type: 'image',
+  mediaPath: 'g/m-1.png',
+  metadata: { media: { mimetype: 'image/png', omitted: true, archived: true } },
+});
+for (const [what, metadata] of [
+  ['without its file', undefined],
+  ['that says no more than that it has a file', { media: { mimetype: 'image/png', omitted: true } }],
+] satisfies Array<[string, ChatMessageView['metadata']]>) {
+  test(`mergeOrAppend: a picture from the archive stays one when its event comes ${what}`, () => {
+    const [after] = mergeOrAppend([inArchive], msg({ id: 'm-1', type: 'image', metadata }));
+    assert.equal(after.mediaPath, 'g/m-1.png');
+    assert.equal(after.metadata?.media?.archived, true);
+  });
+}
+
+test('mergeOrAppend: a picture from the archive is drawn from the file its event brings', () => {
+  const metadata = { media: { mimetype: 'image/png', data: 'FRESH' } };
+  const [after] = mergeOrAppend([inArchive], msg({ id: 'm-1', type: 'image', metadata }));
+  assert.equal(after.metadata?.media?.data, 'FRESH');
+});
+
+test('mergeOrAppend: a picture whose copy the archive no longer has is not drawn from there', () => {
+  const [after] = mergeOrAppend([inArchive], { ...inArchive, mediaPath: null });
+  assert.equal(after.mediaPath, null);
 });
 
 test('mergeOrAppend: an echo with undefined leaves keeps the existing quote/call fields', () => {
@@ -816,14 +894,16 @@ test('capMediaPayloads: omitted markers that follow a full set of payloads strip
   assert.equal(capMediaPayloads(list), list);
 });
 
-test('mergeDeliveryStatus: a late lower tick never downgrades the shown one, and failed applies only before delivery', () => {
+test('mergeDeliveryStatus: a late lower tick never downgrades the shown one, and failed stands between sent and delivered', () => {
   assert.equal(mergeDeliveryStatus('delivered', 'sent'), 'delivered');
   assert.equal(mergeDeliveryStatus('read', 'delivered'), 'read');
   assert.equal(mergeDeliveryStatus('sent', 'delivered'), 'delivered');
   assert.equal(mergeDeliveryStatus('pending', 'sent'), 'sent');
   assert.equal(mergeDeliveryStatus('delivered', 'failed'), 'delivered');
   assert.equal(mergeDeliveryStatus('sent', 'failed'), 'failed');
-  assert.equal(mergeDeliveryStatus('failed', 'read'), 'failed');
+  assert.equal(mergeDeliveryStatus('failed', 'sent'), 'failed');
+  assert.equal(mergeDeliveryStatus('failed', 'delivered'), 'delivered');
+  assert.equal(mergeDeliveryStatus('failed', 'read'), 'read');
 });
 
 test('applyMessageEdit marks the message and preserves reactions and media', () => {
