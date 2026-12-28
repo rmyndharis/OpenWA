@@ -9,17 +9,34 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 let rtl: typeof import('@testing-library/react');
 let show: (content: ReactElement) => void;
 let queryClient: QueryClient;
-/** Whether the gateway fails to answer a read. */
+/** Whether the gateway fails to answer a read, but for the sessions, without which a page asks for nothing else. */
 let down = false;
 
 const contact = { id: '15550001111@c.us', name: 'Anna', number: '15550001111', isMyContact: true, isBlocked: false };
 const stats = { timeSeries: [], byType: { voice: 3 }, topChats: [] };
 const instance = { id: 'i', instanceId: 'acct1', pluginId: 'p', sessionScope: null, config: null, ingressUrls: [] };
+const session = { id: 's', name: 'Main', status: 'ready', phone: '15551234567' };
+const soon = new Date(Date.now() + 3_600_000).toISOString();
+const posted = {
+  id: 'st',
+  contact,
+  type: 'text',
+  caption: 'Hello',
+  timestamp: new Date().toISOString(),
+  expiresAt: soon,
+};
+
+function bodyFor(path: string): unknown {
+  if (path.endsWith('/sessions')) return [session];
+  if (path.endsWith('/status')) return { statuses: [posted] };
+  if (path.includes('/stats/')) return stats;
+  return [path.includes('/instances') ? instance : contact];
+}
 
 function answer(input: RequestInfo | URL): Promise<Response> {
   const path = String(input);
-  const body = path.includes('/stats/') ? stats : [path.includes('/instances') ? instance : contact];
-  const [text, status] = down ? ['{"message":"down"}', 500] : [JSON.stringify(body), 200];
+  const failed = down && !path.endsWith('/sessions');
+  const [text, status] = failed ? ['{"message":"down"}', 500] : [JSON.stringify(bodyFor(path)), 200];
   return Promise.resolve(new Response(text, { status, headers: { 'Content-Type': 'application/json' } }));
 }
 
@@ -59,6 +76,14 @@ afterEach(() => {
   down = false;
 });
 
+/** Reads what is on screen again, until the page has heard how that went. */
+const readAgain = () =>
+  rtl.act(async () => {
+    await queryClient.refetchQueries();
+    // The page is told of the outcome on a timer of its own, set before this one.
+    await new Promise(resolve => setTimeout(resolve, 5));
+  });
+
 const noop = () => {};
 const lists: [name: string, row: string, error: string, content: () => Promise<ReactElement>][] = [
   [
@@ -91,16 +116,12 @@ const lists: [name: string, row: string, error: string, content: () => Promise<R
 
 for (const [name, row, error, content] of lists) {
   test(`${name}: what was read stays when it cannot be read again`, async () => {
-    const { screen, act } = rtl;
+    const { screen } = rtl;
     show(await content());
     await screen.findByText(row);
 
     down = true;
-    await act(async () => {
-      await queryClient.refetchQueries();
-      // The page is told of the outcome on a timer of its own, set before this one.
-      await new Promise(resolve => setTimeout(resolve, 5));
-    });
+    await readAgain();
     const states = queryClient
       .getQueryCache()
       .getAll()
@@ -131,4 +152,34 @@ test('posts of a channel: what was read stays when it cannot be read again', asy
   assert.deepEqual(texts(), [1, 0]);
   rerender(pane([]));
   assert.deepEqual(texts(), [0, 1]);
+});
+
+test('statuses: what was read stays when it cannot be read again, and a search in it finds as much as before', async () => {
+  const { screen, fireEvent } = rtl;
+  const { Chats } = await import('../pages/Chats.tsx');
+  const openStatuses = async () => {
+    show(h(Chats));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Status' }));
+  };
+  const search = (value: string) =>
+    fireEvent.change(screen.getByPlaceholderText('Search chats...'), { target: { value } });
+  const texts = () =>
+    ['Anna', 'No contacts have an active status.', 'Failed to load statuses.'].map(
+      text => screen.queryAllByText(text).length,
+    );
+
+  await openStatuses();
+  await screen.findByText('Anna');
+  down = true;
+  await readAgain();
+  assert.deepEqual(texts(), [1, 0, 0]);
+  search('nobody');
+  assert.deepEqual(texts(), [0, 1, 0]);
+
+  rtl.cleanup();
+  queryClient.clear();
+  await openStatuses();
+  await screen.findByText('Failed to load statuses.');
+  search('nobody');
+  assert.deepEqual(texts(), [0, 0, 1]);
 });

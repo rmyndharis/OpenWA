@@ -737,7 +737,7 @@ function ChatSidebar({
             <div className="chats-list-loading">
               <Loader2 className="animate-spin" size={24} />
             </div>
-          ) : statusTab.error && statusTab.groups.length === 0 ? (
+          ) : statusTab.error ? (
             <div className="chats-list-empty">
               <AlertCircle size={24} className="text-warn" />
               <span>{t('chats.status.loadError')}</span>
