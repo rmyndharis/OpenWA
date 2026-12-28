@@ -1,7 +1,8 @@
 import type { Client } from 'whatsapp-web.js';
 import { WwebjsMessaging } from './wwebjs-messaging';
 import { createLogger } from '../../common/services/logger.service';
-import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { hasUnknownOutcome, provesNothingSent } from '../../common/errors/engine-not-sent.error';
 import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
 import { type WwebjsEngineHost } from './wwebjs-host';
 
@@ -32,10 +33,19 @@ function makeMessaging() {
   const getNumberId = jest.fn();
   const reportIfPageTransportError = jest.fn();
   const reportOnceGone = jest.fn().mockResolvedValue(undefined);
+  let navigations = 0;
+  let stopped = false;
+  const ensureReady = (): void => {
+    if (stopped) throw new EngineNotReadyError();
+  };
   const host = {
-    ensureReady: jest.fn(),
+    ensureReady,
     ensureNotChannelRecipient: jest.fn(),
-    getClient: () => client as unknown as Client,
+    getClient: () => {
+      ensureReady();
+      return client as unknown as Client;
+    },
+    navigationCount: () => navigations,
     logger,
     config: {},
     getNumberId,
@@ -44,7 +54,15 @@ function makeMessaging() {
     reportIfPageTransportError,
     reportOnceGone,
   } as unknown as WwebjsEngineHost;
-  return { messaging: new WwebjsMessaging(host), client, getNumberId, reportIfPageTransportError, reportOnceGone };
+  return {
+    messaging: new WwebjsMessaging(host),
+    client,
+    getNumberId,
+    reportIfPageTransportError,
+    reportOnceGone,
+    reload: () => void navigations++,
+    stop: () => void (stopped = true),
+  };
 }
 
 const optionsOf = (client: { sendMessage: jest.Mock }): Record<string, unknown> => {
@@ -317,6 +335,114 @@ describe('WwebjsMessaging — a quote rides along with every content kind', () =
       // The send goes on to its own answer, so the text of the failure alone must not end the session.
       expect(reportOnceGone).toHaveBeenCalledWith(failure, 'sendMessage');
       expect(reportIfPageTransportError).not.toHaveBeenCalledWith(failure, expect.anything());
+    });
+
+    describe('when WhatsApp Web reloads or the session stops around the lookup', () => {
+      const quote = (messaging: WwebjsMessaging): Promise<unknown> =>
+        messaging.sendTextMessage(CHAT, 'hi', undefined, { quotedMessageId: QUOTED }).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      const cut = new Error('Execution context was destroyed, most likely because of a navigation.');
+
+      // The page that refused the quote held its messages, so its answer stands whatever becomes of it later.
+      it.each<[string, () => Promise<unknown>]>([
+        ['fails on the reload', () => Promise.reject(cut)],
+        ['finds no chat after it', () => Promise.resolve(undefined)],
+      ])('is the 404 of one send that sent nothing, also when the lookup %s', async (_how, answer) => {
+        const { messaging, client, reload } = moved();
+        client.getChatById.mockImplementation(() => {
+          reload();
+          return answer() as ReturnType<typeof client.getChatById>;
+        });
+
+        const error = await quote(messaging);
+
+        expect(error).toBeInstanceOf(MessageNotFoundError);
+        expect(provesNothingSent(error)).toBe(true);
+        expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      });
+
+      it('is the 404 that sent nothing when the page it reloaded refuses the found id too', async () => {
+        const { messaging, client, reload } = moved();
+        client.getChatById.mockImplementation(() => {
+          reload();
+          return Promise.resolve({ id: { _serialized: LID } });
+        });
+        client.sendMessage.mockRejectedValue(refused);
+
+        const error = await quote(messaging);
+
+        expect(error).toBeInstanceOf(MessageNotFoundError);
+        expect((error as Error).message).toContain(QUOTED);
+        expect(provesNothingSent(error)).toBe(true);
+        expect(client.sendMessage).toHaveBeenCalledTimes(2);
+      });
+
+      // The page the reload opened holds no messages, so what it says of a quote is no answer.
+      it.each([
+        ['the send that is refused', 1],
+        ['the send with the found id', 2],
+      ])('leaves open whether it went out when the reload cuts %s', async (_which, sends) => {
+        const { messaging, client, reload } = moved();
+        client.sendMessage.mockImplementation(() => {
+          if (client.sendMessage.mock.calls.length === sends) reload();
+          return Promise.reject(refused);
+        });
+
+        const error = await quote(messaging);
+
+        expect(error).toBeInstanceOf(EngineNotReadyError);
+        expect(hasUnknownOutcome(error)).toBe(true);
+        expect(client.sendMessage).toHaveBeenCalledTimes(sends);
+      });
+
+      const stoppedOnceFound = () => {
+        const wired = moved();
+        const find = wired.client.getMessageById.getMockImplementation() as (id: string) => Promise<unknown>;
+        wired.client.getMessageById.mockImplementation((id: string) => {
+          if (id === NOW) wired.stop();
+          return find(id);
+        });
+        return wired;
+      };
+
+      it('is a 409 that sent nothing when the session stops as the message is found', async () => {
+        const { messaging, client } = stoppedOnceFound();
+
+        const error = await quote(messaging);
+
+        expect(error).toBeInstanceOf(EngineNotReadyError);
+        expect(provesNothingSent(error)).toBe(true);
+        expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      });
+
+      // The send that failed with "No LID for user" can have left the page all the same.
+      it('is a 409 that leaves that open in the retry after "No LID for user"', async () => {
+        const { messaging, client, getNumberId } = stoppedOnceFound();
+        getNumberId.mockResolvedValueOnce(undefined).mockResolvedValueOnce(LID);
+        client.sendMessage.mockRejectedValueOnce(new Error('Evaluation failed: Error: No LID for user'));
+
+        const error = await quote(messaging);
+
+        expect(error).toBeInstanceOf(EngineNotReadyError);
+        expect((error as Error).message).toContain('may or may not have been sent');
+        expect(hasUnknownOutcome(error)).toBe(true);
+        expect(client.sendMessage).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    // The 404 names the id as the caller wrote it, which can read like another failure of a send.
+    it.each(['No LID for user', 'channel post refused: 429'])('is a 404 also for an id that says "%s"', async words => {
+      const { messaging, client } = moved();
+
+      const error: unknown = await messaging
+        .sendTextMessage(CHAT, 'hi', undefined, { quotedMessageId: `true_${CHAT}_${words}` })
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(MessageNotFoundError);
+      expect(provesNothingSent(error)).toBe(true);
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the answer of the second attempt, which can have left the page', async () => {

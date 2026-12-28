@@ -63,7 +63,12 @@ import { EngineNotSupportedError } from '../../common/errors/engine-not-supporte
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
-import { EngineNotSentError, markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
+import {
+  EngineNotSentError,
+  markNothingSent,
+  markOutcomeUnknown,
+  provesNothingSent,
+} from '../../common/errors/engine-not-sent.error';
 import { EnginePageError, RecipientLookupUnansweredError } from '../../common/errors/engine-page.error';
 import {
   type WwebjsEngineHost,
@@ -1096,34 +1101,60 @@ export class WwebjsMessaging {
 
   /**
    * A send that can quote a message. When the page does not know the quoted id, it is made once more with the id the
-   * message goes by now, found as {@link findByEitherId} finds it: a row stored before WhatsApp moved the chat to the
-   * lid names the phone number. A send can quote a message of another chat, so after the chat sent to it is looked for
-   * in the one its id names. The page refuses a quote before it sends, so nothing goes out twice, and that refusal stays
-   * the answer when the lookup finds nothing or fails.
+   * message goes by now ({@link currentIdOf}). The page refuses a quote before it sends, so nothing goes out twice, and
+   * when no such message is found that refusal is the answer, whatever became of the page during the lookup. What a
+   * page that reloaded under the send says of a quote is no refusal: it holds no messages yet, and the send may be out
+   * (see throwIfCutByReload).
+   *
+   * The refusal is a bare page error, answered as {@link MessageNotFoundError}: the 404 of the Baileys adapter and of
+   * `docs/06` for the same request, and, as a 4xx, no failure for the send breaker, which a caller repeating a stale id
+   * would trip otherwise.
    */
   private async sendQuoting(...[to, content, options]: Parameters<Client['sendMessage']>): Promise<Message> {
-    try {
-      return await this.client().sendMessage(to, content, options);
-    } catch (error) {
-      const quoted = options?.quotedMessageId ?? '';
-      const named = SERIALIZED_MESSAGE_ID.exec(quoted)?.[2] ?? '';
-      if (!isQuoteUnresolvedError(error) || !canBeEarlierId(quoted, named)) throw error;
-      for (const chatId of new Set([to, named])) {
-        const { message } = await this.findByEitherId(chatId, quoted, 'sendMessage').catch(async (failure: unknown) => {
-          // As for the read before a forward: a page that reads gone ends the session, not the words of a live one.
-          await this.host.reportOnceGone?.(failure, 'sendMessage');
-          this.host.logger.warn('Could not look for a quoted message by the id it goes by now', {
-            sessionId: this.host.config.sessionId,
-            error: String(failure),
-          });
-          return { message: undefined };
-        });
-        if (message) {
-          return this.client().sendMessage(to, content, { ...options, quotedMessageId: readWid(message.id) });
-        }
+    const quoted = options?.quotedMessageId;
+    if (!quoted) return this.client().sendMessage(to, content, options);
+    const send = async (quotedMessageId: string): Promise<Message> => {
+      const since = navigationsSeen(this.host);
+      try {
+        return await this.client().sendMessage(to, content, { ...options, quotedMessageId });
+      } catch (error) {
+        if (!isQuoteUnresolvedError(error) || navigationsSeen(this.host) > since) throw error;
+        throw markNothingSent(new MessageNotFoundError(quoted));
       }
-      throw error;
+    };
+    try {
+      return await send(quoted);
+    } catch (error) {
+      const currentId = error instanceof MessageNotFoundError ? await this.currentIdOf(quoted, to) : undefined;
+      if (!currentId) throw error;
+      // The session can have stopped under the lookup, before anything was sent.
+      this.ensureReadyToSend();
+      return send(currentId);
     }
+  }
+
+  /**
+   * The id a quoted message goes by now, as {@link findByEitherId} finds it: a row stored before WhatsApp moved the
+   * chat to the lid names the phone number. A send can quote a message of another chat, so after the chat sent to it is
+   * looked for in the one its id names. A lookup that fails finds none.
+   */
+  private async currentIdOf(quoted: string, to: string): Promise<string | undefined> {
+    const named = SERIALIZED_MESSAGE_ID.exec(quoted)?.[2] ?? '';
+    if (!canBeEarlierId(quoted, named)) return undefined;
+    for (const chatId of new Set([to, named])) {
+      try {
+        const { message } = await this.findByEitherId(chatId, quoted, 'sendMessage');
+        if (message) return readWid(message.id);
+      } catch (error) {
+        // As for the read before a forward: a page that reads gone ends the session, not the words of a live one.
+        await this.host.reportOnceGone?.(error, 'sendMessage');
+        this.host.logger.warn('Could not look for a quoted message by the id it goes by now', {
+          sessionId: this.host.config.sessionId,
+          error: String(error),
+        });
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -1144,15 +1175,6 @@ export class WwebjsMessaging {
    * on the wire, so none of them proves the message stayed off it. An answer given before that attempt still
    * carries markNothingSent. An attempt that a page reload cut short, the first or the retry, answers
    * {@link PAGE_RELOADED_DURING_SEND_MESSAGE} the same way (see {@link throwIfCutByReload}).
-   *
-   * `quotedMessageId` gets the same treatment for the same reason. Opting out of `ignoreQuoteErrors`
-   * makes an id the page cannot resolve throw, but it throws a bare Error, and two things follow from
-   * that: the caller receives a 500 for an id THEY supplied, where the Baileys adapter answers 404
-   * (`requireStored`) for the identical request; and `countsTowardSendBreaker` classifies anything
-   * that is not an HttpException as an account-standing failure, so a caller retrying a stale id
-   * would trip the send breaker on a fault that is purely their own. Mapping it to
-   * {@link MessageNotFoundError} (404) settles both — the status matches Baileys and the published
-   * `docs/06` table, and the breaker exempts it as a 4xx.
    */
   private async sendResolved<T>(
     chatId: string,
@@ -1180,18 +1202,14 @@ export class WwebjsMessaging {
     try {
       return await send(to);
     } catch (err) {
+      // An answer already (see sendQuoting), read before the checks below: its text names an id as the caller wrote it.
+      if (provesNothingSent(err)) throw err;
       // A transport-level failure means the page/browser is gone — report it as a death signal.
       // No-op for ordinary send errors; the retry/throw behavior below is unchanged.
       this.host.reportIfPageTransportError(err, 'sendMessage');
       // A reload that cut the attempt comes first: the page it opened holds neither the quoted message nor the id
       // mapping, so what failed on it is not the quote or the stale id it reads as, and the message may be out.
       throwIfCutByReload(this.host, err, since, PAGE_RELOADED_DURING_SEND_MESSAGE);
-      // Before the LID branch: an unresolvable quote is neither stale-id nor transport, and
-      // re-resolving the recipient would not make the quoted message appear. The page refuses it before
-      // it builds the message, and this is the first attempt, so nothing was sent.
-      if (quotedMessageId && isQuoteUnresolvedError(err)) {
-        throw markNothingSent(new MessageNotFoundError(quotedMessageId));
-      }
       if (parseWaId(chatId).kind !== 'user' || !isNoLidForUserError(err)) {
         throw refusedChannelPost(err, chatId) ?? toCapturedPageError(err);
       }
@@ -1220,16 +1238,11 @@ export class WwebjsMessaging {
       try {
         return await send(fresh);
       } catch (retryErr) {
+        // That the retry sent nothing says nothing of the first attempt, which may have left the page.
+        if (provesNothingSent(retryErr)) throw markOutcomeUnknown(afterAttempt(retryErr));
         // The page can die during the retry as well; report it exactly as the first attempt does.
         this.host.reportIfPageTransportError(retryErr, 'sendMessage');
         throwIfCutByReload(this.host, retryErr, retrySince, PAGE_RELOADED_DURING_SEND_MESSAGE);
-        // Same remap as the first attempt. Re-resolving the RECIPIENT says nothing about the quoted
-        // message, so a send that reaches the page on the fresh id and only then fails on the quote
-        // is the same caller fault — without this it would be a 500 on the retry where the identical
-        // failure on the first attempt was a 404.
-        if (quotedMessageId && isQuoteUnresolvedError(retryErr)) {
-          throw markOutcomeUnknown(new MessageNotFoundError(quotedMessageId));
-        }
         // The re-resolved id is no better than the stale one — same unreachable recipient, and the
         // raw error would 500 exactly as the first one did.
         if (isNoLidForUserError(retryErr)) {
