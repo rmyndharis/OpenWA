@@ -318,6 +318,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   filter without a word, and a list of ids is no longer taken as one id.
 - Dashboard: a list is read again after a change the gateway did not answer in time, sessions, plugins, chats and groups
   included, so a second press no longer stores a webhook twice.
+- Dashboard: a webhook, template, API key or plugin instance saved while its list is still loading appears in the list.
+  It was missing until the list was read again.
 - Dashboard: charts, statuses, channels, contacts and plugins stay on screen when a later read of them fails, under a
   line that says so. They gave way to an error.
 - Dashboard: the Dashboard page and the templates say when a later read of them fails. With the gateway gone the page
