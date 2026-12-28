@@ -3904,4 +3904,9 @@
   .chats-page .new-group-create {
     border: 1px solid ButtonText;
   }
+
+  .chats-page .chats-list::-webkit-scrollbar-thumb,
+  .chats-page .room-messages::-webkit-scrollbar-thumb {
+    background: CanvasText;
+  }
 }

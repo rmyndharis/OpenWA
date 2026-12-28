@@ -210,3 +210,11 @@ test('every filled button draws a border in forced colours', () => {
       `no rule for ${key}: drop this entry`,
     );
 });
+
+// The mode paints a scrollbar part like any other box: a thumb that is a fill alone is the page colour on the page colour.
+test('every scrollbar thumb a stylesheet paints takes a system colour in forced colours', () => {
+  const thumbs = topLevel.filter(({ selector }) => selector.endsWith('::-webkit-scrollbar-thumb'));
+  assert.ok(thumbs.length >= 2, `the scan saw only ${thumbs.length} scrollbar thumbs`);
+  const offenders = thumbs.filter(({ file, selector }) => forced(file, [selector], 'background') !== 'CanvasText');
+  assert.deepEqual(unique(offenders.map(({ file, selector }) => `${file}: ${selector}`)), []);
+});
