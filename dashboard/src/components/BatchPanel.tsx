@@ -146,7 +146,7 @@ export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelP
   );
   // The gateway reports whom it has tried, in the order of the batch, so the rest of the list still waits or, once the
   // batch has ended, gets nothing. A batch it made shorter (one chat written in two ways is sent to once) does not line
-  // up with the list, so its rest is only counted.
+  // up with the list, so its rest is only counted, and so is the one of them in doubt.
   if (progress.total === recipients.length && (results.length > 0 || ended)) {
     const rest = !ended ? 'pending' : status.status === 'cancelled' ? 'cancelled' : 'notSent';
     rows.push(
@@ -162,7 +162,8 @@ export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelP
     progress.failed - results.filter(result => result.error?.outcomeUnknown).length,
     count('failed'),
   );
-  const uncertain = count('uncertain');
+  const uncertain =
+    count('uncertain') + (inDoubt && progress.total !== recipients.length && tried < progress.total ? 1 : 0);
   const left = progress.total - sent - failed - uncertain;
   const failedRecipients = rows.filter(row => row.status === 'failed').map(row => row.chatId);
   const copyFailedRecipients = async () => {

@@ -704,20 +704,42 @@ test('a result that is not counted yet is listed once', async t => {
   ]);
 });
 
-// Nor is one of them called uncertain by a count that no row explains.
-for (const status of ['cancelled', 'failed']) {
-  test(`recipients the gateway joined into one are not lined up with the results of a ${status} batch`, async t => {
+// No row can name the one a batch left in doubt then, so the counts alone say that there is one.
+for (const [state, answer, line] of [
+  [
+    'a cancelled batch',
+    batch('cancelled', 2, [sentTo(ANN)]),
+    'Sent 1 of 2 · 0 failed · 0 not sent · Outcome Uncertain (1)',
+  ],
+  [
+    'a cancelled batch that has ended',
+    ended(batch('cancelled', 2, [sentTo(ANN)])),
+    'Sent 1 of 2 · 0 failed · 1 not sent',
+  ],
+  [
+    'a batch that was cut off',
+    batch('failed', 2, [sentTo(ANN)]),
+    'Sent 1 of 2 · 0 failed · 0 not sent · Outcome Uncertain (1)',
+  ],
+  [
+    'a batch cut off after its last result',
+    batch('failed', 2, [sentTo(ANN), sentTo(CAT)], [sentTo(ANN)]),
+    'Sent 2 of 2 · 0 failed · 0 not sent',
+  ],
+] as const) {
+  test(`recipients the gateway joined into one are not lined up with the results of ${state}`, async t => {
     // The second is the first on one of its devices: the gateway sends to them once and counts two, not three.
     const device = ANN.replace('@', ':2@');
-    const gateway = stubGateway({ batch: [batch(status, 2, [sentTo(ANN)])] });
+    const gateway = stubGateway({ batch: [answer] });
     await renderBulk();
     const { poll } = await sendBatch(t, gateway, [ANN, device, CAT]);
     await poll();
+    const { results } = answer.body as { results: Result[] };
     assert.deepEqual(
       rows().map(([chatId]) => chatId),
-      [ANN],
+      results.map(({ chatId }) => chatId),
     );
-    assert.equal(progressLine(), 'Sent 1 of 2 · 0 failed · 1 not sent');
+    assert.equal(progressLine(), line);
   });
 }
 
