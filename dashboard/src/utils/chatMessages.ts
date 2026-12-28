@@ -83,10 +83,10 @@ function withoutStoredTwins(history: ChatMessageView[], db: ChatMessageView[]): 
 // an own 1:1 one. A person's chat, and an author, can be named by phone number in one id and by lid in
 // another id of the same message; the direction and the stanza are what the two share. Undefined for an id
 // in any other form, a stanza that holds an underscore included: its last part would pass for a fourth one.
-const SERIALIZED_MESSAGE_ID = /^(true|false)_[^_@]+@([^_@]+)_([^_]+)(?:_(?:out|[^_@]+@[^_@]+))?$/;
+const SERIALIZED_MESSAGE_ID = /^(true|false)_([^_@]+@([^_@]+))_([^_]+)(?:_(?:out|[^_@]+@[^_@]+))?$/;
 const stanzaKey = (m: ChatMessageView): string | undefined => {
   const parts = SERIALIZED_MESSAGE_ID.exec(msgKey(m));
-  return parts ? `${parts[1]}_${parts[3]}` : undefined;
+  return parts ? `${parts[1]}_${parts[4]}` : undefined;
 };
 
 // A history entry that names a person's chat in the other id form than its stored row is put under the stored row's
@@ -673,19 +673,47 @@ export function removeMessageById(list: ChatMessageView[], id: string): ChatMess
 }
 
 /**
- * Does this row carry the given WhatsApp identity, under either of the two ids it can be keyed by? An event names a
- * message by the id it has now, so in a person's chat a row stored under the other form of that id is meant too (see
- * underStoredKeys).
+ * Whether an id is that of the message `messageId` names, within one thread. A person's chat can be named by phone
+ * number in one id of a message and by lid in the other (see underStoredKeys).
  */
-export const byMessageId = (messageId: string): ((m: ChatMessageView) => boolean) => {
+export const isIdOf = (messageId: string): ((id: string) => boolean) => {
   const named = SERIALIZED_MESSAGE_ID.exec(messageId);
-  const otherForm = named && { 'c.us': 'lid', lid: 'c.us' }[named[2]];
-  return m => {
-    if (m.id === messageId || m.waMessageId === messageId) return true;
-    const own = otherForm && m.waMessageId ? SERIALIZED_MESSAGE_ID.exec(m.waMessageId) : null;
-    return own !== null && own[1] === named?.[1] && own[2] === otherForm && own[3] === named[3];
+  const otherForm = named && { 'c.us': 'lid', lid: 'c.us' }[named[3]];
+  return id => {
+    if (id === messageId) return true;
+    const own = otherForm ? SERIALIZED_MESSAGE_ID.exec(id) : null;
+    return own !== null && own[1] === named?.[1] && own[3] === otherForm && own[4] === named[4];
   };
 };
+
+const byExactId =
+  (messageId: string) =>
+  (m: ChatMessageView): boolean =>
+    m.id === messageId || m.waMessageId === messageId;
+
+/**
+ * Does this row of a thread carry the given WhatsApp identity, under either of the two ids it can be keyed by? An event
+ * names a message by the id it has now, so a row stored under the other form of that id is meant too.
+ */
+export const byMessageId = (messageId: string): ((m: ChatMessageView) => boolean) => {
+  const isExact = byExactId(messageId);
+  const isId = isIdOf(messageId);
+  return m => isExact(m) || (m.waMessageId != null && isId(m.waMessageId));
+};
+
+/**
+ * {@link byMessageId} for the thread of the chat `chatId`, which the message may not belong to: the copies of a message
+ * sent to several people differ in nothing but the chat they name. The other form of the id counts in the chat the id
+ * names, and any other thread has to hold the id itself.
+ */
+export const byMessageIdIn = (chatId: string, messageId: string): ((m: ChatMessageView) => boolean) =>
+  SERIALIZED_MESSAGE_ID.exec(messageId)?.[2] === chatId ? byMessageId(messageId) : byExactId(messageId);
+
+/** Where a thread has the message an id names: the row under that very id, or else the one under its other form. */
+export function indexOfMessage(list: ChatMessageView[], messageId: string): number {
+  const exact = list.findIndex(byExactId(messageId));
+  return exact === -1 ? list.findIndex(byMessageId(messageId)) : exact;
+}
 
 /**
  * Patch every row a WhatsApp identity names, leaving the array untouched when none match.
@@ -742,7 +770,7 @@ export function applyMessageEdit(
   event: { messageId: string; body: string },
 ): ChatMessageView[] {
   if (!event.messageId) return list;
-  const idx = list.findIndex(byMessageId(event.messageId));
+  const idx = indexOfMessage(list, event.messageId);
   if (idx === -1 || list[idx].type === 'revoked' || list[idx].body === event.body) return list;
   const next = list.slice();
   next[idx] = { ...next[idx], body: event.body, metadata: { ...next[idx].metadata, edited: true } };

@@ -212,7 +212,10 @@ import {
   mergeOrAppend,
   updateMessageById,
   removeMessageById,
+  byMessageId,
+  byMessageIdIn,
   findRevokedIndex,
+  indexOfMessage,
   patchMatchingMessage,
   applyMessageEdit,
   senderKey,
@@ -1417,9 +1420,40 @@ test('mergeChatMessages: a message from before WhatsApp moved the chat to the li
   assert.deepEqual(view(reacted, [entry]), [['true_628@c.us_3EB0FE6C', 'read', { '148@lid': '+1' }]]);
   assert.equal(findRevokedIndex([stored], { id: 'NOTIF', revokedId: 'true_148@lid_3EB0FE6C' }), 0);
   // The other copies of a message to several people share its stanza: each names its chat in the same form.
-  for (const other of ['true_629@c.us_3EB0FE6C', 'false_148@lid_3EB0FE6C', 'true_148@lid_OTHER', '3EB0FE6C']) {
+  for (const other of [
+    'true_629@c.us_3EB0FE6C',
+    'false_148@lid_3EB0FE6C',
+    'true_148@lid_OTHER',
+    '3EB0FE6C',
+    'true_148@g.us_3EB0FE6C',
+    'true_148@newsletter_3EB0FE6C',
+  ]) {
     assert.equal(patchMatchingMessage([stored], other, m => ({ ...m, status: 'failed' }))[0], stored, other);
   }
+  const inGroup = { ...stored, waMessageId: 'true_148@g.us_3EB0FE6C' };
+  assert.equal(byMessageId('true_628@c.us_3EB0FE6C')(inGroup), false, 'a message of a group is another one');
+});
+
+test('a message is found by the other form of its id in the chat that id names, and nowhere else', () => {
+  const byNumber = db({ id: 'row-1', waMessageId: 'true_628@c.us_3EB0FE6C' });
+  const byLid = db({ id: 'row-2', waMessageId: 'true_148@lid_3EB0FE6C' });
+
+  assert.equal(byMessageIdIn('148@lid', 'true_148@lid_3EB0FE6C')(byNumber), true);
+  assert.equal(byMessageIdIn('628@c.us', 'true_628@c.us_3EB0FE6C')(byLid), true);
+  // The copy another contact has of the same message, and any chat that holds the id itself.
+  assert.equal(byMessageIdIn('628@c.us', 'true_148@lid_3EB0FE6C')(byNumber), false);
+  assert.equal(byMessageIdIn('628@c.us', 'true_148@lid_3EB0FE6C')(byLid), true);
+
+  // The row under the very id is meant before the one under the other form, wherever it stands.
+  for (const list of [
+    [byNumber, byLid],
+    [byLid, byNumber],
+  ]) {
+    assert.equal(list[indexOfMessage(list, 'true_148@lid_3EB0FE6C')], byLid);
+    assert.equal(list[indexOfMessage(list, 'true_628@c.us_3EB0FE6C')], byNumber);
+  }
+  assert.equal(indexOfMessage([byNumber], 'true_148@lid_3EB0FE6C'), 0);
+  assert.equal(indexOfMessage([byNumber], 'true_148@lid_OTHER'), -1);
 });
 
 test('mergeChatMessages: a match by sender and time needs a known time, and an entry listed twice takes one row', () => {

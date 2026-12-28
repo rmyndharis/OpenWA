@@ -10,6 +10,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo } from 'react';
 import {
   byMessageId,
+  byMessageIdIn,
   mergeChatMessages,
   mergeOrAppend,
   mapEngineHistoryMessage,
@@ -498,21 +499,25 @@ export function hasCachedSessionMessage(
 }
 
 /**
- * The cached chats under one session that hold a matching message, as [key, flat thread] pairs.
+ * The cached chats under one session that hold the message one of `messageIds` names (see byMessageIdIn), as
+ * [key, flat thread] pairs.
  *
- * `matches` is applied to the raw pages first so only a thread that actually holds the message pays
+ * It is looked for in the raw pages first so only a thread that actually holds the message pays
  * for the merge — a realtime event concerns one chat, and flattening every open one per event would
  * sort and cap them all to throw the result away.
  */
 export function cachedSessionThreads(
   queryClient: QueryClient,
   sessionId: string,
-  matches: (message: ChatMessageView) => boolean,
+  messageIds: string[],
 ): Array<[MessagesQueryKey, ChatMessageView[]]> {
   const threads: Array<[MessagesQueryKey, ChatMessageView[]]> = [];
   for (const [key, data] of queryClient.getQueriesData<MessagesData>({ queryKey: ['messages', sessionId] })) {
     if (data === undefined) continue;
-    const holds = data.pages.some(page => page.db.some(matches) || page.history.some(matches));
+    const holds = messageIds.some(id => {
+      const matches = byMessageIdIn((key as MessagesQueryKey)[2], id);
+      return data.pages.some(page => page.db.some(matches) || page.history.some(matches));
+    });
     if (holds) threads.push([key as MessagesQueryKey, flattenMessagePages(data)]);
   }
   return threads;

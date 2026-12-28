@@ -10,6 +10,7 @@ import {
   mergeDeliveryStatus,
   mergeReactionSnapshot,
   findRevokedIndex,
+  indexOfMessage,
   patchMatchingMessage,
   byMessageId,
   isRenderableMessage,
@@ -401,15 +402,14 @@ export function useChatsRealtimeSync({
       if (event.sessionId !== selectedSessionId) return;
 
       // Acks can arrive for any cached chat under this session, so every thread is checked.
-      for (const [key, thread] of cachedSessionThreads(queryClient, event.sessionId, byMessageId(event.messageId))) {
-        const target = thread.find(byMessageId(event.messageId));
-        if (!target) continue;
-        // Backend now sends the neutral delivery status directly (no engine-specific ack codes).
-        // Merge forward-only so an out-of-order/replayed lower ack can't downgrade the tick.
-        const nextStatus = mergeDeliveryStatus(target.status, event.status) ?? target.status;
-        if (nextStatus === target.status) continue;
+      for (const [key] of cachedSessionThreads(queryClient, event.sessionId, [event.messageId])) {
         updateCachedMessages(queryClient, key, list =>
-          patchMatchingMessage(list, event.messageId, m => ({ ...m, status: nextStatus })),
+          patchMatchingMessage(list, event.messageId, m => {
+            // Backend now sends the neutral delivery status directly (no engine-specific ack codes).
+            // Merge forward-only so an out-of-order/replayed lower ack can't downgrade the tick.
+            const status = mergeDeliveryStatus(m.status, event.status) ?? m.status;
+            return status === m.status ? m : { ...m, status };
+          }),
         );
       }
     },
@@ -426,7 +426,7 @@ export function useChatsRealtimeSync({
       //
       // The absent-vs-empty distinction on `reactions` is mergeReactionSnapshot's job; it is a named
       // function so the behaviour is covered by a test.
-      for (const [key] of cachedSessionThreads(queryClient, event.sessionId, byMessageId(event.messageId))) {
+      for (const [key] of cachedSessionThreads(queryClient, event.sessionId, [event.messageId])) {
         updateCachedMessages(queryClient, key, list =>
           patchMatchingMessage(list, event.messageId, m =>
             m.type === 'revoked'
@@ -455,24 +455,20 @@ export function useChatsRealtimeSync({
       // backend emits an empty body; the localized "deleted" label is rendered below. Matching is
       // in findRevokedIndex: the event carries two candidate ids and wwebjs's `id` alone can miss.
       const revoked = (m: ChatMessageView): boolean => findRevokedIndex([m], event) !== -1;
+      const ids = [event.id, event.revokedId].filter(id => id !== undefined);
       let matchedCachedMessage = false;
       let revokedLastMessage = false;
-      for (const [key, thread] of cachedSessionThreads(queryClient, event.sessionId, revoked)) {
-        const revokedIndex = findRevokedIndex(thread, event);
-        if (revokedIndex !== -1) {
+      for (const [key, thread] of cachedSessionThreads(queryClient, event.sessionId, ids)) {
+        if (thread.some(revoked)) {
           matchedCachedMessage = true;
           // The sidebar previews the newest visible row, so deleting that one changes it.
-          if (key[2] === event.chatId && revokedIndex === lastRenderableIndex(thread)) {
-            revokedLastMessage = true;
-          }
+          const newest = thread[lastRenderableIndex(thread)];
+          if (key[2] === event.chatId && newest && revoked(newest)) revokedLastMessage = true;
         }
-        updateCachedMessages(queryClient, key, list => {
-          const idx = findRevokedIndex(list, event);
-          if (idx === -1) return list;
-          const next = list.slice();
-          next[idx] = { ...next[idx], body: '', type: asMessageType(event.type), metadata: undefined };
-          return next;
-        });
+        const type = asMessageType(event.type);
+        updateCachedMessages(queryClient, key, list =>
+          list.some(revoked) ? list.map(m => (revoked(m) ? { ...m, body: '', type, metadata: undefined } : m)) : list,
+        );
       }
       if (revokedLastMessage) {
         setChats(previous =>
@@ -495,10 +491,10 @@ export function useChatsRealtimeSync({
 
       let matchedCachedMessage = false;
       let editedLastMessage = false;
-      for (const [key, thread] of cachedSessionThreads(queryClient, event.sessionId, byMessageId(event.messageId))) {
+      for (const [key, thread] of cachedSessionThreads(queryClient, event.sessionId, [event.messageId])) {
         // Position is asked of the merged thread, never of a page: pages carry only a fraction of
         // the chat each, so "is this the last message" is only ever answerable from the whole thing.
-        const editedIndex = thread.findIndex(byMessageId(event.messageId));
+        const editedIndex = indexOfMessage(thread, event.messageId);
         if (editedIndex === -1 || thread[editedIndex].type === 'revoked') continue;
         matchedCachedMessage = true;
         updateCachedMessages(queryClient, key, list => applyMessageEdit(list, event));

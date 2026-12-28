@@ -4664,6 +4664,122 @@ test('an edit arriving after the newest message was deleted for everyone does no
   assert.ok(!within(room).queryByText('late edit'), 'the edit of a deleted message came back into the thread');
 });
 
+// WhatsApp names the chat of one contact by lid and that of another by phone number. The copies of a message sent to both
+// at once have one id but for that.
+const ANA = '201@lid';
+const ANAS_NUMBER = '15550005555@c.us';
+const BEN = '15550004444@c.us';
+const copyIn = (chatId: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
+  ...DB_MESSAGE,
+  id: `row-${chatId}`,
+  waMessageId: `true_${chatId}_3EB0LIST`,
+  chatId,
+  from: 'me',
+  to: chatId,
+  body: 'our offer',
+  direction: 'outgoing',
+  status: 'sent',
+  ...extra,
+});
+
+function listAnaAndBen(): void {
+  chatsResponder = () =>
+    Promise.resolve(
+      jsonResponse([
+        { ...CHAT, id: ANA, name: 'Ana', lastMessage: 'our offer' },
+        { ...CHAT, id: BEN, name: 'Ben', lastMessage: 'our offer' },
+      ]),
+    );
+}
+
+async function openWith(container: HTMLElement, name: string, rows: ChatMessage[]): Promise<HTMLElement> {
+  const { fireEvent, screen, waitFor } = rtl;
+  firstPageOverride = rows;
+  fireEvent.click(await screen.findByText(name));
+  const thread = container.querySelector('.room-messages') as HTMLElement;
+  await waitFor(() =>
+    assert.ok(
+      thread.querySelector(`[data-wa-message-id="${rows[0].waMessageId}"]`),
+      `the chat of ${name} did not open`,
+    ),
+  );
+  return thread;
+}
+
+const DELETED = { from: 'me', to: ANA, body: '', type: 'revoked', timestamp: 1_700_003_000 };
+const changesOfACopy: Array<[string, Record<string, unknown>, (thread: HTMLElement) => boolean]> = [
+  ['message.ack', { status: 'read', ack: 3 }, t => t.querySelector('.message-status-icon.read') !== null],
+  [
+    'message.reaction',
+    { reaction: '👍', senderId: ANA, reactions: { [ANA]: '👍' } },
+    t => t.querySelector('.message-reactions-badge') !== null,
+  ],
+  ['message.edited', { body: 'our new offer', timestamp: 1 }, t => t.textContent?.includes('our new offer') ?? false],
+  ['message.revoked', DELETED, t => !t.textContent?.includes('our offer')],
+];
+
+for (const [event, data, changed] of changesOfACopy) {
+  test(`${event} of the copy one contact has leaves the copy of another as it was`, async () => {
+    const { waitFor } = rtl;
+    listAnaAndBen();
+    const { container } = renderChats();
+    // Stored before WhatsApp moved the chat to the lid, which the change names.
+    const stored = [copyIn(ANAS_NUMBER)];
+    await openWith(container, 'Ana', stored);
+    assert.equal(changed(await openWith(container, 'Ben', [copyIn(BEN)])), false);
+
+    const id = copyIn(ANA).waMessageId;
+    receiveEvent(event, { id, messageId: id, revokedId: id, chatId: ANA, ...data });
+    await flush();
+    assert.equal(changed(container.querySelector('.room-messages') as HTMLElement), false, 'the other copy changed');
+
+    const thread = await openWith(container, 'Ana', stored);
+    await waitFor(() => assert.ok(changed(thread), 'the copy that was meant did not change'));
+  });
+}
+
+for (const [event, data] of changesOfACopy.slice(2)) {
+  test(`${event} reads the chat list again when only another contact's copy is open`, async () => {
+    const { waitFor } = rtl;
+    listAnaAndBen();
+    const { container } = renderChats();
+    await openWith(container, 'Ben', [copyIn(BEN)]);
+    resetFetchCalls();
+
+    const id = copyIn(ANA).waMessageId;
+    receiveEvent(event, { id, messageId: id, revokedId: id, chatId: ANA, ...data });
+
+    const listPath = `/api/sessions/${SESSION.id}/chats?limit=1000&offset=0`;
+    await waitFor(() => assert.equal(countFetchCalls('GET', listPath), 1, 'the row of the chat keeps the old text'));
+  });
+}
+
+for (const numberFirst of [false, true]) {
+  test(`changes of a message stored under both its ids, the older ${numberFirst ? 'above' : 'below'}`, async () => {
+    const { waitFor } = rtl;
+    listAnaAndBen();
+    const { container } = renderChats();
+    const present = copyIn(ANA);
+    const older = copyIn(ANAS_NUMBER, { status: 'read', timestamp: 1_700_000_000 + (numberFirst ? -1 : 1) });
+    const thread = await openWith(container, 'Ana', [present, older]);
+    const bubbleOf = (row: ChatMessage) => thread.querySelector(`[data-wa-message-id="${row.waMessageId}"]`);
+    const ticks = () => [present, older].map(row => bubbleOf(row)?.querySelector('.message-status-icon')?.classList[1]);
+    assert.deepEqual(ticks(), ['sent', 'read']);
+    const change = { id: present.waMessageId, messageId: present.waMessageId, chatId: ANA };
+
+    receiveEvent('message.ack', { ...change, status: 'delivered', ack: 2 });
+    await waitFor(() => assert.deepEqual(ticks(), ['delivered', 'read']));
+
+    // The gateway changes the row under the id an edit names.
+    receiveEvent('message.edited', { ...change, body: 'our new offer', timestamp: 1 });
+    await waitFor(() => assert.ok(bubbleOf(present)?.textContent?.includes('our new offer')));
+    assert.ok(bubbleOf(older)?.textContent?.includes('our offer'));
+
+    receiveEvent('message.revoked', { ...DELETED, ...change });
+    await waitFor(() => assert.equal(/our (new )?offer/.test(thread.textContent ?? ''), false, 'a text was left'));
+  });
+}
+
 const LARGE_CHAT_PAGE: Chat[] = [
   CHAT,
   ...Array.from({ length: 999 }, (_, i) => ({ ...CHAT_2, id: `large-${i}@c.us`, name: `Conversation ${i}` })),
