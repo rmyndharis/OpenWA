@@ -1896,10 +1896,11 @@ time. After that the phone is asked once to upload it again, so it has to be onl
 leaves at most two such requests unanswered: until the phone answers one or the session reconnects, the next expired
 file gets a `503` that says so, and the phone is not asked for it.
 
-The answer comes when the file is stored. A client or a reverse proxy that waits less than `MEDIA_DOWNLOAD_TIMEOUT_MS`
-can give up first, while the gateway goes on: the same request again joins the download under way, or finds the file
-stored. A session downloads the files asked for one after the other, beside those of the messages that arrive. The wait
-for the others counts toward `MEDIA_DOWNLOAD_TIMEOUT_MS`, so ask for the next file once the last one is answered.
+The answer comes when the file is stored. Finding the message and downloading its file can take up to
+`MEDIA_DOWNLOAD_TIMEOUT_MS` each. A client or a reverse proxy that waits less than both together can give up first, while
+the gateway goes on: the same request again joins the download under way, or finds the file stored. A session downloads
+the files asked for one after the other, beside those of the messages that arrive. The wait for the others counts toward
+the time of the download, so ask for the next file once the last one is answered.
 
 **Errors:** `400` session not active, or a status, whose file is served by
 `GET /api/sessions/:sessionId/status/:statusId/media` · `400` with `code` `NO_MEDIA`: the message has no file · `401`
@@ -1909,8 +1910,9 @@ WhatsApp no longer has its file · `409` engine not ready or WhatsApp Web reload
 is over `MEDIA_DOWNLOAD_MAX_BYTES` · `422` with `code` `REFUSED_BY_SETTING`: the setting named in `setting` refuses it,
 so a repeat gets the same answer
 (`MEDIA_DOWNLOAD_ENABLED`, `MESSAGE_RETENTION_DAYS`, `CHAT_MEDIA_ARCHIVE_TTL_DAYS`, or `STORE_EPHEMERAL_MESSAGES` for a
-disappearing message) · `503` the download failed or timed out, the phone has not uploaded the file again yet, or a
-restore of the database is running (retryable), and with `Retry-After: 1` on S3, 50 media downloads already open
+disappearing message) · `503` WhatsApp did not find the message in time, the download failed or timed out, the phone has
+not uploaded the file again yet, or a restore of the database is running (retryable), and with `Retry-After: 1` on S3,
+50 media downloads already open
 
 #### GET /api/sessions/:sessionId/messages/batch/:batchId
 

@@ -24,6 +24,7 @@ import {
   settled,
   type MediaFetch,
 } from '../../../test/helpers/message-media-fetch';
+import { waitUntil } from '../../../test/helpers/wait-until';
 import { Session } from '../session/entities/session.entity';
 import { Message, MessageDirection } from './entities/message.entity';
 
@@ -894,6 +895,23 @@ describe('fetching the file of one message', () => {
       expect(own.status).toBe('fulfilled');
       expect(foreign).toMatchObject({ status: 'rejected', reason: { status: 404 } });
     });
+  });
+
+  it.each([
+    ['with no row, whose changes go on then', false],
+    ['with a row', true],
+  ])('answers 503 for a message %s that WhatsApp does not find in time', async (_which, stored) => {
+    process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = '50';
+    const to = mediaFetch(ds);
+    if (stored) await to.store();
+    to.findMessageMedia.mockReturnValue(new Promise(() => undefined));
+    const answered = expect(to.fetch()).rejects.toMatchObject({ status: 503 });
+    await waitUntil(() => to.findMessageMedia.mock.calls.length > 0);
+
+    const changes = [react(to, 'heart'), edit(to, 'a new caption')];
+    const deleted = to.projector.recordRevoke(SESSION, ID, { kind: 'revoke', chatId: CHAT });
+    await Promise.all([answered, ...changes, deleted]);
+    expect(announced(to)).toEqual(['message.reaction', 'message.edited']);
   });
 
   it('answers 400 for a status, whose file has a route of its own, and for a session that is not started', async () => {

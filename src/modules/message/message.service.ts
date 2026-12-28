@@ -10,9 +10,12 @@ import { In, IsNull, ObjectLiteral, Repository } from 'typeorm';
 import { Readable } from 'stream';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import {
+  downloadFailedError,
+  inboundMediaTimeoutMs,
   isDroppedEphemeral,
   isEphemeralStorageEnabled,
   isMediaDownloadEnabled,
+  withInboundDownloadTimeout,
 } from '../../engine/adapters/inbound-media-cap';
 import type { FoundMessageMedia, IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import { MessageProjector } from '../session/message-projector.service';
@@ -848,10 +851,12 @@ export class MessageService implements PluginMessagePort {
       let archived = row ? this.archivesFile(row.createdAt, row.direction === MessageDirection.OUTGOING) : false;
 
       const find = async (): Promise<FoundMessageMedia> => {
-        const found = await engine.findMessageMedia(
-          await this.engineChatOf(sessionId, { chatId, messageId }),
-          messageId,
+        // A page that stopped answering would hold the changes of a message without a row until Puppeteer gives up on it.
+        const found = await withInboundDownloadTimeout(
+          engine.findMessageMedia(await this.engineChatOf(sessionId, { chatId, messageId }), messageId),
+          inboundMediaTimeoutMs(),
         );
+        if (!found) throw downloadFailedError(messageId);
         const disappearing = !isEphemeralStorageEnabled() && (found.message.ephemeralDuration ?? 0) > 0;
         if (row ? isDroppedEphemeral(found.message) : disappearing) {
           throw refusedBySetting(
