@@ -1751,6 +1751,18 @@ describe('fetching the file of one message', () => {
     expect(announced(to)).toEqual(['message.reaction', 'message.edited']);
   });
 
+  it.each([
+    ['with no row', false],
+    ['with a row', true],
+  ])('answers 503 for a message %s when WhatsApp Web fails with no reason', async (_which, stored) => {
+    const to = mediaFetch(ds);
+    if (stored) await to.store();
+    to.findMessageMedia.mockRejectedValue(new Error('r: r'));
+
+    await expect(to.fetch()).rejects.toMatchObject({ status: 503 });
+    expect(to.download).not.toHaveBeenCalled();
+  });
+
   it('answers 400 for a status, whose file has a route of its own, and for a session that is not started', async () => {
     const to = mediaFetch(ds);
     await expect(to.fetch(ID, 'status@broadcast')).rejects.toMatchObject({

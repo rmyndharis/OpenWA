@@ -891,7 +891,12 @@ export class MessageService implements PluginMessagePort {
         const found = await withInboundDownloadTimeout(
           engine.findMessageMedia(await this.engineChatOf(sessionId, { chatId: named, messageId }), messageId),
           Math.max(1, deadline - Date.now()),
-        );
+        ).catch((error: unknown) => {
+          if (error instanceof HttpException) throw error;
+          // WhatsApp Web gives no reason, as when WhatsApp refuses for a while to open another chat.
+          this.logger.warn('Could not look a message up', { sessionId, messageId, error: String(error) });
+          throw downloadFailedError(messageId);
+        });
         if (!found) throw downloadFailedError(messageId);
         const disappearing = !isEphemeralStorageEnabled() && (found.message.ephemeralDuration ?? 0) > 0;
         if (row ? isDroppedEphemeral(found.message) : disappearing) {
@@ -926,14 +931,7 @@ export class MessageService implements PluginMessagePort {
             const waMessageId = messageIdInChat(message.id, number);
             if (await this.messageRepository.existsBy({ sessionId, waMessageId })) {
               await find(number).catch((error: unknown) => {
-                if (error instanceof MessageNotFoundError) throw notFound();
-                if (error instanceof HttpException) throw error;
-                this.logger.warn('Could not look a message up by the phone number it names', {
-                  sessionId,
-                  messageId,
-                  error: String(error),
-                });
-                throw downloadFailedError(messageId);
+                throw error instanceof MessageNotFoundError ? notFound() : error;
               });
               chatIds = await this.resolveJidCandidates(chatId);
               if (!chatIds.includes(number)) throw notFound();
