@@ -584,6 +584,8 @@ function mergeMessageMetadata(
     if (!incoming.media) return existing.media;
     if (!existing.media) return incoming.media;
     if (existing.media.data && !incoming.media.data) return existing.media;
+    // Nor may it take the mark of a file that the gateway's archive holds.
+    if (existing.media.archived && !incoming.media.archived && !incoming.media.data) return existing.media;
     return incoming.media;
   })();
   const merged: NonNullable<ChatMessageView['metadata']> = {};
@@ -627,6 +629,8 @@ export function mergeOrAppend(list: ChatMessageView[], incoming: ChatMessageView
     ...incoming,
     // An echo that lacks the stable sender id must not erase the one already cached.
     author: incoming.author ?? existing.author,
+    // Nor the path of its file in the archive, which only a stored row names: null there says the copy is gone.
+    mediaPath: incoming.mediaPath === undefined ? existing.mediaPath : incoming.mediaPath,
     status: mergeDeliveryStatus(existing.status, incoming.status) ?? incoming.status,
     metadata: mergeMessageMetadata(existing.metadata, incoming.metadata),
   };
