@@ -69,11 +69,16 @@ export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelP
   const cancellingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [copyOutcome, setCopyOutcome] = useState<'copied' | 'failed' | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
 
   const show = useCallback(
     (answer: Partial<BatchStatusResponse> & { status: BatchStatus }) => {
+      const ends = TERMINAL_BATCH_STATUSES.includes(answer.status);
+      // The end of the batch takes its Cancel away, and the focus on that would fall to the page.
+      if (ends && document.activeElement === cancelRef.current) panelRef.current?.focus({ preventScroll: true });
       takeAnswer(answer);
-      if (TERMINAL_BATCH_STATUSES.includes(answer.status)) onState(batchId, 'ended');
+      if (ends) onState(batchId, 'ended');
     },
     [batchId, onState],
   );
@@ -175,7 +180,7 @@ export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelP
   };
 
   return (
-    <div className="batch-status" role="group" aria-labelledby={labelId}>
+    <div className="batch-status" role="group" aria-labelledby={labelId} ref={panelRef} tabIndex={-1}>
       <div className="detail-row" id={labelId}>
         <span className="detail-label">{t('messageTester.response.batchId')}</span>
         <span className="detail-value mono">{batchId}</span>
@@ -183,7 +188,14 @@ export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelP
       <div className="batch-status-row">
         <span className={`batch-badge ${status.status}`}>{t(`messageTester.batch.status.${status.status}`)}</span>
         {!ended && (
-          <button type="button" className="batch-cancel-btn" onClick={cancel} disabled={cancelling}>
+          // aria-disabled, not disabled, so the keyboard stays on the button until the cancel is answered.
+          <button
+            type="button"
+            className="batch-cancel-btn"
+            ref={cancelRef}
+            onClick={cancel}
+            aria-disabled={cancelling}
+          >
             {cancelling ? t('messageTester.batch.cancelling') : t('messageTester.batch.cancel')}
           </button>
         )}

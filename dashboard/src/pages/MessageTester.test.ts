@@ -233,9 +233,18 @@ test('cancelling a group send stops the groups still waiting', async () => {
   await rtl.waitFor(() => assert.equal(gateway.textSends.length, 1));
   // The run sends what was on screen when it started, so the composer is locked while it runs.
   assert.equal(window.document.getElementById('mt-2')?.matches(':disabled'), true);
-  rtl.fireEvent.click(await rtl.screen.findByRole('button', { name: 'Cancel' }));
+  const cancel = (await rtl.screen.findByRole('button', { name: 'Cancel' })) as HTMLButtonElement;
+  cancel.focus();
+  rtl.fireEvent.click(cancel);
+  assert.deepEqual(
+    [cancel.textContent, cancel.disabled],
+    ['Cancelling...', false],
+    'a disabled button loses the focus',
+  );
 
   await rtl.screen.findByText('1, cancelled');
+  // The button is gone, and the focus on it with it, unless it goes to the panel that says how the run ended.
+  assert.equal(document.activeElement === rtl.screen.getByRole('heading', { name: 'API Response' }), true);
   assert.deepEqual(gateway.textSends, ['g1@g.us']);
   assert.ok(rtl.screen.getByText('1/2 sent'));
   // One of two groups sent is not a success.

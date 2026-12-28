@@ -690,11 +690,11 @@
   cursor: pointer;
 }
 
-.message-tester .batch-cancel-btn:hover:not(:disabled) {
+.message-tester .batch-cancel-btn:hover:not([aria-disabled='true']) {
   background: rgba(239, 68, 68, 0.08);
 }
 
-.message-tester .batch-cancel-btn:disabled {
+.message-tester .batch-cancel-btn[aria-disabled='true'] {
   opacity: 0.6;
   cursor: not-allowed;
 }

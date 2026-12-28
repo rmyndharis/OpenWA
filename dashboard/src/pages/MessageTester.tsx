@@ -168,6 +168,8 @@ export function MessageTester() {
   const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
   const [groupSendProgress, setGroupSendProgress] = useState<{ current: number; total: number } | null>(null);
   const [groupSendCancelling, setGroupSendCancelling] = useState(false);
+  const groupCancelRef = useRef<HTMLButtonElement>(null);
+  const responseTitleRef = useRef<HTMLHeadingElement>(null);
   const groupSendAbort = useRef<AbortController | null>(null);
   const [messageType, setMessageType] = useState<(typeof messageTypes)[number]>('text');
   const [content, setContent] = useState('');
@@ -597,6 +599,10 @@ export function MessageTester() {
       if (groupSendAbort.current === controller) {
         groupSendAbort.current = null;
         if (!unmountedRef.current) {
+          // The end of the run takes its Cancel away, and the focus on that would fall to the page.
+          if (document.activeElement === groupCancelRef.current) {
+            responseTitleRef.current?.focus({ preventScroll: true });
+          }
           setGroupSendProgress(null);
           setGroupSendCancelling(false);
         }
@@ -1530,8 +1536,9 @@ export function MessageTester() {
               <button
                 type="button"
                 className="batch-cancel-btn"
+                ref={groupCancelRef}
                 onClick={cancelGroupSend}
-                disabled={groupSendCancelling}
+                aria-disabled={groupSendCancelling}
               >
                 {groupSendCancelling ? t('messageTester.batch.cancelling') : t('common.cancel')}
               </button>
@@ -1540,7 +1547,9 @@ export function MessageTester() {
         </div>
 
         <div className="response-panel">
-          <h2 className="eyebrow">{t('messageTester.responseTitle')}</h2>
+          <h2 className="eyebrow" ref={responseTitleRef} tabIndex={-1}>
+            {t('messageTester.responseTitle')}
+          </h2>
 
           {response && (
             <>

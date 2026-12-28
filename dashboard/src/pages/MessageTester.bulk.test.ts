@@ -812,6 +812,37 @@ test('a cancel frees Send once it is answered', async t => {
   await rtl.waitFor(() => assert.deepEqual(sendState(), ['free', '']));
 });
 
+test('the focus on Cancel moves to the batch when the button goes', async t => {
+  const gateway = stubGateway({
+    batch: [batch('completed', 2, [sentTo(ANN), sentTo(BEN)])],
+    cancel: batch('cancelled', 2, []),
+  });
+  await renderBulk();
+  const { poll } = await sendBatch(t, gateway, [ANN, BEN]);
+  const cancel = cancelButtons()[0] as HTMLButtonElement;
+  cancel.focus();
+  rtl.fireEvent.click(cancel);
+  rtl.fireEvent.click(cancel);
+  // A disabled button would lose the focus here already.
+  assert.deepEqual([cancel.textContent, cancel.disabled], ['Cancelling...', false]);
+  assert.equal(cancel.getAttribute('aria-disabled'), 'true');
+  await rtl.waitFor(() => assert.equal(cancelButtons().length, 0));
+  const named = () => rtl.screen.getByRole('group', { name: `Batch ID${gateway.bodies.at(-1)!.batchId}` });
+  assert.equal(document.activeElement === named(), true, 'the focus fell to the page');
+  assert.equal(gateway.requests.filter(request => request.endsWith('/cancel')).length, 1);
+
+  // A batch that ends by itself moves only a focus that is on its Cancel.
+  for (const onCancel of [true, false]) {
+    await send(gateway.bodies, gateway.bodies.length + 1);
+    await rtl.waitFor(() => assert.equal(cancelButtons().length, 1));
+    if (onCancel) cancelButtons()[0].focus();
+    else message().focus();
+    await poll();
+    await rtl.waitFor(() => assert.equal(cancelButtons().length, 0));
+    assert.equal(document.activeElement === (onCancel ? named() : message()), true);
+  }
+});
+
 // A batch that is gone leaves with the next send. One the key may no longer read may still run, so its Cancel stays.
 for (const [status, cancels] of [
   [404, 1],
