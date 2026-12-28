@@ -131,10 +131,20 @@ describe('buildIncomingMessageBase', () => {
     expect(r).toMatchObject({ chatId, from: message.from, to: message.to ?? base.to, ...flags });
   });
 
-  it('files the log of a group call in the group its key names, not in the chat with the caller', () => {
+  // WhatsApp Web gives such a log no author, and names the caller in its `from`.
+  it.each([
+    [false, '111@lid', '111@lid'],
+    [true, '628000@c.us', undefined],
+  ])('files the log of a group call (fromMe %s) in the group its key names', (fromMe, from, author) => {
     const id = { _serialized: 'CALL', remote: { $1: '12036@g.us' } };
-    const r = buildIncomingMessageBase({ ...base, id, type: 'call_log', from: '111@lid', to: '12036@g.us' });
-    expect(r).toMatchObject({ chatId: '12036@g.us', kind: 'group', isGroup: true, from: '111@lid', to: '12036@g.us' });
+    const r = buildIncomingMessageBase({ ...base, id, type: 'call_log', fromMe, from, to: '12036@g.us' });
+    expect(r).toMatchObject({ chatId: '12036@g.us', kind: 'group', isGroup: true, from, to: '12036@g.us' });
+    expect(r.author).toBe(author);
+  });
+
+  it('names no author where a group message says only its group', () => {
+    const r = buildIncomingMessageBase({ ...base, id: { _serialized: 'M', remote: '12036@g.us' }, from: '12036@g.us' });
+    expect(r.author).toBeUndefined();
   });
 
   it('maps ephemeralDuration when present on _data', () => {

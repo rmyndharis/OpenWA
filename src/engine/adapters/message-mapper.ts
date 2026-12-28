@@ -256,8 +256,10 @@ export function buildIncomingMessageBase(msg: RawMessageFields): IncomingMessage
 
   // In a group, `from` is the group JID, so `author` is the only way to know the real sender. An own
   // message can name a device of the account there (`<lid>:<n>@lid`): the neutral id is the account.
-  if (msg.author) {
-    incoming.author = toNeutralJid(msg.author);
+  // The log of a call somebody made in a group has no author: it names them in its `from`.
+  const author = msg.author || (incoming.isGroup && !msg.fromMe && msg.from !== chatId ? msg.from : undefined);
+  if (author) {
+    incoming.author = toNeutralJid(author);
   }
 
   // @mentioned WIDs, when present: used for command targeting (e.g. `/tr grant @user`).
