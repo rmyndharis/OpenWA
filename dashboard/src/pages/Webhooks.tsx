@@ -232,7 +232,9 @@ export function Webhooks() {
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ sessionId: string; id: string; url: string } | null>(null);
-  const [editWebhook, setEditWebhook] = useState<Webhook | null>(null);
+  // Filters the editor did not touch are neither checked nor sent: a webhook can be stored with some this form would
+  // refuse, and it still has to be possible to switch it off.
+  const [editWebhook, setEditWebhook] = useState<(Webhook & { filtersChanged?: boolean }) | null>(null);
   const [newWebhook, setNewWebhook] = useState<{
     url: string;
     events: string[];
@@ -293,13 +295,14 @@ export function Webhooks() {
     !filtersInvalid(newWebhook.events, newWebhook.filters) &&
     filterTextsLeft === 0 &&
     !newAuthError;
+  const editFiltersInvalid = !!editWebhook?.filtersChanged && filtersInvalid(editWebhook.events, editWebhook.filters);
   const canSave =
     !!editWebhook &&
     !updateMutation.isPending &&
     !!editWebhook.url.trim() &&
     !editUrlError &&
     editWebhook.events.length > 0 &&
-    !filtersInvalid(editWebhook.events, editWebhook.filters) &&
+    !editFiltersInvalid &&
     filterTextsLeft === 0 &&
     !editAuthError;
 
@@ -407,7 +410,9 @@ export function Webhooks() {
           events: editWebhook.events,
           active: editWebhook.active,
           // Clear message-filters if the edit removed all message events (the filter UI is hidden then).
-          filters: supportsFilters(editWebhook.events) ? (editWebhook.filters ?? null) : null,
+          ...(!supportsFilters(editWebhook.events)
+            ? { filters: null }
+            : editWebhook.filtersChanged && { filters: editWebhook.filters ?? null }),
           // Only an explicit action touches the stored credentials: '' removes the secret, and
           // `headers` replaces the whole stored map ({} clears it).
           ...(editAuth.removeSecret ? { secret: '' } : editAuth.secret ? { secret: editAuth.secret } : {}),
@@ -654,12 +659,12 @@ export function Webhooks() {
           {supportsFilters(editWebhook.events) && (
             <FilterBuilder
               filters={editWebhook.filters}
-              onChange={filters => setEditWebhook(prev => (prev ? { ...prev, filters } : prev))}
+              onChange={filters => setEditWebhook(prev => (prev ? { ...prev, filters, filtersChanged: true } : prev))}
               chats={chats}
               setTextsLeft={setFilterTextsLeft}
             />
           )}
-          {filtersInvalid(editWebhook.events, editWebhook.filters) && (
+          {editFiltersInvalid && (
             <span className="hint error" role="status">
               {t(
                 'webhooks.filters.incomplete',

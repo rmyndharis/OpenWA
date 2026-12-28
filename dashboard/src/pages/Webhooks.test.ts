@@ -674,25 +674,68 @@ test('a number typed into a filter and not added keeps Create and Save disabled'
 test('more than 20 filter conditions keep Save disabled', async () => {
   const { screen, fireEvent } = rtl;
   // Stored before the limit: the builder no longer adds a 21st row, but it can still load one.
-  editWebhookWith(Array.from({ length: 21 }, () => ({ field: 'fromMe', operator: 'is', value: true })));
+  editWebhookWith(Array.from({ length: 22 }, () => ({ field: 'fromMe', operator: 'is', value: true })));
   const save = await openEdit();
-  assert.equal(save.disabled, true);
+  const removeOne = () => fireEvent.click(screen.getAllByRole('button', { name: 'Remove condition' })[0]);
+  removeOne();
+  assert.equal(save.disabled, true, '21 are left');
   screen.getByText(FILTERS_HINT);
 
-  fireEvent.click(screen.getAllByRole('button', { name: 'Remove condition' })[0]);
+  removeOne();
   assert.equal(save.disabled, false);
 });
 
 test('a condition with more than 100 values keeps Save disabled', async () => {
   const { screen, fireEvent } = rtl;
-  const values = Array.from({ length: 101 }, (_, i) => `${i}@c.us`);
+  const values = Array.from({ length: 102 }, (_, i) => `${i}@c.us`);
   editWebhookWith([{ field: 'sender', operator: 'is', value: values }]);
   const save = await openEdit();
-  assert.equal(save.disabled, true);
+  fireEvent.keyDown(screen.getByPlaceholderText('Number or WhatsApp ID...'), { key: 'Backspace' });
+  assert.equal(save.disabled, true, '101 are left');
   screen.getByText(FILTERS_HINT);
   fireEvent.click(save);
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(updateCalls, 0);
+});
+
+// The gateway stores these and takes every other change to the webhook, so filters nobody touched are not held against it.
+test('a webhook stored with filters the form would refuse can still be switched off', async () => {
+  const { screen, fireEvent, waitFor, cleanup } = rtl;
+  const many = Array.from({ length: 101 }, (_, i) => `${i}@c.us`);
+  const stored = [
+    { field: 'body', operator: 'contains', value: '' },
+    { field: 'body', operator: 'contains', value: ' ' },
+    { field: 'body', operator: 'equals', value: ' ' },
+    { field: 'sender', operator: 'is', value: many },
+  ];
+  for (const condition of stored) {
+    updateCalls = 0;
+    editWebhookWith([condition]);
+    const save = await openEdit();
+    const what = JSON.stringify(condition).slice(0, 60);
+    assert.equal(screen.queryAllByText(FILTERS_HINT).length, 0, `${what} is reported before anything changed`);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Status' }));
+    assert.equal(save.disabled, false, `${what} holds the switch`);
+    fireEvent.click(save);
+    await waitFor(() => assert.equal(updateCalls, 1));
+    assert.equal(updateBody!.active, false);
+    assert.equal('filters' in updateBody!, false, `${what} is sent back`);
+    cleanup();
+    queryClient?.clear();
+  }
+});
+
+test('a webhook left without message events gives up its filters, touched or not', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  editWebhookWith([{ field: 'body', operator: 'contains', value: '' }]);
+  const save = await openEdit();
+  fireEvent.click(screen.getByRole('button', { name: 'session.status' }));
+  fireEvent.click(screen.getByRole('button', { name: 'message.received' }));
+  assert.equal(save.disabled, false);
+  fireEvent.click(save);
+  await waitFor(() => assert.equal(updateCalls, 1));
+  assert.deepEqual(updateBody!.events, ['session.status']);
+  assert.equal(updateBody!.filters, null);
 });
 
 test('a test in flight on one webhook is not ended by a test on another', async () => {
