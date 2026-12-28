@@ -79,11 +79,21 @@ let ToastProvider: (typeof import('../components/Toast.tsx'))['ToastProvider'];
 let client: QueryClient | undefined;
 const queries = new Set<Query>();
 const tops = new WeakMap<Element, number>();
+let boxOf: () => DOMRect;
 const every = globalThis.setInterval;
 
 before(async () => {
   const { installJsdomGlobals } = await import('../test-helpers/jsdom.ts');
   await installJsdomGlobals();
+  boxOf = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    const thread = this.closest('.room-messages');
+    if (!thread) return boxOf.call(this);
+    const n = [...thread.querySelectorAll('[data-scroll-anchor]')].indexOf(this);
+    return n === -1
+      ? new DOMRect(0, 0, 0, BOX_HEIGHT)
+      : new DOMRect(0, n * ROW_HEIGHT - thread.scrollTop, 0, ROW_HEIGHT);
+  };
   const inherited = (key: 'scrollHeight' | 'clientHeight' | 'scrollTop') =>
     Object.getOwnPropertyDescriptor(Element.prototype, key) as PropertyDescriptor;
   const measured = (key: 'scrollHeight' | 'clientHeight', of: (el: Element) => number) => ({
@@ -169,6 +179,7 @@ after(() => {
   for (const key of ['scrollHeight', 'clientHeight', 'scrollTop'] as const) {
     delete (window.HTMLDivElement.prototype as unknown as Record<string, unknown>)[key];
   }
+  Element.prototype.getBoundingClientRect = boxOf;
   globalThis.setInterval = every;
   window.sessionStorage.clear();
 });
@@ -181,6 +192,33 @@ const showPage = (cache: QueryClient) =>
       createElement(RoleProvider, null, createElement(ToastProvider, null, createElement(Chats))),
     ),
   );
+
+/** The nth message of Alice that comes while the page is open. */
+function receive(n: number): void {
+  const socket = lastSocket();
+  assert.ok(socket);
+  const timestamp = AT + 60 * n;
+  rtl.act(() =>
+    socket.receive('message', {
+      type: 'event',
+      timestamp: new Date(timestamp * 1000).toISOString(),
+      payload: {
+        event: 'message.received',
+        sessionId: SESSION.id,
+        data: {
+          id: `wamid.live${n}`,
+          chatId: ALICE.id,
+          from: ALICE.id,
+          to: 'me',
+          body: `news ${n} from alice`,
+          type: 'text',
+          fromMe: false,
+          timestamp,
+        },
+      },
+    }),
+  );
+}
 
 /** Picks the chat in the list, and waits for as many rows as it should have. */
 async function pickAlice(rows: number): Promise<HTMLDivElement> {
@@ -215,7 +253,7 @@ for (const [what, first, again] of [
   ['a refresh brings its history', { message: 'not ready' }, of => of.invalidateQueries({ queryKey: ['messages'] })],
 ] satisfies Array<[string, object, (of: QueryClient) => Promise<void>]>) {
   test(`a chat at its newest message stays there as ${what}, and follows the next message`, async () => {
-    const { fireEvent, waitFor, act } = rtl;
+    const { fireEvent, waitFor } = rtl;
     refusal = first;
     const { cache, thread } = await openAlice(10);
 
@@ -225,28 +263,7 @@ for (const [what, first, again] of [
     assert.equal(thread.scrollTop, maxTop(thread), 'the reader was left among the older messages');
     fireEvent.scroll(thread);
 
-    const socket = lastSocket();
-    assert.ok(socket);
-    act(() =>
-      socket.receive('message', {
-        type: 'event',
-        timestamp: new Date((AT + 60) * 1000).toISOString(),
-        payload: {
-          event: 'message.received',
-          sessionId: SESSION.id,
-          data: {
-            id: 'wamid.live',
-            chatId: ALICE.id,
-            from: ALICE.id,
-            to: 'me',
-            body: 'news from alice',
-            type: 'text',
-            fromMe: false,
-            timestamp: AT + 60,
-          },
-        },
-      }),
-    );
+    receive(1);
     await waitFor(() => assert.equal(rowCount(thread), 41));
     assert.equal(thread.scrollTop, maxTop(thread), 'the next message was not followed');
   });
@@ -325,19 +342,19 @@ for (const [what, missed] of [
 }
 
 // A refresh keeps the history a thread has when WhatsApp Web refuses it, and what was asked for before the clear can
-// still land.
+// still land. The place its reader had is in messages that are gone.
 for (const [what, left] of [
   ['', false],
   [' that was left with an older page on its way', true],
 ] as const) {
-  test(`a cleared chat${what} has only what came since, although its history is refused right after`, async () => {
+  test(`a cleared chat${what} has only what came since, although its history is refused right after, and follows what comes next`, async () => {
     const { screen, fireEvent, waitFor, within } = rtl;
     storedCount = 150;
     olderPages = [];
     const { cache, thread } = await openAlice(130);
+    thread.scrollTop = left ? 0 : 5_000;
+    fireEvent.scroll(thread);
     if (left) {
-      thread.scrollTop = 0;
-      fireEvent.scroll(thread);
       await waitFor(() => assert.equal(olderPages?.length, 1));
       fireEvent.click(document.querySelector('.room-back') as HTMLElement);
     }
@@ -351,6 +368,14 @@ for (const [what, left] of [
       await waitFor(() => assert.equal(cache.isFetching({ queryKey: ['messages'] }), 0));
       await pickAlice(2);
     }
-    await waitFor(() => assert.equal(rowCount(document.querySelector('.room-messages') as Element), 2));
+    const cleared = document.querySelector('.room-messages') as HTMLDivElement;
+    await waitFor(() => assert.equal(rowCount(cleared), 2));
+    for (let n = 1; n <= 5; n++) {
+      const { scrollTop } = cleared;
+      receive(n);
+      await waitFor(() => assert.equal(rowCount(cleared), 2 + n));
+      if (cleared.scrollTop !== scrollTop) fireEvent.scroll(cleared);
+    }
+    assert.equal(cleared.scrollTop, maxTop(cleared), 'what came next is below the fold');
   });
 }

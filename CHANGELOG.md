@@ -191,6 +191,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one of the two stayed pending until the thread was read again.
 - Dashboard: a chat stays where its reader is, and opens again at the message they left, when a late history or a
   refresh changes what is above. It moved by as much, and one at the newest message no longer followed the next.
+- Dashboard: a chat cleared while its reader is further back shows the messages that come next. They stayed below the
+  fold.
 - whatsapp-web.js: a status is deleted also while WhatsApp Web has not loaded the statuses of the account yet, as right
   after a start. The request answered `200`, and the status stayed.
 - whatsapp-web.js: the status backfill of `STATUS_SEED_ON_READY` is repeated when WhatsApp Web reloads its page

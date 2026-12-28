@@ -1199,7 +1199,7 @@ function installRows(t: Thread): () => void {
 }
 
 function RowsProbe({ chatId, rows, fetching = false }: { chatId: string; rows: Row[]; fetching?: boolean }) {
-  const result = useChatScrollPosition(chatId, true, fetching);
+  const result = useChatScrollPosition(chatId, rows.length > 0, fetching);
   useEffect(() => {
     hookRef.current = result;
   });
@@ -2247,6 +2247,35 @@ test('a saved spot whose message goes after an older page landed is held by the 
     restore();
   }
 });
+
+// The place its reader had is in messages that are gone, and what came since has the thread to itself.
+for (const elsewhere of [false, true]) {
+  test(`a chat that was cleared ${elsewhere ? 'while another was on screen' : 'by a reader further back'} follows what comes next`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const t: Thread = { rows: textRows('a', 46), top: 0 };
+    const restore = installRows(t);
+    try {
+      const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      fireEvent.scroll(el);
+      readerScrollsTo(el, 1000);
+      t.rows = elsewhere ? textRows('b', 30) : [];
+      rerender(createElement(RowsProbe, { chatId: elsewhere ? 'B' : 'A', rows: t.rows }));
+      fireEvent.scroll(el);
+      for (let n = 1; n <= 9; n++) {
+        const { scrollTop } = el;
+        if (n > 1) hook().onMessageAppended('incoming');
+        t.rows = textRows('n', n);
+        rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+        if (el.scrollTop !== scrollTop) fireEvent.scroll(el);
+      }
+      assert.equal(el.scrollTop, 900 - CLIENT_HEIGHT);
+    } finally {
+      restore();
+    }
+  });
+}
 
 // On the way back the picture has no height yet, so what they see is further down than what they left.
 test('a chat left on a picture being sent is back on it when older rows land as it is drawn anew', async () => {

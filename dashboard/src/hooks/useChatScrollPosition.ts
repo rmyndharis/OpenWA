@@ -437,7 +437,9 @@ export function useChatScrollPosition(
     awaitingOlderRowsRef.current = false;
     if (next !== prevChatIdRef.current) retireMediaFrames();
 
-    const saved = next !== null ? scrollMap.current.get(next) : undefined;
+    let saved = next !== null ? scrollMap.current.get(next) : undefined;
+    // With none of its messages left, as in a chat that was cleared, a spot is no place any more.
+    if (el && saved?.rows.length && !heldRow(anchorRows(el), saved)) saved = undefined;
     const decision = decideRestoreTarget(next, isLoaded, saved?.scrollTop);
     // A message the reader sent while this chat loaded opens it at that message, the way a send in a loaded chat
     // scrolls to it. Only in the chat it was sent in: the next restore decision, in whichever chat, forgets it.
