@@ -461,8 +461,8 @@ export class MessageAckRevokeProjector {
     const isOwned = (): boolean => nodeOwnsSession(this.ownership, id);
     const apply = (): void => {
       const { announcedRevokes } = this.mutationProjector;
-      const named: MutationSource = { kind: 'revoke', chatId: message.chatId, callerChatId: earlierChatId };
-      const announced = { sessionId: id, messageId: revokedWaMessageId, source: named };
+      const by: MutationSource = { ...source, kind: 'revoke', chatId: message.chatId, callerChatId: earlierChatId };
+      const announced = { sessionId: id, messageId: revokedWaMessageId, source: by };
       announcedRevokes.add(announced);
       const ids = [revokedWaMessageId];
       // The row of a message from before its chat moved to the lid can be under the id that names the number.

@@ -11,7 +11,6 @@ import { updateMessageMetadata } from '../message/message-metadata';
 import {
   type MutationSource,
   type StoredMessageRef,
-  mutationTargetsForeignRowPersisted,
   storedMessageIds,
   storedSpellings,
 } from './message-mutation-guard';
@@ -159,7 +158,7 @@ async function claimedRow(
  * container could wire.
  */
 export class MessageMutationProjector {
-  /** The deletions announced ahead of their write, each with the chat it names (see applyMessageEdit). */
+  /** The deletions announced ahead of their write, each with its chat and who made it (see applyMessageEdit). */
   readonly announcedRevokes = new Set<{ sessionId: string; messageId: string; source: MutationSource }>();
 
   constructor(
@@ -531,12 +530,14 @@ export class MessageMutationProjector {
       await this.park(id, message.messageId, { edit: slot }, err);
     }
     // A deletion is announced at once, while this edit waited or was written: its text would bring the message back.
-    // The two can name the message by another id each (see storedMessageIds), or its chat in another form.
+    // The two can name the message by another id each (see storedMessageIds), or its chat in another form. A deletion
+    // announced with no row to judge it is judged now, as its write will be: whoever made it may not delete this one.
+    const { row = refOfSource(source), storedId = message.messageId } = verdict;
     for (const { sessionId, messageId, source: by } of this.announcedRevokes) {
       if (sessionId !== id || messageIdWithoutChat(messageId) !== messageIdWithoutChat(message.messageId)) continue;
       revoked ||=
         (await this.idsOf(messageId, by)).includes(message.messageId) &&
-        !(await mutationTargetsForeignRowPersisted(refOfSource(source), by, this.resolveLid));
+        !(await judgeStoredRow(row, storedId, by, this.resolveLid)).reason;
     }
     if (revoked || (isLive && !isLive())) return;
 

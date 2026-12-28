@@ -448,6 +448,37 @@ describe('MessageProjector', () => {
 
           expect(eventsGateway.emitMessageRevoked).toHaveBeenCalledTimes(1);
         });
+
+        // With no row to judge the delete it is announced at once, while an edit waits for a request that stores it.
+        it.each([
+          ['told after the delete of another member', '628111@c.us', '628111@c.us', member, true],
+          ['told after it when the edit names no author, which the row does', undefined, '628111@c.us', member, true],
+          ['told after it when no row was stored', '628111@c.us', undefined, member, true],
+          ['not told after the delete of its author', '628333@c.us', '628333@c.us', member, false],
+          ['not told after the delete of an admin', '628111@c.us', '628111@c.us', { ...member, admin: true }, false],
+        ])('has an edit that waited %s', async (_what, editedBy, author, actor, told) => {
+          Object.assign(eventsGateway, { emitMessageEdited: jest.fn() });
+          let stored!: () => void;
+          const request = new Promise<void>(resolve => (stored = resolve));
+          projector.enqueueMessageMutation('s1', 'M1', () => request);
+          projector.applyMessageEditQueued('s1', {
+            messageId: 'M1',
+            chatId: '120363@g.us',
+            body: 'a fix',
+            fromMe: false,
+            author: editedBy,
+          } as never);
+          projector.handleMessageRevoked('s1', engine, groupRevoke, actor);
+          await settle();
+          if (author) row({ chatId: '120363@g.us', author });
+          stored();
+          await settle();
+          await settle();
+
+          expect(webhookService.dispatch.mock.calls.map(([, event]: [string, string]) => event)).toEqual(
+            told ? ['message.revoked', 'message.edited'] : ['message.revoked'],
+          );
+        });
       });
 
       it('applies a revoke of a message nothing stored, as it always did', async () => {
