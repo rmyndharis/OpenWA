@@ -52,6 +52,12 @@ export class MessageAckRevokeProjector {
     Set<{ timer: ReturnType<typeof setTimeout>; engine: IWhatsAppEngine }>
   >();
 
+  /**
+   * The row each delete through the API was handed to `message:persisted` with, '' once it is kept: it is recorded
+   * under each id of its message it knows, and both can find one row.
+   */
+  private readonly announcedRows = new WeakMap<MutationSource, string>();
+
   constructor(
     private readonly messageRepository: Repository<Message>,
     private readonly engines: EngineRegistry,
@@ -555,6 +561,9 @@ export class MessageAckRevokeProjector {
       await this.recoveryPark.settleParked(sessionId, waMessageId, { revoke: slot });
     } catch (err) {
       if (isLive && !isLive()) return;
+      // Written after the record under the other id, which nothing but this tells it of once the process restarted.
+      if (source && this.announcedRows.has(source)) slot.unrevokedOnly = true;
+      else if (source) this.announcedRows.set(source, '');
       await this.recoveryPark.parkChange(sessionId, waMessageId, { revoke: slot }, err);
     }
   }
@@ -676,6 +685,10 @@ export class MessageAckRevokeProjector {
     if (!result?.affected || !slot.notify || !announce) return;
     const row = await this.messageRepository.findOne({ where: target }).catch(() => null);
     if (!row || (isLive && !isLive())) return;
+    if (slot.source) {
+      if (this.announcedRows.get(slot.source) === row.id) return;
+      this.announcedRows.set(slot.source, row.id);
+    }
     void this.hookManager
       .execute('message:persisted', { sessionId, message: row }, { sessionId, source: 'SessionService' })
       .catch(() => undefined);

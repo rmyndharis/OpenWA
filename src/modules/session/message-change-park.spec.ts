@@ -21,6 +21,7 @@ import { WebhookOutboxService } from '../webhook/webhook-outbox.service';
 import { WebhookDeliveryService } from '../webhook/webhook-delivery.service';
 import { WebhookService } from '../webhook/webhook.service';
 import { WebhookReconcilerService } from '../webhook/webhook-reconciler.service';
+import type { ParkedChange } from './message-change-park';
 import { MessageProjector, PARKED_CHANGE_MAX_AGE_MS, PARKED_VARIANTS_MAX } from './message-projector.service';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { RECOVERY_MAX_BYTES, RECOVERY_MAX_RECORD_FAILURES } from '../../common/utils/recovery-queue';
@@ -1205,6 +1206,55 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       expect(await rowOf(older)).toMatchObject({ type: 'revoked', body: '' });
       expect(handedOver).toEqual(['older: deleted']);
     });
+
+    it.each([
+      ['under the older id', [older], ['older: deleted']],
+      ['under the newer id', [newer], ['newer: deleted']],
+      ['under each id', [older, newer], ['older: deleted', 'newer: deleted']],
+    ])(
+      'hands a row %s to message:persisted once for one delete through the API',
+      async (_where, stored, announcements) => {
+        for (const id of stored) await storeUnder(id);
+        await deleteThroughApi(older);
+        await settle();
+
+        for (const id of stored) expect(await rowOf(id)).toMatchObject({ type: 'revoked', body: '' });
+        expect(handedOver).toEqual(announcements);
+
+        // Another delete hands it over again, for an index that missed the first.
+        await deleteThroughApi(older);
+        await settle();
+        expect(handedOver).toEqual([...announcements, ...announcements]);
+      },
+    );
+
+    // The delete is recorded under the id its caller named, then under the engine's.
+    it.each([
+      ['both records of it', 'on', 'on', false],
+      ['both records of it before a restart', 'on', 'on', true],
+      ['the first record alone', 'on', 'off', false],
+      ['the second record alone', 'off', 'on', false],
+      ['the second record alone before a restart', 'off', 'on', true],
+    ] as const)(
+      'hands the row to message:persisted once for one delete when the database refused %s',
+      async (_what, atFirst, atSecond, restarted) => {
+        await storeUnder(older);
+        const source = { kind: 'revoke', chatId: lid, callerChatId: CHAT } as const;
+        outage = atFirst;
+        await projector.recordRevoke(sessionId, older, source);
+        outage = atSecond;
+        await projector.recordRevoke(sessionId, newer, source);
+        // The journal gives each record a claim of its own back.
+        for (const { slots } of projector.recoveryQueue().records('change') as Iterable<ParkedChange>) {
+          if (restarted) Object.assign(slots, structuredClone(slots));
+        }
+        await recover();
+
+        expect([...projector.recoveryQueue().records('change')]).toEqual([]);
+        expect(await rowOf(older)).toMatchObject({ type: 'revoked', body: '' });
+        expect(handedOver).toEqual(['older: deleted']);
+      },
+    );
   });
 
   it('keeps the latest reaction to a message that goes by two ids', async () => {
