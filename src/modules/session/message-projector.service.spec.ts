@@ -448,6 +448,53 @@ describe('MessageProjector', () => {
 
           expect(eventsGateway.emitMessageRevoked).toHaveBeenCalledTimes(1);
         });
+
+        // With no row to judge the delete it is announced at once, while an edit waits for a request that stores it.
+        it.each([
+          ['told after the delete of another member', '628111@c.us', { author: '628111@c.us' }, member, true],
+          ['told after it when only the row names its author', undefined, { author: '628111@c.us' }, member, true],
+          [
+            'told after it when a message hook gave the row another author',
+            undefined,
+            {
+              author: '628333@c.us',
+              engineRef: { chatId: '120363@g.us', direction: 'incoming', author: '628111@c.us' },
+            },
+            member,
+            true,
+          ],
+          ['told after it when no row was stored', '628111@c.us', undefined, member, true],
+          ['not told after the delete of its author', '628333@c.us', { author: '628333@c.us' }, member, false],
+          [
+            'not told after the delete of an admin',
+            '628111@c.us',
+            { author: '628111@c.us' },
+            { ...member, admin: true },
+            false,
+          ],
+        ])('has an edit that waited %s', async (_what, editedBy, fields, actor, told) => {
+          Object.assign(eventsGateway, { emitMessageEdited: jest.fn() });
+          let stored!: () => void;
+          const request = new Promise<void>(resolve => (stored = resolve));
+          projector.enqueueMessageMutation('s1', 'M1', () => request);
+          projector.applyMessageEditQueued('s1', {
+            messageId: 'M1',
+            chatId: '120363@g.us',
+            body: 'a fix',
+            fromMe: false,
+            author: editedBy,
+          } as never);
+          projector.handleMessageRevoked('s1', engine, groupRevoke, actor);
+          await settle();
+          if (fields) row({ chatId: '120363@g.us', ...fields });
+          stored();
+          await settle();
+          await settle();
+
+          expect(webhookService.dispatch.mock.calls.map(([, event]: [string, string]) => event)).toEqual(
+            told ? ['message.revoked', 'message.edited'] : ['message.revoked'],
+          );
+        });
       });
 
       it('applies a revoke of a message nothing stored, as it always did', async () => {
@@ -594,7 +641,7 @@ describe('MessageProjector (inbound projection)', () => {
   // Changes a mocked write refused are kept by the projector: none outlives its test.
   afterEach(() => projector?.settleParkedChanges(0));
   let engines: EngineRegistry;
-  let messageRepository: { create: jest.Mock; insert: jest.Mock; findOne: jest.Mock; update: jest.Mock };
+  let messageRepository: Record<'create' | 'insert' | 'findOne' | 'findOneBy' | 'update', jest.Mock>;
   let sessionRepository: { update: jest.Mock; findOne: jest.Mock };
   let eventsGateway: {
     emitMessage: jest.Mock;
@@ -633,6 +680,7 @@ describe('MessageProjector (inbound projection)', () => {
       create: jest.fn((row: unknown) => row),
       insert: jest.fn().mockResolvedValue({ identifiers: [{ id: 1 }], generatedMaps: [{}] }),
       findOne: jest.fn().mockResolvedValue(null),
+      findOneBy: jest.fn().mockResolvedValue(null),
       update: jest.fn().mockResolvedValue(undefined),
     };
     sessionRepository = { update: jest.fn().mockResolvedValue(undefined), findOne: jest.fn().mockResolvedValue(null) };
@@ -654,6 +702,11 @@ describe('MessageProjector (inbound projection)', () => {
     lidResolver = { resolveSenderPhone: jest.fn().mockResolvedValue(null) };
     chatMediaArchive = { archive: jest.fn().mockResolvedValue(null) };
     automationRules = { evaluateInbound: jest.fn().mockResolvedValue(undefined) };
+    // A row a test puts under the id is no row that a request for a file wrote, which a repeat asks for by `engineRef`.
+    const rows = Object.assign(Object.create(messageRepository) as typeof messageRepository, {
+      findOne: (options: { where: object }): unknown =>
+        'engineRef' in options.where ? Promise.resolve(null) : messageRepository.findOne(options),
+    });
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -661,7 +714,7 @@ describe('MessageProjector (inbound projection)', () => {
         // Real EngineRegistry, not a mock: the liveness fences under test are exactly its
         // identity semantics. Mirrors session.service.spec.ts.
         EngineRegistry,
-        { provide: getRepositoryToken(Message, 'data'), useValue: messageRepository },
+        { provide: getRepositoryToken(Message, 'data'), useValue: rows },
         { provide: getRepositoryToken(Session, 'data'), useValue: sessionRepository },
         { provide: EventsGateway, useValue: eventsGateway },
         { provide: WebhookService, useValue: webhookService },

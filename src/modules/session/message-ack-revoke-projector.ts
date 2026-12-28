@@ -52,6 +52,12 @@ export class MessageAckRevokeProjector {
     Set<{ timer: ReturnType<typeof setTimeout>; engine: IWhatsAppEngine }>
   >();
 
+  /**
+   * The row each delete through the API was handed to `message:persisted` with, '' once it is kept: it is recorded
+   * under each id of its message it knows, and both can find one row.
+   */
+  private readonly announcedRows = new WeakMap<MutationSource, string>();
+
   constructor(
     private readonly messageRepository: Repository<Message>,
     private readonly engines: EngineRegistry,
@@ -455,13 +461,15 @@ export class MessageAckRevokeProjector {
     const isOwned = (): boolean => nodeOwnsSession(this.ownership, id);
     const apply = (): void => {
       const { announcedRevokes } = this.mutationProjector;
-      const key = `${id}:${message.chatId}:${revokedWaMessageId}`;
-      announcedRevokes.add(key);
-      void this.recordRevoke(id, revokedWaMessageId, source, true, isOwned).finally(() => announcedRevokes.delete(key));
+      const by: MutationSource = { ...source, kind: 'revoke', chatId: message.chatId, callerChatId: earlierChatId };
+      const announced = { sessionId: id, messageId: revokedWaMessageId, source: by };
+      announcedRevokes.add(announced);
+      const ids = [revokedWaMessageId];
       // The row of a message from before its chat moved to the lid can be under the id that names the number.
-      if (earlierChatId) {
-        void this.recordRevoke(id, messageIdInChat(revokedWaMessageId, earlierChatId), source, true, isOwned);
-      }
+      if (earlierChatId) ids.push(messageIdInChat(revokedWaMessageId, earlierChatId));
+      void Promise.all(ids.map(messageId => this.recordRevoke(id, messageId, source, true, isOwned))).finally(() =>
+        announcedRevokes.delete(announced),
+      );
 
       // Notify consumers regardless of whether the row existed: webhook (message.revoked
       // is a declared event) + the real-time dashboard stream.
@@ -555,6 +563,9 @@ export class MessageAckRevokeProjector {
       await this.recoveryPark.settleParked(sessionId, waMessageId, { revoke: slot });
     } catch (err) {
       if (isLive && !isLive()) return;
+      // Written after the record under the other id, which nothing but this tells it of once the process restarted.
+      if (source && this.announcedRows.has(source)) slot.unrevokedOnly = true;
+      else if (source) this.announcedRows.set(source, '');
       await this.recoveryPark.parkChange(sessionId, waMessageId, { revoke: slot }, err);
     }
   }
@@ -570,7 +581,7 @@ export class MessageAckRevokeProjector {
     const ours = Boolean(verdict?.exists && !verdict.reason);
     const predicate = slot.source ? outboxPredicateFor(this.lidMappingStore, slot.source, ours, filed) : undefined;
     const kind = slot.announced ? 'close' : 'redact';
-    for (const id of await this.mutationProjector.idsOf(waMessageId, slot.source)) {
+    for (const id of await this.mutationProjector.copyIdsOf(sessionId, waMessageId, slot.source, verdict)) {
       await this.webhookService.changeMessageCopies?.(sessionId, id, { kind }, predicate);
     }
   }
@@ -626,13 +637,14 @@ export class MessageAckRevokeProjector {
     if (verdict?.reason) return;
     if (verdict?.unread) {
       if (!slot.outboxSettled) {
-        await this.revokeCopies(sessionId, waMessageId, slot);
+        await this.revokeCopies(sessionId, waMessageId, slot, verdict);
         slot.outboxSettled = true;
       }
       throw unreadRowError(verdict);
     }
-    // Again once the row is read: a payload of a moved message carries the chat a handler filed it under.
-    if (!slot.outboxSettled || verdict?.moved) {
+    // Again once the row is read: a payload of a moved message carries the chat a handler filed it under, and only the
+    // row tells of deliveries under another id of the message.
+    if (!slot.outboxSettled || verdict?.moved || (verdict?.storedId ?? waMessageId) !== waMessageId) {
       await this.revokeCopies(sessionId, waMessageId, slot, verdict);
       slot.outboxSettled = true;
     }
@@ -676,6 +688,10 @@ export class MessageAckRevokeProjector {
     if (!result?.affected || !slot.notify || !announce) return;
     const row = await this.messageRepository.findOne({ where: target }).catch(() => null);
     if (!row || (isLive && !isLive())) return;
+    if (slot.source) {
+      if (this.announcedRows.get(slot.source) === row.id) return;
+      this.announcedRows.set(slot.source, row.id);
+    }
     void this.hookManager
       .execute('message:persisted', { sessionId, message: row }, { sessionId, source: 'SessionService' })
       .catch(() => undefined);

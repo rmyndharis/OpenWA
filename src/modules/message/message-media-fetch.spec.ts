@@ -3,7 +3,10 @@ import { Readable } from 'stream';
 import { ConfigService } from '@nestjs/config';
 import { DataSource, type Repository } from 'typeorm';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
+import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { MessageMediaGoneError } from '../../common/errors/message-media-gone.error';
+import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
 import { closeSessionWrites } from '../../common/utils/session-write-scope';
 import * as sharedConnection from '../../common/utils/shared-connection';
 import type { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
@@ -29,6 +32,7 @@ import {
 } from '../../../test/helpers/message-media-fetch';
 import { waitUntil } from '../../../test/helpers/wait-until';
 import { Session } from '../session/entities/session.entity';
+import { PERSIST_RETRY_DELAY_MS } from '../session/message-projector-types';
 import { Message, MessageDirection } from './entities/message.entity';
 import { MessageSendService } from './message-send.service';
 import { SendPacingService } from './send-pacing.service';
@@ -37,6 +41,15 @@ const MEDIA = { mimetype: FILE.mimetype, sizeBytes: BYTES.length };
 const ARCHIVE = { 'chatMedia.archiveEnabled': true };
 /** The media stored on a row. */
 const mediaOf = (row: Message | null) => (row?.metadata as { media?: Record<string, unknown> } | null)?.media;
+/** Has `work` done just ahead of the `nth` read of a row from now on. */
+const aheadOfRead = (to: MediaFetch, nth: number, work: () => Promise<unknown>): void => {
+  const read = to.messages.findOne.bind(to.messages);
+  let reads = 0;
+  jest.spyOn(to.messages, 'findOne').mockImplementation(async options => {
+    if (++reads === nth) await work();
+    return read(options);
+  });
+};
 
 describe('fetching the file of one message', () => {
   const saved = { ...process.env };
@@ -326,17 +339,274 @@ describe('fetching the file of one message', () => {
     });
   });
 
-  it('keeps nothing in memory of a session deleted while WhatsApp looked', async () => {
-    const to = mediaFetch(ds);
-    to.findMessageMedia.mockImplementation(() => {
-      to.engines.delete(SESSION);
-      to.projector.forgetSession(SESSION);
-      return Promise.resolve({ message: described(), download: to.download });
+  // WhatsApp Web renamed the chat in the ids of the messages it had, and left `from` and `to` as they were. A row keeps
+  // the id it was stored under.
+  describe('a message whose chat WhatsApp moved from the number to the lid', () => {
+    const LID = '111222333@lid';
+    const OLD = ID;
+    const NEW = `false_${LID}_AAAA`;
+    const NAMES: Array<[string, string, string, string]> = [
+      ['the number', 'the id it has now', CHAT, NEW],
+      ['the number', 'its older id', CHAT, OLD],
+      ['the lid', 'the id it has now', LID, NEW],
+      ['the lid', 'its older id', LID, OLD],
+    ];
+    /** WhatsApp has the message under its present id, and tells the lid of a number it is asked by. */
+    const moved = (over: Partial<IncomingMessage> = {}, { paired = false, tells = true } = {}): MediaFetch => {
+      const to = mediaFetch(ds, ARCHIVE);
+      const learn = () => {
+        to.lids.findPhoneForLid.mockResolvedValue('628111');
+        to.lids.findLidsForPhone.mockResolvedValue(['111222333']);
+      };
+      if (paired) learn();
+      to.findMessageMedia.mockImplementation(chatId => {
+        if (chatId === CHAT && tells) learn();
+        return Promise.resolve({ message: described({ id: NEW, chatId: LID, ...over }), download: to.download });
+      });
+      return to;
+    };
+    const rows = async (to: MediaFetch): Promise<string[]> =>
+      (await to.messages.find()).map(({ waMessageId, metadata }) => {
+        const { omitted } = (metadata as { media: { omitted?: boolean } }).media;
+        return `${waMessageId}: ${omitted ? 'no file' : 'its file'}`;
+      });
+
+    it.each(NAMES)('gets its file into the row it was stored in, asked for in %s by %s', async (_c, _i, chat, id) => {
+      const to = moved({}, { paired: true });
+      await to.store();
+
+      await expect(to.fetch(id, chat)).resolves.toEqual({ ...MEDIA, filename: 'photo.jpg', fetched: true });
+
+      expect(await rows(to)).toEqual([`${OLD}: its file`]);
+      expect(to.files.size).toBe(1);
+      for (const [, , chatId, messageId] of NAMES) expect(await to.served(messageId, chatId)).toEqual(BYTES);
+      await expect(to.fetch(id, chat)).resolves.toMatchObject({ fetched: false });
     });
 
-    await expect(to.fetch()).rejects.toBeInstanceOf(EngineNotReadyError);
-    const { storedOnRequest } = to.projector as unknown as { storedOnRequest: Map<string, unknown> };
-    expect([...storedOnRequest.keys()]).toEqual([]);
+    it.each(NAMES)('gets one row when it had none, asked for in %s by %s', async (_c, _i, chat, id) => {
+      const to = moved();
+
+      await expect(to.fetch(id, chat)).resolves.toMatchObject({ fetched: true });
+
+      expect(await rows(to)).toEqual([`${NEW}: its file`]);
+      expect(await to.served(id, chat)).toEqual(BYTES);
+      expect(to.findMessageMedia.mock.calls).toEqual([[chat, id]]);
+    });
+
+    it('is fetched once for requests by both ids at the same time', async () => {
+      const to = moved({}, { paired: true });
+      await to.store();
+
+      await Promise.all(NAMES.map(([, , chat, id]) => to.fetch(id, chat)));
+
+      expect(to.findMessageMedia).toHaveBeenCalledTimes(1);
+      expect(to.download).toHaveBeenCalledTimes(1);
+    });
+
+    describe('asked for by a lid whose number the gateway does not know', () => {
+      it('is looked for by the number it came from too, and gets its file into the row under that', async () => {
+        const to = moved();
+        await to.store();
+
+        await expect(to.fetch(NEW, LID)).resolves.toMatchObject({ fetched: true });
+
+        expect(to.findMessageMedia.mock.calls).toEqual([
+          [LID, NEW],
+          [CHAT, NEW],
+        ]);
+        expect(await rows(to)).toEqual([`${OLD}: its file`]);
+        expect(await to.served(NEW, LID)).toEqual(BYTES);
+      });
+
+      it('is not found, and not stored again, when the number is no longer that of the lid', async () => {
+        const to = moved({}, { tells: false });
+        await to.store();
+
+        await expect(to.fetch(NEW, LID)).rejects.toMatchObject({ status: 404 });
+
+        expect(await rows(to)).toEqual([`${OLD}: no file`]);
+        expect(to.download).not.toHaveBeenCalled();
+      });
+
+      it('is not downloaded again when a request by the other name stored its file while this one waited', async () => {
+        const to = moved();
+        await to.store();
+        const lookUp = to.findMessageMedia.getMockImplementation()!;
+        let goOn: (() => void) | undefined;
+        to.findMessageMedia.mockImplementation((chatId, messageId) => {
+          if (chatId === CHAT && !goOn) {
+            to.projector.enqueueMessageMutation(SESSION, ID, () => new Promise(resolve => (goOn = resolve)));
+          }
+          return lookUp(chatId, messageId);
+        });
+        const waiting = to.fetch(NEW, LID);
+        await waitUntil(() => goOn !== undefined);
+
+        await expect(to.fetch(NEW)).resolves.toMatchObject({ fetched: true });
+        goOn!();
+
+        await expect(waiting).resolves.toMatchObject({ fetched: false });
+        expect(to.download).toHaveBeenCalledTimes(1);
+        expect(to.files.size).toBe(1);
+      });
+
+      it('is not downloaded again when that request stored its file while this one was looked up', async () => {
+        const to = moved();
+        await to.store();
+        const lookUp = to.findMessageMedia.getMockImplementation()!;
+        to.findMessageMedia.mockImplementationOnce(async (chatId, messageId) => {
+          await to.fetch(NEW, LID);
+          return lookUp(chatId, messageId);
+        });
+
+        await expect(to.fetch(OLD)).resolves.toMatchObject({ fetched: false });
+        expect(to.download).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps the file that request stored after this one looked for it and before it read the row', async () => {
+        const to = moved();
+        await to.store();
+        // The archive and the row are asked for the file first.
+        aheadOfRead(to, 3, () => to.fetch(NEW, LID));
+
+        await expect(to.fetch(OLD)).resolves.toMatchObject({ fetched: false });
+        expect(to.download).toHaveBeenCalledTimes(1);
+        expect(to.files.size).toBe(1);
+      });
+
+      it.each([
+        ['409', 'the page reloads', new EnginePageReloadingError(), { status: 409 }],
+        ['409', 'the session stops', new EngineNotReadyError(), { status: 409 }],
+        ['503', 'the page dies', new EngineTransportError('Transport died'), { status: 503 }],
+        ['503', 'WhatsApp Web fails with no reason', new Error('r: r'), { status: 503 }],
+        [
+          '404 of its own chat',
+          'the message is gone',
+          new MessageNotFoundError(NEW, CHAT),
+          { status: 404, message: `Message ${NEW} not found in chat ${LID}` },
+        ],
+      ])(
+        'is answered %s when %s under the lookup by the number, and not stored again',
+        async (_s, _w, error, answer) => {
+          const to = moved();
+          await to.store();
+          to.findMessageMedia.mockImplementation(chatId =>
+            chatId === CHAT
+              ? Promise.reject(error)
+              : Promise.resolve({ message: described({ id: NEW, chatId: LID }), download: to.download }),
+          );
+
+          await expect(to.fetch(NEW, LID)).rejects.toMatchObject(answer);
+
+          expect(to.findMessageMedia).toHaveBeenCalledTimes(2);
+          expect(await rows(to)).toEqual([`${OLD}: no file`]);
+        },
+      );
+
+      it('is answered 503 once both lookups together took the time one may take', async () => {
+        const to = moved();
+        await to.store();
+        const answers: Array<() => void> = [];
+        to.findMessageMedia.mockImplementation(
+          () =>
+            new Promise(resolve =>
+              answers.push(() => resolve({ message: described({ id: NEW, chatId: LID }), download: to.download })),
+            ),
+        );
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        try {
+          let status: number | undefined;
+          void to.fetch(NEW, LID).catch((error: { status: number }) => (status = error.status));
+          await waitUntil(() => answers.length === 1);
+          jest.advanceTimersByTime(20_000);
+          answers[0]();
+          await waitUntil(() => answers.length === 2);
+          jest.advanceTimersByTime(10_000);
+          await waitUntil(() => status !== undefined, 3_000);
+          expect(status).toBe(503);
+        } finally {
+          jest.useRealTimers();
+        }
+        expect(await rows(to)).toEqual([`${OLD}: no file`]);
+      });
+
+      it('is judged by its arrival like any stored message, not by when it was sent', async () => {
+        process.env.MESSAGE_RETENTION_DAYS = '30';
+        const to = moved({ timestamp: daysAgo(31).getTime() / 1000 });
+        await to.store({ createdAt: daysAgo(29) });
+
+        await expect(to.fetch(NEW, LID)).resolves.toMatchObject({ fetched: true });
+      });
+    });
+
+    it.each([
+      ['known', true, 0],
+      ['unknown', false, 2],
+    ])(
+      'is not found, and not stored again, once its row was deleted, the number %s',
+      async (_which, paired, lookups) => {
+        const to = moved({}, { paired });
+        await to.store({ type: 'revoked', body: '', metadata: null as never });
+
+        await expect(to.fetch(NEW, LID)).rejects.toMatchObject({ status: 404 });
+
+        expect(await to.messages.count()).toBe(1);
+        expect(to.findMessageMedia).toHaveBeenCalledTimes(lookups);
+        expect(to.download).not.toHaveBeenCalled();
+      },
+    );
+
+    it('is not found, and not stored again, when a plugin filed its row in another chat', async () => {
+      const to = moved({}, { paired: true });
+      const engineRef = { chatId: CHAT, direction: MessageDirection.INCOMING, author: null };
+      await to.store({ chatId: '628444@c.us', engineRef });
+
+      await expect(to.fetch(NEW)).rejects.toMatchObject({ status: 404 });
+
+      expect(await rows(to)).toEqual([`${OLD}: no file`]);
+    });
+
+    // The copies of a message sent to a broadcast list have one key, each in the chat of its recipient.
+    it('is not taken for the copy that another contact has of the same list message', async () => {
+      const own = { fromMe: true, from: SELF, to: CHAT };
+      const id = NEW.replace('false', 'true');
+      const others = OLD.replace('false', 'true').replace(CHAT, '628333@c.us');
+      const to = moved({ ...own, id });
+      await to.store({ waMessageId: others, chatId: '628333@c.us', direction: MessageDirection.OUTGOING });
+
+      await expect(to.fetch(id, CHAT)).resolves.toMatchObject({ fetched: true });
+
+      expect(await rows(to)).toEqual([`${others}: no file`, `${id}: its file`]);
+      await expect(to.served(others, '628333@c.us')).rejects.toMatchObject({ status: 404 });
+    });
+
+    it('is served from the row under the id asked for when there is one under each', async () => {
+      const to = moved({}, { paired: true });
+      const media = (text: string) => ({
+        media: { mimetype: 'image/jpeg', data: Buffer.from(text).toString('base64') },
+      });
+      await to.store({ metadata: media('older') });
+      await to.store({ waMessageId: NEW, chatId: LID, metadata: media('present') });
+
+      expect((await to.served(OLD)).toString()).toBe('older');
+      expect((await to.served(NEW)).toString()).toBe('present');
+    });
+
+    it('takes a deletion that names its older id while WhatsApp is asked for it by the one it has now', async () => {
+      const to = moved({}, { paired: true });
+      let deleted: Promise<void> | undefined;
+      to.findMessageMedia.mockImplementation(() => {
+        const source = { kind: 'revoke', chatId: LID, callerChatId: CHAT } as const;
+        deleted = to.projector.recordRevoke(SESSION, OLD, source);
+        return Promise.resolve({ message: described({ id: NEW, chatId: LID }), download: to.download });
+      });
+
+      await expect(to.fetch(NEW, LID)).rejects.toMatchObject({ status: 404 });
+
+      await deleted;
+      expect(await to.messages.find()).toMatchObject([{ waMessageId: NEW, type: 'revoked', body: '', metadata: null }]);
+      expect(to.download).not.toHaveBeenCalled();
+    });
   });
 
   describe('what the operator set', () => {
@@ -704,6 +974,16 @@ describe('fetching the file of one message', () => {
       goOn();
       await Promise.all([delivery, done]);
     };
+    /** Have the database fail the next read of whether a request wrote the row, and any more within `ms` of it. */
+    const failNoteRead = (to: MediaFetch, ms = 0) => {
+      const findOne = to.messages.findOne.bind(to.messages);
+      let until = Infinity;
+      jest.spyOn(to.messages, 'findOne').mockImplementation(options => {
+        if (Date.now() >= until || !('engineRef' in options.where!)) return findOne(options);
+        until = Math.min(until, Date.now() + ms);
+        return Promise.reject(new Error('disk I/O error'));
+      });
+    };
 
     it.each([
       ['received', false],
@@ -902,6 +1182,8 @@ describe('fetching the file of one message', () => {
       await waiting(to, delivered(), () => closeSessionWrites(ds, SESSION));
 
       expect(await to.row()).toEqual(row);
+      // As the deletion ends: the message is kept no longer.
+      to.projector.forgetSession(SESSION);
     });
 
     it('clears the row when it comes deleted, and hands plugins no file of it', async () => {
@@ -914,6 +1196,53 @@ describe('fetching the file of one message', () => {
       expect(await to.row()).toMatchObject({ type: 'revoked', body: '', metadata: null });
       expect(new Set(seen().map(({ metadata }) => metadata))).toEqual(new Set([null]));
       expect(announced(to)).toEqual(['message.received']);
+      await arrive(to, delivered({ type: 'revoked', body: '' }));
+      await settled(to);
+      expect(announced(to)).toEqual(['message.received']);
+    });
+
+    it('is announced when its row is removed while it waits for its turn', async () => {
+      const to = mediaFetch(ds);
+      await to.fetch();
+      await waiting(to, delivered(), () => to.messages.delete({ waMessageId: ID }));
+
+      expect(announced(to)).toEqual(['message.received']);
+    });
+
+    it('is a repeat once an earlier delivery of it, refused by the database, has taken the row', async () => {
+      const to = mediaFetch(ds);
+      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+      jest.spyOn(to.messages, 'insert').mockRejectedValueOnce(new Error('database or disk is full'));
+      await arrive(to, delivered());
+      await to.fetch();
+      const findOne = jest.spyOn(to.messages, 'findOne');
+      const noteReads = () => findOne.mock.calls.filter(([options]) => 'engineRef' in options.where!).length;
+      let goOn!: () => void;
+      to.projector.enqueueMessageMutation(SESSION, ID, () => new Promise(resolve => (goOn = resolve)));
+      const kept = to.projector.retryParkedChanges();
+      await waitUntil(() => noteReads() === 1);
+      const again = arrive(to, delivered());
+      await waitUntil(() => noteReads() === 2);
+      goOn();
+      await Promise.all([kept, again]);
+
+      expect(announced(to)).toEqual(['message.received']);
+      expect(await to.row()).toMatchObject({ chatName: 'Ana' });
+    });
+
+    it('is kept no longer once its row proves stored, when it has no id', async () => {
+      const to = mediaFetch(ds);
+      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+      const insert = to.messages.insert.bind(to.messages);
+      const inserts = jest.spyOn(to.messages, 'insert').mockImplementationOnce(async row => {
+        await insert(row);
+        throw new Error('disk I/O error');
+      });
+      await arrive(to, delivered({ id: '' }));
+      await to.projector.retryParkedChanges();
+      await to.projector.retryParkedChanges();
+
+      expect(inserts).toHaveBeenCalledTimes(2);
     });
 
     it('is announced by the next engine when the one it came from stopped before it was stored', async () => {
@@ -932,6 +1261,40 @@ describe('fetching the file of one message', () => {
       await arrive(to, delivered());
       expect(announced(to)).toEqual(['message.received']);
       expect(await to.row()).toMatchObject({ chatName: 'Ana' });
+    });
+
+    it.each([
+      ['received', false],
+      ['sent from the phone', true],
+    ])('takes the row over once the gateway has started again (%s)', async (_which, fromMe) => {
+      const before = mediaFetch(ds);
+      const ends = fromMe ? { fromMe, from: SELF, to: CHAT } : {};
+      before.findMessageMedia.mockResolvedValue({ message: described(ends), download: before.download });
+      await before.fetch();
+
+      const to = mediaFetch(ds);
+      const seen = persisted(to);
+      const event = fromMe ? 'message.sent' : 'message.received';
+      redact(to);
+      await arrive(to, delivered(ends));
+      expect(announced(to)).toEqual([event]);
+      expect(await to.row()).toMatchObject({ body: 'redacted', chatName: fromMe ? null : 'Ana' });
+
+      // The next delivery is a repeat, of which only an own message is announced again.
+      await arrive(to, delivered(ends));
+      expect(announced(to)).toEqual(fromMe ? [event, event] : [event]);
+      expect(seen()).toHaveLength(1);
+    });
+
+    it('shows nothing of the note on its row', async () => {
+      const to = mediaFetch(ds);
+      const seen = persisted(to);
+      await to.fetch();
+      const listed = await to.service.getMessages(SESSION, { chatId: CHAT });
+      await arrive(to, delivered());
+
+      expect([listed.messages.length, seen().length, to.dispatch.mock.calls.length]).toEqual([1, 1, 1]);
+      expect(JSON.stringify([listed, seen(), to.dispatch.mock.calls])).not.toContain('engineRef');
     });
 
     it.each([
@@ -1028,6 +1391,66 @@ describe('fetching the file of one message', () => {
       expect(announced(to)).toEqual(['message.received']);
     });
 
+    it.each([
+      ['the first read of the note on it fails', 0],
+      ['the note on it cannot be read for a moment', PERSIST_RETRY_DELAY_MS / 2],
+    ])('takes the row over although %s', async (_what, ms) => {
+      const to = mediaFetch(ds);
+      await to.fetch();
+      failNoteRead(to, ms);
+      await arrive(to, delivered());
+
+      expect(announced(to)).toEqual(['message.received']);
+      expect(await to.row()).toMatchObject({ chatName: 'Ana' });
+    });
+
+    it('is not announced again when it is a repeat and nothing can be read', async () => {
+      const to = mediaFetch(ds);
+      await arrive(to, delivered());
+      jest.spyOn(to.messages, 'findOne').mockRejectedValue(new Error('disk I/O error'));
+      const warn = jest.spyOn(LoggerService.prototype, 'warn');
+      await arrive(to, delivered());
+
+      expect(announced(to)).toEqual(['message.received']);
+      expect(warn).toHaveBeenLastCalledWith(
+        expect.stringContaining('repeat'),
+        expect.objectContaining({ messageId: ID }),
+      );
+    });
+
+    it('is kept, refused by the database before, until the note on the row can be read', async () => {
+      const to = mediaFetch(ds);
+      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+      jest.spyOn(to.messages, 'insert').mockRejectedValueOnce(new Error('database or disk is full'));
+      await arrive(to, delivered());
+      await to.fetch();
+      failNoteRead(to);
+
+      await to.projector.retryParkedChanges();
+      expect(await to.row()).toMatchObject({ chatName: null });
+      await to.projector.retryParkedChanges();
+      expect(await to.row()).toMatchObject({ chatName: 'Ana' });
+    });
+
+    it('is announced with the edit its row took, though the database refuses it that row', async () => {
+      const to = mediaFetch(ds);
+      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+      redact(to);
+      await to.fetch();
+      await edit(to, 'a new caption');
+      // The delivery waits once ahead of its hooks, then ahead of the write.
+      jest.spyOn(sharedConnection, 'awaitNoOpenTransaction').mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      await arrive(to, delivered());
+
+      expect(to.dispatch.mock.calls).toEqual([
+        [SESSION, 'message.edited', expect.objectContaining({ body: 'a new caption' })],
+        [SESSION, 'message.received', expect.objectContaining({ body: 'a new caption', edited: true })],
+      ]);
+      expect(await to.row()).toMatchObject({ chatName: null });
+      await to.projector.retryParkedChanges();
+      expect(await to.row()).toMatchObject({ body: 'a new caption', chatName: 'Ana', metadata: { edited: true } });
+    });
+
     it.each<[string, (to: MediaFetch, message: IncomingMessage) => Promise<unknown>]>([
       ['a repeat of it', (to, message) => arrive(to, message)],
       ['a request, and is of another member', to => to.fetch(ID, '120363001@g.us')],
@@ -1052,6 +1475,75 @@ describe('fetching the file of one message', () => {
       expect(seen()).toHaveLength(handed);
     });
 
+    it.each([
+      ['while WhatsApp is asked', true],
+      ['after the answer', false],
+    ])('keeps an edit WhatsApp had told the request, whose event comes %s', async (_when, meanwhile) => {
+      const to = mediaFetch(ds);
+      const seen = persisted(to);
+      to.findMessageMedia.mockImplementation(() => {
+        if (meanwhile) void edit(to, 'the last edit');
+        return Promise.resolve({ message: described({ body: 'the last edit' }), download: to.download });
+      });
+      await to.fetch();
+      if (!meanwhile) await edit(to, 'the last edit');
+      await settled(to);
+      await arrive(to, delivered());
+
+      expect(await to.row()).toMatchObject({ body: 'the last edit', chatName: 'Ana', metadata: { edited: true } });
+      expect(seen().at(-1)).toMatchObject({ body: 'the last edit', metadata: { edited: true } });
+      expect(to.dispatch.mock.calls).toEqual([
+        [SESSION, 'message.edited', expect.anything()],
+        [SESSION, 'message.received', expect.objectContaining({ body: 'the last edit', edited: true })],
+      ]);
+    });
+
+    it.each<[string, (to: MediaFetch) => unknown]>([
+      [
+        'its file is downloaded',
+        to => to.projector.admitInbound(SESSION, to.engine, { id: ID, chatId: CHAT, needsRoom: false, status: false }),
+      ],
+      [
+        'its hooks run',
+        to => {
+          to.hooks.register('slow', 'message:received', () => new Promise(() => undefined));
+          to.projector.handleInboundMessage(SESSION, to.engine, delivered());
+        },
+      ],
+    ])('keeps an edit made while %s when the gateway stops in that and starts again', async (_when, begin) => {
+      const before = mediaFetch(ds);
+      begin(before);
+      await edit(before, 'the last edit');
+      before.findMessageMedia.mockResolvedValue({
+        message: described({ body: 'the last edit' }),
+        download: before.download,
+      });
+      await before.fetch();
+
+      const to = mediaFetch(ds);
+      await arrive(to, delivered());
+
+      expect(await to.row()).toMatchObject({ body: 'the last edit', chatName: 'Ana', metadata: { edited: true } });
+      expect(to.dispatch.mock.calls).toEqual([
+        [SESSION, 'message.received', expect.objectContaining({ body: 'the last edit', edited: true })],
+      ]);
+    });
+
+    it.each([
+      ['with no edit', undefined],
+      ['with an edit event that repeats its text', 'a caption'],
+    ])('is no edited message %s before the request wrote its row', async (_which, text) => {
+      const to = mediaFetch(ds);
+      await held(to, delivered(), async () => {
+        if (text) await edit(to, text);
+        await to.fetch();
+      });
+
+      expect((await to.row())!.metadata).not.toHaveProperty('edited');
+      const received = to.dispatch.mock.calls.find(([, event]) => event === 'message.received') as unknown[];
+      expect(received[2]).not.toHaveProperty('edited');
+    });
+
     it('takes the text of a delivery that was edited on its way over an edit the lookup had', async () => {
       const to = mediaFetch(ds);
       to.findMessageMedia.mockResolvedValue({
@@ -1065,26 +1557,27 @@ describe('fetching the file of one message', () => {
     });
 
     it.each([
-      ['made after the request', 'the first edit', true],
-      ['refused with the message', 'the last edit', false],
-    ])('keeps the last edit when the database had refused the message before (%s)', async (_which, refused, later) => {
-      const to = mediaFetch(ds);
-      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
-      to.findMessageMedia.mockResolvedValue({
-        message: described({ body: 'the first edit', edited: true }),
-        download: to.download,
-      });
-      jest.spyOn(to.messages, 'insert').mockRejectedValueOnce(new Error('database or disk is full'));
-      await held(to, delivered(), () => edit(to, refused));
-      expect(await to.row()).toBeNull();
+      ['made after the request', 'the first edit', { body: 'the first edit', edited: true as const }, true],
+      ['told to the request before its event', 'the first edit', { body: 'the last edit' }, true],
+      ['refused with the message', 'the last edit', { body: 'the first edit', edited: true as const }, false],
+    ])(
+      'keeps the last edit when the database had refused the message before (%s)',
+      async (_which, refused, told, later) => {
+        const to = mediaFetch(ds);
+        await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+        to.findMessageMedia.mockResolvedValue({ message: described(told), download: to.download });
+        jest.spyOn(to.messages, 'insert').mockRejectedValueOnce(new Error('database or disk is full'));
+        await held(to, delivered(), () => edit(to, refused));
+        expect(await to.row()).toBeNull();
 
-      await to.fetch();
-      if (later) await edit(to, 'the last edit');
-      await to.projector.retryParkedChanges();
-      await settled(to);
+        await to.fetch();
+        if (later) await edit(to, 'the last edit');
+        await to.projector.retryParkedChanges();
+        await settled(to);
 
-      expect(await to.row()).toMatchObject({ body: 'the last edit', chatName: 'Ana', metadata: { edited: true } });
-    });
+        expect(await to.row()).toMatchObject({ body: 'the last edit', chatName: 'Ana', metadata: { edited: true } });
+      },
+    );
   });
 
   describe('a change of a message without a row that comes while WhatsApp is asked for it', () => {
@@ -1188,6 +1681,25 @@ describe('fetching the file of one message', () => {
       expect(mediaOf(await to.row())).toEqual({ mimetype: 'image/jpeg', filename: 'photo.jpg', data: FILE.data });
     });
 
+    it('is not taken for the one to a file stored since the purge cleared it', async () => {
+      const to = mediaFetch(ds, ARCHIVE);
+      const { id } = await to.store({ mediaPath: 'chat-media/gone.jpg', mediaMimetype: 'image/jpeg' });
+      const live = Buffer.from('from the live delivery');
+      to.download.mockImplementation(async () => {
+        await to.messages.update({ id }, { mediaPath: null as never, mediaMimetype: null as never });
+        // Behind the write that the row does not take, and the first look after it.
+        aheadOfRead(to, 3, async () => {
+          to.files.set('chat-media/live.jpg', live);
+          await to.messages.update({ id }, { mediaPath: 'chat-media/live.jpg', mediaMimetype: 'image/jpeg' });
+        });
+        return FILE;
+      });
+
+      await expect(to.fetch()).resolves.toMatchObject({ sizeBytes: live.length, fetched: false });
+      expect(await to.served()).toEqual(live);
+      expect(to.files.size).toBe(1);
+    });
+
     it('is cleared where the row keeps the file', async () => {
       const to = mediaFetch(ds);
       await to.store({ mediaPath: 'chat-media/gone.jpg', mediaMimetype: 'image/jpeg' });
@@ -1241,6 +1753,18 @@ describe('fetching the file of one message', () => {
     const deleted = to.projector.recordRevoke(SESSION, ID, { kind: 'revoke', chatId: CHAT });
     await Promise.all([answered, ...changes, deleted]);
     expect(announced(to)).toEqual(['message.reaction', 'message.edited']);
+  });
+
+  it.each([
+    ['with no row', false],
+    ['with a row', true],
+  ])('answers 503 for a message %s when WhatsApp Web fails with no reason', async (_which, stored) => {
+    const to = mediaFetch(ds);
+    if (stored) await to.store();
+    to.findMessageMedia.mockRejectedValue(new Error('r: r'));
+
+    await expect(to.fetch()).rejects.toMatchObject({ status: 503 });
+    expect(to.download).not.toHaveBeenCalled();
   });
 
   it('answers 400 for a status, whose file has a route of its own, and for a session that is not started', async () => {

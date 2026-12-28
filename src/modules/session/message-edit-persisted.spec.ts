@@ -230,6 +230,36 @@ describe('message:persisted after a stored message changes its text', () => {
     releaseInsert();
     await handedOver(2);
     expect((await repository.findOneByOrFail({ waMessageId: 'WA_DURING' })).body).toBe('the corrected text');
-    expect(persistedRows().map(row => row.body)).toEqual(['the original text', 'the corrected text']);
+    expect(persistedRows().map(row => row.body)).toEqual(['the corrected text', 'the corrected text']);
+  });
+
+  // The commit can be held up between the row and its hand-over, by another change that waits for the directory.
+  it.each([
+    ['an edit of a received message', false, 'edit'],
+    ['a deletion of a received message', false, 'deletion'],
+    ['an edit of a message sent from the phone', true, 'edit'],
+    ['a deletion of a message sent from the phone', true, 'deletion'],
+  ])('leaves plugins with %s that was handed over ahead of it', async (_which, fromMe, change) => {
+    const insert = repository.insert.bind(repository);
+    jest.spyOn(repository, 'insert').mockImplementationOnce(async row => {
+      const stored = await insert(row);
+      if (change === 'edit')
+        projector.applyMessageEditQueued('s1', editOf('WA_AHEAD', 'the corrected text', { fromMe }));
+      else void projector.recordRevoke('s1', 'WA_AHEAD', { kind: 'revoke', chatId: CHAT, fromMe });
+      await handedOver(1);
+      return stored;
+    });
+    if (fromMe) projector.handleOwnSendEcho('s1', engine, { ...inbound('WA_AHEAD'), fromMe });
+    else projector.handleInboundMessage('s1', engine, inbound('WA_AHEAD'));
+    await handedOver(2);
+
+    const row = await repository.findOneByOrFail({ waMessageId: 'WA_AHEAD' });
+    expect(row).toMatchObject(change === 'edit' ? { body: 'the corrected text' } : { body: '', type: 'revoked' });
+    expect(persistedRows().at(-1)).toMatchObject({
+      id: row.id,
+      body: row.body,
+      type: row.type,
+      metadata: row.metadata,
+    });
   });
 });

@@ -122,8 +122,8 @@ export function mediaFetch(ds: DataSource, settings: Record<string, unknown> = {
     download,
     fetch: (messageId = ID, chatId = CHAT) => service.storeChatMedia(SESSION, chatId, messageId),
     /** The bytes the media route serves. */
-    served: async (messageId = ID): Promise<Buffer> =>
-      Buffer.concat(await (await service.getChatMedia(SESSION, CHAT, messageId)).stream.toArray()),
+    served: async (messageId = ID, chatId = CHAT): Promise<Buffer> =>
+      Buffer.concat(await (await service.getChatMedia(SESSION, chatId, messageId)).stream.toArray()),
     row: (messageId = ID) => messages.findOneBy({ sessionId: SESSION, waMessageId: messageId }),
     /** A stored message whose file was left out as it arrived. */
     store: (over: Partial<Message> = {}) =>

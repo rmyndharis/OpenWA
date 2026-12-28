@@ -1,9 +1,8 @@
-import { randomUUID } from 'crypto';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { Injectable, OnModuleDestroy, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { Session } from './entities/session.entity';
 import { Message } from '../message/entities/message.entity';
 import { EngineRegistry } from '../../engine/engine-registry.service';
@@ -46,7 +45,6 @@ import { type PreparedWebhookDelivery, WebhookService } from '../webhook/webhook
 import { HookManager } from '../../core/hooks';
 import {
   LAST_ACTIVE_WRITE_WINDOW_MS,
-  MESSAGE_IDS_KEPT_PER_SESSION,
   claimOf,
   holdEdit,
   noteMessageId,
@@ -108,13 +106,6 @@ export class MessageProjector implements OnModuleDestroy {
   // insert to that row, and is announced with the mark without reading it (see commitOwnSendEcho). Never stored; past
   // MESSAGE_IDS_KEPT_PER_SESSION the oldest is forgotten, and a repeat of it goes out unmarked.
   private readonly markedEdited = new Map<string, Set<string>>();
-
-  // The row a request for the file of a message wrote (see storeOnRequest), by session and message id. Nothing was
-  // announced for such a row, so a live delivery of the message that was still on its way, its file being downloaded or
-  // its hooks running, loses its insert to it without being the repeat such a loss stands for (see
-  // MessagePersistOutbox.takeOverRequestedRow). Kept while the session restarts, as an engine hands over again what the
-  // stop cut short.
-  private readonly storedOnRequest = new Map<string, Map<string, string>>();
 
   // When each engine last stamped its session's lastActiveAt. By engine, not session, so a replacement engine stamps
   // with its first message and an entry goes with its engine.
@@ -216,6 +207,8 @@ export class MessageProjector implements OnModuleDestroy {
         advanceKeptAcks: (sessionId, waMessageId, slot) => this.ackRevoke.advanceKeptAcks(sessionId, waMessageId, slot),
         writeEdit: (sessionId, waMessageId, slot, announce) =>
           this.mutationProjector.writeEdit(sessionId, waMessageId, slot, announce),
+        changeCopies: (sessionId, waMessageId, body, source) =>
+          this.mutationProjector.changeCopies(sessionId, waMessageId, body, source),
         storeReactions: (sessionId, waMessageId, changes, judge, own) =>
           this.storeReactions(sessionId, waMessageId, changes, judge, own),
         replaceForwardPlaceholderOnce: (sessionId, echo, source) =>
@@ -244,6 +237,7 @@ export class MessageProjector implements OnModuleDestroy {
       this.lidMappingStore ? () => this.lidMappingStore!.rowVetoes() : undefined,
       (sessionId, waMessageId) => this.recoveryPark.rowPending(sessionId, waMessageId),
       this.ownership,
+      (sessionId, waMessageId) => this.turns.inboundInFlight.has(`${sessionId}:${waMessageId}`),
     );
 
     this.ackRevoke = new MessageAckRevokeProjector(
@@ -276,7 +270,6 @@ export class MessageProjector implements OnModuleDestroy {
       this.recoveryPark,
       this.ackRevoke,
       this.markedEdited,
-      this.storedOnRequest,
       () => this.chatMediaArchive,
       (id, engine) => this.touchLastActive(id, engine),
       (id, event, message, entry, outcome, prepared, identity) =>
@@ -387,7 +380,6 @@ export class MessageProjector implements OnModuleDestroy {
       // An engine's retirement drops these, but a session deleted with no engine, or while an edit was being written,
       // has none to retire after the mark is made.
       () => this.markedEdited.delete(sessionId),
-      () => this.storedOnRequest.delete(sessionId),
       () => this.baileysMessageStore?.forgetSession(sessionId),
       () => this.chatStateStore?.forgetSession(sessionId),
       () => this.webhookService.forgetSession?.(sessionId),
@@ -601,20 +593,26 @@ export class MessageProjector implements OnModuleDestroy {
   /**
    * Store one message of the chat history whose file was asked for, as a history sync stores it: nothing is announced.
    * What keeps the row from being written is thrown, where a sync keeps the message to store it later, as a request can
-   * be made again.
+   * be made again. The row is noted as a request's (see REQUESTED_ROW): a live delivery of the message, still on
+   * its way as its file is downloaded or its hooks run, or handed over again after a restart, loses its insert to the
+   * row and is no repeat.
+   *
+   * `storedIds`: the ids the message can have a row under, which then stays the only one.
    */
-  async storeOnRequest(id: string, engine: IWhatsAppEngine, message: IncomingMessage): Promise<void> {
+  async storeOnRequest(
+    id: string,
+    engine: IWhatsAppEngine,
+    message: IncomingMessage,
+    storedIds = [message.id],
+  ): Promise<void> {
     const isOwnedLive = (): boolean => this.engines.isLive(id, engine) && nodeOwnsSession(this.ownership, id);
-    if (await this.messageRepository.existsBy({ sessionId: id, waMessageId: message.id })) return;
-    // The end of a session drops what is noted for it, so nothing is noted after it.
-    if (!isOwnedLive()) throw new EngineNotReadyError();
-    // By its key: should this write fail, the row another writer stores later is not taken for this one.
-    const rowId = randomUUID();
-    const noted = this.storedOnRequest.get(id) ?? new Map<string, string>();
-    this.storedOnRequest.set(id, noted.set(message.id, rowId));
-    if (noted.size > MESSAGE_IDS_KEPT_PER_SESSION) noted.delete(noted.keys().next().value!);
+    if (await this.messageRepository.existsBy({ sessionId: id, waMessageId: In(storedIds) })) return;
+    // WhatsApp answers with the text of an edit held for the message on its way, and does not say that it is one. The
+    // row does: a restart loses the held edit, and hands the message over again with the text from before it.
+    const held = this.inboundInFlight.get(`${id}:${message.id}`);
+    const edited = held && (held.edited || (held.editedBody !== undefined && held.body === undefined));
     try {
-      await this.storeHistory(id, [message], isOwnedLive, rowId);
+      await this.storeHistory(id, [edited ? { ...message, edited } : message], isOwnedLive, true);
     } catch (error) {
       if (!(error instanceof HeldWriteError)) throw error;
       throw new ServiceUnavailableException(
@@ -625,16 +623,11 @@ export class MessageProjector implements OnModuleDestroy {
     if (!isOwnedLive()) throw new EngineNotReadyError();
   }
 
-  /** The row a request wrote for this message holds what its API send stored: no delivery is written onto it any more. */
-  releaseRequestedRow(id: string, waMessageId: string): void {
-    this.storedOnRequest.get(id)?.delete(waMessageId);
-  }
-
   private storeHistory(
     id: string,
     messages: IncomingMessage[],
     isLive: () => boolean,
-    rowId?: string,
+    requested = false,
   ): Promise<IncomingMessage[]> {
     return persistHistoryMessages(
       this.messageRepository,
@@ -650,7 +643,7 @@ export class MessageProjector implements OnModuleDestroy {
           .catch(() => undefined);
       },
       this.lidMappingStore ? jid => this.lidMappingStore!.findPhoneForLid(jid) : undefined,
-      rowId,
+      requested,
     );
   }
 

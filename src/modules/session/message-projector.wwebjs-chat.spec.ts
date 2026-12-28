@@ -349,6 +349,126 @@ describe('the chat a whatsapp-web.js message is announced and stored in', () => 
       expect(indexed).toEqual([]);
     });
 
+    // The copies of a message sent to a broadcast list have the same key, each in the chat of its recipient.
+    it('is not the one of the contact whose number is on file for the lid when it names another number', async () => {
+      const other = '628999@c.us';
+      await storeBefore(SENT, other);
+      gateway.lids.findPhoneForLid.mockResolvedValue('628999');
+      const byApi = { chatId: LID, callerChatId: PHONE };
+
+      await edit(SENT);
+      await gateway.projector.recordOutboundMessageEdit(SESSION, idOf(SENT), 'hello, all', {
+        kind: 'edit',
+        ...byApi,
+        fromMe: true,
+      });
+      await gateway.projector.recordRevoke(SESSION, idOf(SENT), { kind: 'revoke', ...byApi });
+
+      expect(await gateway.row(storedIdOf(SENT, other))).toMatchObject({ body: 'hello', type: 'text' });
+      expect(indexed).toEqual([]);
+    });
+
+    // A deletion is announced at once, while an edit reported before it can still wait to be written.
+    describe('deleted while an edit of it waits', () => {
+      const other = '628999@c.us';
+      const events = (): unknown[] => (gateway.dispatch.mock.calls as unknown[][]).map(([, event]) => event);
+      /** Hold the changes of a message, as one being written does, until what this hands back is called. */
+      const hold = (messageId: string, sessionId = SESSION): (() => void) => {
+        let written!: () => void;
+        const writing = new Promise<void>(resolve => (written = resolve));
+        gateway.projector.enqueueMessageMutation(sessionId, messageId, () => writing);
+        return written;
+      };
+
+      it.each([
+        ['one sent', 'the number', SENT, PHONE, PHONE],
+        ['one received', 'the number', RECEIVED, PHONE, PHONE],
+        ['one sent that a message hook filed under another chat', 'the lid', SENT, LID, GROUP],
+      ])('is announced as deleted alone when the edit of %s names %s', async (_way, _which, model, remote, filed) => {
+        await storeBefore(model, PHONE, filed);
+        const written = hold(idOf(model));
+        await edit({ ...model, remote });
+        await revoke(model);
+        written();
+        await settle();
+
+        expect(events()).toEqual(['message.revoked']);
+        expect(await gateway.row(storedIdOf(model))).toMatchObject({ type: 'revoked', body: '' });
+      });
+
+      // The row is filed under a number that nothing ties to the lid then, while both events name one message.
+      it.each([
+        ['one sent', SENT, { ...SENT, to: LID }],
+        ['one received', RECEIVED, { ...RECEIVED, from: LID }],
+      ])('is announced as deleted alone when the deletion of %s names the lid alone', async (_way, model, deleted) => {
+        await storeBefore(model);
+        const written = hold(idOf(model));
+        await edit(model);
+        await revoke(deleted);
+        written();
+        await settle();
+
+        expect(events()).toEqual(['message.revoked']);
+      });
+
+      it.each([
+        ['the lid, the deletion the number', LID, PHONE],
+        ['the number, the deletion the lid', PHONE, LID],
+      ])('is announced as deleted alone on Baileys when the edit names %s', async (_which, edited, deleted) => {
+        gateway.lids.findPhoneForLid.mockImplementation(jid => Promise.resolve(jid === LID ? '628111' : null));
+        const written = hold('KEY');
+        gateway.projector.applyMessageEditQueued(SESSION, {
+          messageId: 'KEY',
+          chatId: edited,
+          body: 'hello, all',
+          fromMe: false,
+        } as never);
+        const revoked = { id: 'KEY', revokedId: 'KEY', chatId: deleted } as never;
+        gateway.projector.handleMessageRevoked(SESSION, gateway.engine, revoked, { fromMe: false });
+        await settle();
+        written();
+        await settle();
+
+        expect(events()).toEqual(['message.revoked']);
+      });
+
+      // As above, the number on file for the lid can be the one of another recipient of a list message.
+      it('leaves the edit of the copy another contact got announced', async () => {
+        gateway.lids.findPhoneForLid.mockResolvedValue('628999');
+        const written = hold(idOf(SENT));
+        await edit({ ...SENT, remote: other, to: other });
+        await revoke(SENT);
+        written();
+        await settle();
+
+        expect(events()).toEqual(['message.revoked', 'message.edited']);
+      });
+
+      it('leaves the edit of the message in another session announced, and is forgotten once written', async () => {
+        const otherSession = '55555555-5555-4555-8555-555555555555';
+        const { announcedRevokes } = (
+          gateway.projector as unknown as { mutationProjector: { announcedRevokes: Set<unknown> } }
+        ).mutationProjector;
+        gateway.engines.set(otherSession, gateway.engine);
+        const written = hold(idOf(SENT), otherSession);
+        const { from, to } = SENT;
+        gateway.projector.handleMessageRevoked(otherSession, gateway.engine, {
+          id: 'NOTICE',
+          revokedId: idOf(SENT),
+          chatId: LID,
+          from,
+          to,
+        } as never);
+        await edit(SENT);
+
+        expect(events()).toEqual(['message.revoked', 'message.edited']);
+        expect(announcedRevokes.size).toBe(1);
+        written();
+        await settle();
+        expect(announcedRevokes.size).toBe(0);
+      });
+    });
+
     it.each([
       ['a group', `false_${GROUP}_KEY_${LID}`, GROUP],
       ['a channel', `false_${CHANNEL}_KEY`, CHANNEL],

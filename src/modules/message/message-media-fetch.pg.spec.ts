@@ -1,7 +1,7 @@
 /* istanbul ignore file -- PG-gated: only runs under DATABASE_TYPE=postgres (test-postgres CI job);
    skipped in the default test job, so its lines would be unread and skew the global coverage gate. */
 import 'reflect-metadata';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { DataSource, type Repository } from 'typeorm';
 import { closeSessionWrites } from '../../common/utils/session-write-scope';
 import { LoggerService } from '../../common/services/logger.service';
@@ -23,6 +23,7 @@ import {
   redact,
   revoke,
 } from '../../../test/helpers/message-media-fetch';
+import type { MessagePersistOutbox } from '../session/message-persist-outbox';
 import { Message } from './entities/message.entity';
 
 const describePostgres = process.env.DATABASE_TYPE === 'postgres' ? describe : describe.skip;
@@ -172,6 +173,24 @@ describePostgres('fetching the file of one message (PostgreSQL)', () => {
     expect(to.files.get(row!.mediaPath!)).toEqual(BYTES);
     expect(row?.metadata).toMatchObject({ media: { omitted: true, archived: true }, isForwarded: true });
     expect(await to.served()).toEqual(BYTES);
+  });
+
+  it('writes a live delivery onto its row only together with the webhook deliveries of the message', async () => {
+    const to = mediaFetch(ds);
+    await to.fetch();
+    const before = (await to.row())!;
+    const { persistOutbox } = to.projector as unknown as { persistOutbox: MessagePersistOutbox };
+    // The webhook service of `mediaFetch` opens no deliveries, so the transaction fails at its last step.
+    const outcome = await persistOutbox.takeOverRequestedRow(
+      SESSION,
+      to.messages.create({ ...before, id: randomUUID(), chatName: 'Ana' }),
+      { kind: 'edit', chatId: CHAT, fromMe: false },
+      false,
+      undefined,
+      [{} as never],
+    );
+    expect(outcome).toMatchObject({ landed: 'failed' });
+    expect(await to.row()).toEqual(before);
   });
 
   it('writes nothing while a restore of the database runs, and asks for a retry', async () => {

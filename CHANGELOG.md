@@ -196,9 +196,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answered `404`.
 - whatsapp-web.js: the stored copy of such a message follows its acks and an edit or a deletion of it, made in WhatsApp
   or through the API, and a reaction once the gateway knows the phone number of the lid. It kept its text and status.
+- whatsapp-web.js: a webhook delivery of such a message still waiting to go out takes an edit or a deletion of it too,
+  and waits for one the database refused. It went out with the earlier text.
 - whatsapp-web.js: `message.ack`, `poll.vote`, `message.edited` and `message.revoked` of such a message name its chat by
   the lid, as its id does. They named the phone number, so a webhook filter or an API key for the lid missed them. One
   for the phone number misses them while the gateway does not know that the lid belongs to it.
+- A webhook delivery still waiting to go out no longer takes the text of an edit kept from a database outage over a
+  newer edit or a deletion of the message that lands at the same moment.
+- A message deleted while an edit of it was still being written no longer gets a `message.edited` after its
+  `message.revoked`. It brought the deleted text back.
 - Dashboard: a chat opened after a reconnect loads the messages it missed also when a new one, or older ones asked for
   before, came in first. Either counted as that load, and a new one took the retry of a failed load from an open chat.
 - Dashboard: a chat that loads what it missed during a reconnect while its reader scrolls back for older messages gets

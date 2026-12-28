@@ -6,6 +6,7 @@ import {
   receiptTargetsForeignRow,
   receiptTargetsForeignRowPersisted,
   phoneSpellings,
+  storedMessageIds,
   storedSpellings,
 } from './message-mutation-guard';
 
@@ -413,5 +414,25 @@ describe('storedSpellings', () => {
 
     expect(ids).toEqual(expect.arrayContaining(['6281234567890@c.us', '6281234567890@s.whatsapp.net']));
     expect(ids).not.toContain('62812345678900@c.us');
+  });
+});
+
+describe('storedMessageIds', () => {
+  it('asks for the number on file for a lid only when the change names no phone number itself', async () => {
+    const id = 'true_999555@lid_3EB0AA';
+    const onFile = jest.fn().mockResolvedValue('628111');
+    const idsFor = (chats: { chatId: string; callerChatId?: string }): Promise<string[]> =>
+      storedMessageIds(id, { kind: 'edit', ...chats }, onFile);
+
+    expect(await idsFor({ chatId: '999555@lid', callerChatId: '628999@c.us' })).toEqual([
+      id,
+      'true_628999@c.us_3EB0AA',
+    ]);
+    expect(await idsFor({ chatId: '628999@s.whatsapp.net' })).toEqual([id, 'true_628999@c.us_3EB0AA']);
+    expect(onFile).not.toHaveBeenCalled();
+
+    for (const chats of [{ chatId: '999555@lid' }, { chatId: '999555@lid', callerChatId: '999555@lid' }]) {
+      expect(await idsFor(chats)).toEqual([id, 'true_628111@c.us_3EB0AA']);
+    }
   });
 });

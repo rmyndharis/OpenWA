@@ -259,6 +259,26 @@ describe('finding one message for its file on whatsapp-web.js', () => {
       expect((await w.adapter.findMessageMedia(CHAT, id)).message).toMatchObject({ id, chatId: OTHER_LID });
       expect(remember).not.toHaveBeenCalled();
     });
+
+    // The row is read by the number only once that is known for the lid, and WhatsApp can refuse to open the chat.
+    describe('while WhatsApp refuses to open the chat', () => {
+      const refusal = new Error('rate-overlimit 429');
+      const refused = (reported: string | null) => {
+        const w = wire({ findPhoneForLid: () => Promise.resolve(reported), remember: jest.fn() });
+        w.client.getChatById.mockRejectedValue(refusal);
+        const { id, fields } = received(LID);
+        w.hold(id, { ...fields, id: { _serialized: id, remote: LID } });
+        return w.adapter.findMessageMedia(CHAT, id);
+      };
+
+      it('finds one by the number it came from, when that is known for the lid', async () => {
+        expect((await refused('628111111111')).message).toMatchObject({ chatId: LID });
+      });
+
+      it('passes the refusal on when no number is known for the lid', async () => {
+        await expect(refused(null)).rejects.toBe(refusal);
+      });
+    });
   });
 
   it('finds a post the account made in a channel on its phone in the chat with itself, where it was stored', async () => {

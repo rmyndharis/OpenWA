@@ -3916,15 +3916,19 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
     it('commits its deliveries with the edit made before it came', async () => {
       await requested(true);
       let committed: unknown[] = [];
+      let held: unknown[] = [];
       const reconcile = webhookService.reconcilePreparedDeliveries.bind(webhookService);
       jest.spyOn(webhookService, 'reconcilePreparedDeliveries').mockImplementation(async (...args) => {
         const rows = await ds.getRepository(WebhookOutboxEvent).find({ where: { sessionId, event } });
         committed = rows.map(row => row.payload);
+        held = args[0].map(item => item.baseData);
         return reconcile(...args);
       });
 
       await delivered();
       expect(committed).toEqual([expect.objectContaining({ body: 'as edited', edited: true })]);
+      // What a delivery holds is what it takes its row to hold (see PreparedWebhookDelivery.storedHash).
+      expect(held).toEqual(committed);
     });
 
     it('goes out live when its outbox rows cannot be written with the row, which takes it later', async () => {

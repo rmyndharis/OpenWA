@@ -465,6 +465,66 @@ describe('Changes to a stored message and the copies its deliveries hold (SQLite
     });
   });
 
+  // WhatsApp moved the chat of a person to a lid, and the row and its delivery keep the id that names the number.
+  describe('a message whose id names another chat than its row', () => {
+    const SELF = '628222@c.us';
+    const idIn = (chat: string): string => `true_${chat}_3EB0`;
+    const storeSent = async (chat: string): Promise<void> => {
+      await storeRow(idIn(chat), chat);
+      await openDelivery(idIn(chat), 'pending', chat);
+    };
+    const rowIn = (chat: string): Promise<Message | null> =>
+      ds.getRepository(Message).findOneBy({ sessionId, waMessageId: idIn(chat) });
+    const revokeOnPhone = async (to: string): Promise<void> => {
+      const id = idIn(LID);
+      projector.handleMessageRevoked(sessionId, engine, {
+        id,
+        revokedId: id,
+        chatId: LID,
+        from: SELF,
+        to,
+        type: 'revoked',
+        body: '',
+        timestamp: 1_700_000_001,
+      });
+      for (let turn = 0; turn < 60; turn++) await new Promise(resolve => setImmediate(resolve));
+    };
+
+    it('takes its delivery back when it is revoked on the phone', async () => {
+      await storeSent(CHAT);
+
+      await revokeOnPhone(CHAT);
+
+      expect(await rowIn(CHAT)).toMatchObject({ type: 'revoked', body: '' });
+      expect(await delivered(idIn(CHAT))).toMatchObject({ state: 'dispatched', payload: null });
+      await sweep();
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    // The copies of a message sent to a broadcast list have one key, and the number on file for the lid can be wrong.
+    it('is left alone, its delivery too, by a revoke that names no number', async () => {
+      await storeSent(CHAT);
+
+      await revokeOnPhone(LID);
+
+      expect(await rowIn(CHAT)).toMatchObject({ type: 'text', body: 'first text' });
+      expect(await delivered(idIn(CHAT))).toMatchObject({ state: 'pending', payload: { body: 'first text' } });
+    });
+
+    it.each([
+      ['the number the engine found it by', CHAT, OTHER_CHAT, CHAT],
+      ['the number its caller named', CHAT, OTHER_CHAT, OTHER_CHAT],
+      ['the number its caller wrote another way', MOVED_TO, '628111@s.whatsapp.net', CHAT],
+    ])('is deleted through the API when it is stored under %s', async (_what, chatId, callerChatId, stored) => {
+      await storeSent(stored);
+
+      await projector.recordRevoke(sessionId, idIn(MOVED_TO), { kind: 'revoke', chatId, callerChatId });
+
+      expect(await rowIn(stored)).toMatchObject({ type: 'revoked', body: '' });
+      expect((await delivered(idIn(stored)))?.payload).toMatchObject({ body: '', type: 'revoked' });
+    });
+  });
+
   describe('the event data a failed delivery keeps for a redrive', () => {
     // A redrive starts from the kept copy: the outbox row of its delivery was closed when the failure was recorded,
     // which says nothing of a change, and the copy, kept current by every change, stays for the next redrive.

@@ -33,7 +33,7 @@ export const PERSIST_RETRY_DELAY_MS = 300;
  */
 export const LAST_ACTIVE_WRITE_WINDOW_MS = 30_000;
 
-/** How many message ids a session remembers for one purpose (see markedEdited and storedOnRequest). */
+/** How many message ids a session remembers for one purpose (see markedEdited). */
 export const MESSAGE_IDS_KEPT_PER_SESSION = 500;
 
 /** Bounds of the changes kept while the database refuses them: per message id, and for how long one with content stays. */
@@ -293,10 +293,14 @@ export const engineRefFor = (
     ? null
     : { chatId: engine.chatId, direction: engine.direction, author: engine.author ?? null };
 
-/** A row as `message:persisted` hands it over: the engine ref of a moved message stays in the gateway. */
-export const persistedRow = (row: Message): Message => {
+/**
+ * A row as `message:persisted` hands it over: the engine ref of a moved message stays in the gateway. A change that
+ * reached the message (`entry`) since its row was written may have been handed over already, so it is in this one too.
+ */
+export const persistedRow = (row: Message, entry?: InFlightEntry): Message => {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { engineRef, ...rest } = row;
+  if (entry) applyHeldChanges(rest, entry);
   return rest;
 };
 
