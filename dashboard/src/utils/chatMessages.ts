@@ -326,11 +326,6 @@ export type MessageMedia = {
    * chat-media archive holds the bytes, the media route serves them, so the thread previews inline.
    */
   archived?: boolean;
-  /**
-   * Set here on a marker, never by the gateway: it has fetched the file since the list was read, so the thread previews
-   * it from the media route.
-   */
-  stored?: boolean;
 };
 
 // Allowlisted passive media MIME essences that may be embedded directly in inline `data:` URIs.

@@ -30,7 +30,7 @@ import {
   User,
 } from 'lucide-react';
 import { useRole } from '../../hooks/useRole';
-import type { ButtonPromptState } from '../../hooks/useChatMessageActions';
+import type { ButtonPromptState, MediaFetchState, MediaRefusal } from '../../hooks/useChatMessageActions';
 import { sessionApi, type Chat, type StoreMessageMediaResponse } from '../../services/api';
 import {
   buildMentionNameMap,
@@ -76,13 +76,6 @@ const STATUS_ICONS: Record<NonNullable<ChatMessageView['status']>, ReactElement>
   failed: <AlertCircle size={14} />,
 };
 
-/** Why the gateway could not fetch a file from WhatsApp. Asking again can only change `later`. */
-interface MediaRefusal {
-  reason: 'gone' | 'tooLarge' | 'setting' | 'unknown' | 'later';
-  /** The gateway setting that refuses the file. */
-  setting?: string;
-}
-
 function mediaRefusalOf(error: unknown): MediaRefusal {
   const { status, code, setting } = error as { status?: number; code?: string; setting?: string };
   if (status === 404) return { reason: code === 'MEDIA_GONE' ? 'gone' : 'unknown' };
@@ -116,11 +109,11 @@ interface ChatThreadProps {
   onDelete: (message: ChatMessageView) => void;
   /** Tap a choice on an inbound business button/list prompt (Baileys click-button). */
   onClickButton: (message: ChatMessageView, button: { id: string; text: string }) => Promise<void>;
-  /**
-   * Has the gateway fetch a file it does not hold from WhatsApp, after which the message's media is marked `stored`.
-   * Rejects with the gateway's refusal.
-   */
+  /** Has the gateway fetch a file it does not hold from WhatsApp. Rejects with the gateway's refusal. */
   onStoreMedia?: (messageId: string) => Promise<StoreMessageMediaResponse>;
+  /** What the presses on a message's left out file came to, owned by useChatMessageActions as the prompt states are. */
+  mediaFetchOf?: (messageId: string) => MediaFetchState | undefined;
+  onMediaFetch?: (messageId: string, status?: MediaFetchState['status'], found?: boolean) => void;
   /** Lifted per-message prompt states for the active (sessionId, activeChat.id), owned by useChatMessageActions. */
   buttonPromptState?: Record<string, ButtonPromptState>;
 }
@@ -172,6 +165,8 @@ function ChatThread({
   onDelete,
   onClickButton,
   onStoreMedia,
+  mediaFetchOf,
+  onMediaFetch,
   buttonPromptState,
 }: ChatThreadProps) {
   const { t } = useTranslation();
@@ -298,7 +293,8 @@ function ChatThread({
               )
               .find(Boolean));
     target?.focus({ preventScroll: true });
-  }, [visibleMessages, hasActions, messagesContainerRef]);
+    // mediaFetchOf: a picture that a press found takes the place of its button, and no message changes with it.
+  }, [visibleMessages, hasActions, messagesContainerRef, mediaFetchOf]);
 
   // "@<digits>" in a message body only ever means something once resolved against a participant
   // this thread has already seen post (see buildMentionNameMap) — recomputed only when the message
@@ -314,8 +310,7 @@ function ChatThread({
   // first resolves, and each download owns its own lifecycle. Sharing one slot let the second click
   // overwrite the first, after which whichever settled first cleared the other's state — re-enabling
   // a button whose fetch was still open, and landing a failure marker on the wrong bubble.
-  // `unavailable` is all a read-only key learns: the gateway holds no file, and it cannot have one fetched.
-  const [mediaFetch, setMediaFetch] = useState<Record<string, 'loading' | 'unavailable' | MediaRefusal>>({});
+  // The page keeps the state (mediaFetchOf), so it outlives the thread when the chat is closed.
   // In-flight / completed taps on inbound prompt buttons. Keyed by waMessageId so a second click on
   // another choice of the same prompt is blocked while one request is open, and after success the
   // row reads as answered (WhatsApp treats a prompt as single-choice once answered).
@@ -332,11 +327,13 @@ function ChatThread({
   const activeButtonClick = buttonPromptState ?? buttonClick;
 
   const storeMedia = canWrite ? onStoreMedia : undefined;
+  // What the last press read, for the preview that takes the button's place: it is read once, not twice.
+  const [lastRead, setLastRead] = useState<{ messageId: string; blob: Blob } | null>(null);
   const downloadMedia = useCallback(
     async (message: ChatMessageView, previews: boolean) => {
       const messageId = message.waMessageId;
       if (!sessionId || !messageId) return;
-      setMediaFetch(prev => ({ ...prev, [messageId]: 'loading' }));
+      onMediaFetch?.(messageId, 'loading');
       let objectUrl: string | null = null;
       let handedOff = false;
       const sameKey = keepsSameKey();
@@ -360,7 +357,9 @@ function ChatThread({
           return previews ? null : readFile();
         });
         if (!sameKey()) return;
-        if (blob) {
+        if (previews) {
+          setLastRead(blob && { messageId, blob });
+        } else if (blob) {
           objectUrl = URL.createObjectURL(blob);
           const link = document.createElement('a');
           link.href = objectUrl;
@@ -371,20 +370,16 @@ function ChatThread({
           handedOff = true;
           scheduleObjectUrlRevoke(objectUrl);
         }
-        setMediaFetch(prev => {
-          const next = { ...prev };
-          delete next[messageId];
-          return next;
-        });
+        onMediaFetch?.(messageId, undefined, previews);
       } catch (error) {
         if (!sameKey()) return;
         // Say so on the bubble rather than failing mutely.
-        setMediaFetch(prev => ({ ...prev, [messageId]: storeMedia ? mediaRefusalOf(error) : 'unavailable' }));
+        onMediaFetch?.(messageId, storeMedia ? mediaRefusalOf(error) : 'unavailable');
       } finally {
         if (objectUrl && !handedOff) URL.revokeObjectURL(objectUrl);
       }
     },
-    [sessionId, activeChat.id, storeMedia],
+    [sessionId, activeChat.id, storeMedia, onMediaFetch],
   );
 
   const downloadInlineDocument = useCallback((media: MessageMedia, fallbackName: string) => {
@@ -806,7 +801,8 @@ function ChatThread({
               mediaInfo.mimetype === 'application/pdf' ||
               Boolean(mediaInfo.filename && /\.pdf$/i.test(mediaInfo.filename));
             // The bytes of a document the list left out are fetched when its card is pressed.
-            const fetchState = mediaInfo.omitted && msg.waMessageId ? mediaFetch[msg.waMessageId] : undefined;
+            const pressed = mediaInfo.omitted && msg.waMessageId ? mediaFetchOf?.(msg.waMessageId) : undefined;
+            const fetchState = pressed?.status;
             const refusal = typeof fetchState === 'object' ? fetchState : undefined;
             const failure =
               fetchState === 'unavailable'
@@ -894,17 +890,21 @@ function ChatThread({
               // store held it: the bubble rendered inline before, so it previews inline still, fetched
               // lazily from the same route. Documents keep the button (there is nothing to preview),
               // and so does a plain over-budget marker, see ArchivedMediaPreview for why. So does a marker
-              // with no `mediaPath`: retention deleted the archived copy, and the fetch would only 404. A file that a
-              // click had fetched from WhatsApp previews as well.
+              // with no `mediaPath`: retention deleted the archived copy, and the fetch would only 404. What a press
+              // found previews as well.
               const waMessageId = msg.waMessageId;
-              const hasFile = (mediaInfo.archived && msg.mediaPath) || mediaInfo.stored;
-              if (hasFile && previewKind && sessionId && waMessageId) {
+              const found = pressed?.found ?? 0;
+              if (((mediaInfo.archived && msg.mediaPath) || found > 0) && previewKind && sessionId && waMessageId) {
                 return (
                   <ArchivedMediaPreview
-                    // A preview whose archived file was missing starts anew once the file is stored again.
-                    key={`${sessionId}:${activeChat.id}:${waMessageId}:${Boolean(mediaInfo.stored)}`}
+                    // A preview that got no file leaves the button, and starts anew once a press has found it.
+                    key={`${sessionId}:${activeChat.id}:${waMessageId}:${found}`}
                     kind={previewKind}
-                    load={signal => sessionApi.getMessageMediaBlob(sessionId, activeChat.id, waMessageId, signal)}
+                    load={async signal =>
+                      lastRead?.messageId === waMessageId
+                        ? lastRead.blob
+                        : sessionApi.getMessageMediaBlob(sessionId, activeChat.id, waMessageId, signal)
+                    }
                     alt={mediaInfo.filename || t('chats.media.image')}
                     filename={mediaInfo.filename}
                     id={msg.id}

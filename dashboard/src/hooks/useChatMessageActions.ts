@@ -9,6 +9,7 @@ import { messagesQueryKey, updateCachedMessages } from './useChatMessages';
 
 const MAX_BUTTON_RETRY_KEYS = 200;
 const MAX_TRACKED_BUTTON_PROMPTS = 500;
+const MAX_TRACKED_MEDIA_FETCHES = 500;
 
 export interface ButtonPromptState {
   loadingId?: string;
@@ -18,6 +19,21 @@ export interface ButtonPromptState {
 
 const EMPTY_BUTTON_PROMPTS: Record<string, ButtonPromptState> = {};
 
+/** Why the gateway could not fetch a file from WhatsApp. Asking again can only change `later`. */
+export interface MediaRefusal {
+  reason: 'gone' | 'tooLarge' | 'setting' | 'unknown' | 'later';
+  /** The gateway setting that refuses the file. */
+  setting?: string;
+}
+
+/** What the presses on the button of a file the message list left out came to. */
+export interface MediaFetchState {
+  /** The press under way, or why it got no file. `unavailable` is all a read-only key learns. */
+  status?: 'loading' | 'unavailable' | MediaRefusal;
+  /** How often a press found a file its bubble can show. */
+  found: number;
+}
+
 function setBoundedEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
   if (map.has(key)) map.delete(key);
   map.set(key, value);
@@ -26,6 +42,29 @@ function setBoundedEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: num
     if (oldest === undefined) break;
     map.delete(oldest);
   }
+}
+
+/**
+ * What the presses on left out files came to. Kept by session and chat outside the thread, so that closing a chat
+ * forgets neither a fetch that is running nor a refusal, and a picture that a press brought still shows when the chat is
+ * opened again or its messages are read anew.
+ */
+export function useMediaFetches(sessionId: string, chatId: string | undefined) {
+  const [fetches, setFetches] = useState<ReadonlyMap<string, MediaFetchState>>(() => new Map());
+  const scope = `${sessionId}\u0000${chatId}\u0000`;
+  const mediaFetchOf = useCallback((messageId: string) => fetches.get(scope + messageId), [fetches, scope]);
+  const noteMediaFetch = useCallback(
+    (messageId: string, status?: MediaFetchState['status'], found = false) =>
+      setFetches(before => {
+        const key = scope + messageId;
+        const after = new Map(before);
+        const times = (before.get(key)?.found ?? 0) + (found ? 1 : 0);
+        setBoundedEntry(after, key, { status, found: times }, MAX_TRACKED_MEDIA_FETCHES);
+        return after;
+      }),
+    [scope],
+  );
+  return { mediaFetchOf, noteMediaFetch };
 }
 
 interface UseChatMessageActionsParams {
@@ -223,16 +262,16 @@ export function useChatMessageActions({
     [selectedSessionId, activeChatId, showErrorToast, showWarningToast, syncScopedPrompts, t],
   );
 
-  // The cached thread is not read again while it is open or soon after, so its row says that the file is there.
+  const { mediaFetchOf, noteMediaFetch } = useMediaFetches(selectedSessionId, activeChatId);
+
+  // A row known from the chat history alone has neither the name nor the size of its file, which this answers.
   const handleStoreMedia = useCallback(
     async (messageId: string) => {
       const chatId = activeChatId ?? '';
       const media = await sessionApi.storeMessageMedia(selectedSessionId, chatId, messageId);
       updateCachedMessages(queryClient, messagesQueryKey(selectedSessionId, chatId), list =>
         patchMatchingMessage(list, messageId, m =>
-          m.metadata?.media?.omitted
-            ? { ...m, metadata: { ...m.metadata, media: { ...media, omitted: true, stored: true } } }
-            : m,
+          m.metadata?.media?.omitted ? { ...m, metadata: { ...m.metadata, media: { ...media, omitted: true } } } : m,
         ),
       );
       return media;
@@ -253,6 +292,8 @@ export function useChatMessageActions({
     handleDeleteMessage,
     handleClickButton,
     handleStoreMedia,
+    mediaFetchOf,
+    noteMediaFetch,
     buttonPromptState,
     getButtonPromptState,
   };

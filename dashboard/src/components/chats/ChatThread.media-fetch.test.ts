@@ -1,10 +1,12 @@
-// A click on a message whose file the gateway does not hold: its media route answers 404, a key that may write has the
-// gateway fetch the file from WhatsApp (POST on the same path), and the file is read again and shown. A fetch that is
-// refused says why in the bubble, and only one that can still succeed can be pressed again.
+// A press on the button of a message whose file the message list left out: a picture, a video or a voice note shows in
+// its bubble, a document is saved. When the media route answers 404, a key that may write has the gateway fetch the file
+// from WhatsApp first (POST on the same path). A fetch that is refused says why in the bubble, and only one that can
+// still succeed can be pressed again.
 import '../../test-helpers/register-hooks.ts';
 import { test, before, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { createElement, createRef, useState } from 'react';
+import { createElement, createRef } from 'react';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import type { Chat } from '../../services/api.ts';
 import type { ChatMessageView } from '../../utils/chatMessages.ts';
 
@@ -13,7 +15,9 @@ type RTL = typeof import('@testing-library/react');
 let rtl: RTL;
 let ChatThread: typeof import('./ChatThread.tsx').default;
 let RoleProvider: typeof import('../RoleProvider.tsx').RoleProvider;
-let sessionApi: typeof import('../../services/api.ts').sessionApi;
+let ToastProvider: typeof import('../Toast.tsx').ToastProvider;
+let useChatMessageActions: typeof import('../../hooks/useChatMessageActions.ts').useChatMessageActions;
+let messageCache: typeof import('../../hooks/useChatMessages.ts');
 
 before(async () => {
   const { installJsdomGlobals } = await import('../../test-helpers/jsdom.ts');
@@ -22,7 +26,9 @@ before(async () => {
   await i18nReady;
   rtl = await import('@testing-library/react');
   ({ RoleProvider } = await import('../RoleProvider.tsx'));
-  ({ sessionApi } = await import('../../services/api.ts'));
+  ({ ToastProvider } = await import('../Toast.tsx'));
+  ({ useChatMessageActions } = await import('../../hooks/useChatMessageActions.ts'));
+  messageCache = await import('../../hooks/useChatMessages.ts');
   ({ default: ChatThread } = await import('./ChatThread.tsx'));
 });
 
@@ -66,6 +72,9 @@ type Answer = () => Response | Promise<Response>;
 
 let calls: string[];
 let saved: string[];
+/** Closes the chat of renderThread and opens it again. */
+let reopen: () => void;
+const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
 const originals = { fetch: globalThis.fetch, create: URL.createObjectURL, revoke: URL.revokeObjectURL };
 
 /** Answer the requests one after the other; one past the last fails the test that made it. */
@@ -92,6 +101,7 @@ beforeEach(() => {
 
 afterEach(() => {
   rtl.cleanup();
+  queryClient.clear();
   globalThis.fetch = originals.fetch;
   URL.createObjectURL = originals.create;
   URL.revokeObjectURL = originals.revoke;
@@ -103,13 +113,23 @@ afterEach(() => {
 const noop = () => {};
 const containerRef = createRef<HTMLDivElement>();
 
-/** The thread with a page that keeps its message: a file stored on request is noted on the message's media. */
-function Page({ message: listed }: { message: ChatMessageView }) {
-  const [message, setMessage] = useState(listed);
+/** The thread on its page, which has its messages in the cache and keeps what the presses came to. */
+function Page({ open }: { open: boolean }) {
+  const { data: messages } = useQuery({
+    queryKey: messageCache.messagesQueryKey('s1', CHAT.id),
+    enabled: false,
+    select: messageCache.flattenMessagePages,
+  });
+  const { handleStoreMedia, mediaFetchOf, noteMediaFetch } = useChatMessageActions({
+    selectedSessionId: 's1',
+    activeChatId: open ? CHAT.id : undefined,
+    selectedSessionPhone: null,
+  });
+  if (!open || !messages) return null;
   return createElement(ChatThread, {
     sessionId: 's1',
     activeChat: CHAT,
-    messages: [message],
+    messages,
     loadingMessages: false,
     messagesError: false,
     messagesContainerRef: containerRef,
@@ -123,24 +143,61 @@ function Page({ message: listed }: { message: ChatMessageView }) {
     onReact: noop,
     onDelete: noop,
     onClickButton: async () => {},
-    onStoreMedia: async messageId => {
-      const media = await sessionApi.storeMessageMedia('s1', CHAT.id, messageId);
-      setMessage({ ...message, metadata: { media: { ...media, omitted: true, stored: true } } });
-      return media;
-    },
+    onStoreMedia: handleStoreMedia,
+    mediaFetchOf,
+    onMediaFetch: noteMediaFetch,
   });
 }
 
-function renderThread(message: ChatMessageView, role: 'operator' | 'viewer' = 'operator'): HTMLElement {
+function renderThread(
+  stored: ChatMessageView | ChatMessageView[],
+  role: 'operator' | 'viewer' = 'operator',
+): HTMLElement {
   window.sessionStorage.setItem('openwa_user_role', role);
   window.sessionStorage.setItem('openwa_api_key_id', 'key-a');
-  return rtl.render(createElement(RoleProvider, null, createElement(Page, { message }))).container;
+  const db = [stored].flat();
+  queryClient.setQueryData(messageCache.messagesQueryKey('s1', CHAT.id), {
+    pages: [{ db, history: [], fetched: db.length }],
+    pageParams: [0],
+  });
+  const page = (open: boolean) =>
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(ToastProvider, null, createElement(RoleProvider, null, createElement(Page, { open }))),
+    );
+  const { container, rerender } = rtl.render(page(true));
+  reopen = () => {
+    rerender(page(false));
+    assert.ok(!container.querySelector('.room-messages'));
+    rerender(page(true));
+  };
+  return container;
 }
 
 const marker = (container: HTMLElement) => container.querySelector('button.message-media-omitted') as HTMLButtonElement;
 /** Whether a press on it does nothing. It is not `disabled`, which would take the keyboard off it. */
 const inert = (container: HTMLElement) => marker(container).getAttribute('aria-disabled') === 'true';
 const waitFor = (check: () => void) => rtl.waitFor(check, { timeout: 10_000 });
+
+for (const [type, shown] of [
+  ['image', 'img.chat-image-media'],
+  ['sticker', 'img.chat-image-media'],
+  ['video', 'video.chat-video-media'],
+  ['voice', 'audio.chat-audio-media'],
+] as const) {
+  test(`a file the gateway holds shows in its bubble, read once and not saved: ${type}`, async () => {
+    for (const role of ['operator', 'viewer'] as const) {
+      serve(file);
+      const container = renderThread(fromHistory(type), role);
+      rtl.fireEvent.click(marker(container));
+      await waitFor(() => assert.ok(container.querySelector(shown), `it does not show for the ${role}`));
+      assert.deepEqual(calls.splice(0), [`GET ${PATH}`]);
+      assert.deepEqual(saved, []);
+      rtl.cleanup();
+    }
+  });
+}
 
 test('a picture the gateway does not hold is fetched from WhatsApp and shown in its bubble', async () => {
   let stored!: (answer: Response) => void;
@@ -202,6 +259,72 @@ test('a preview whose archived file is missing shows the picture once it is fetc
   await waitFor(() => assert.ok(container.querySelector('img.chat-image-media'), 'the picture did not show'));
   assert.deepEqual(calls.slice(1), [`GET ${PATH}`, `POST ${PATH}`, `GET ${PATH}`]);
   assert.deepEqual(saved, []);
+});
+
+test('a preview that could not read its file starts anew with the next press', async () => {
+  serve(
+    NOT_STORED,
+    () => json(200, { mimetype: 'image/jpeg', fetched: true }),
+    () => json(500),
+    file,
+  );
+  const container = renderThread(fromHistory('image'));
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => {
+    assert.equal(calls.length, 3);
+    assert.ok(marker(container), 'the preview that failed left no button');
+  });
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.ok(container.querySelector('img.chat-image-media'), 'the picture did not show'));
+  assert.deepEqual(calls.slice(3), [`GET ${PATH}`]);
+  assert.deepEqual(saved, []);
+});
+
+// The cap on the media a thread holds left the file out of the view alone, so its cached row does not say so.
+test('a photo sent by its address, older than the newest 100 files, shows with the first press', async () => {
+  const photo = (id: string, data: string, timestamp: number): ChatMessageView => ({
+    ...fromHistory('image'),
+    id,
+    waMessageId: id,
+    timestamp,
+    metadata: { media: { mimetype: 'image/jpeg', data } },
+  });
+  serve(NOT_STORED, () => json(200, { mimetype: 'image/jpeg', fetched: true }), file);
+  const container = renderThread([
+    photo('wamid.old', 'https://example.com/photo.jpg', 1_700_000_000),
+    ...Array.from({ length: 100 }, (_, n) => photo(`wamid.${n}`, 'eA==', 1_700_000_001 + n)),
+  ]);
+  rtl.fireEvent.click(marker(container));
+  const inBubble = '[data-wa-message-id="wamid.old"] img.chat-image-media';
+  await waitFor(() => assert.ok(container.querySelector(inBubble), 'the press changed nothing'));
+  assert.deepEqual(calls, [`GET ${PATH}`, `POST ${PATH}`, `GET ${PATH}`]);
+});
+
+test('a chat closed and opened again while a document is fetched is still fetching it, and saves it once', async () => {
+  let stored!: (answer: Response) => void;
+  serve(NOT_STORED, () => new Promise(resolve => (stored = resolve)), file);
+  const container = renderThread(fromHistory('document'));
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.equal(calls.length, 2));
+  reopen();
+  assert.ok(inert(container), 'the card can be pressed while its file is fetched');
+  assert.equal(marker(container).getAttribute('aria-busy'), 'true');
+  rtl.fireEvent.click(marker(container));
+
+  stored(json(200, { mimetype: 'application/pdf', filename: 'invoice.pdf', fetched: true }));
+  await waitFor(() => assert.deepEqual(saved, ['invoice.pdf']));
+  await waitFor(() => assert.equal(inert(container), false));
+  assert.deepEqual(calls, [`GET ${PATH}`, `POST ${PATH}`, `GET ${PATH}`]);
+});
+
+test('a refusal still stands when the chat is closed and opened again', async () => {
+  serve(NOT_STORED, () => json(404, { code: 'MEDIA_GONE' }));
+  const container = renderThread(fromHistory('image'));
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.ok(inert(container) && !marker(container).querySelector('.animate-spin')));
+  reopen();
+  assert.equal(marker(container).textContent, '📎 WhatsApp no longer has this file');
+  assert.ok(inert(container));
 });
 
 const LATER = "Couldn't fetch the file. Tap to retry.";
@@ -285,6 +408,18 @@ test('a fetch that failed is asked for again by the next click', async () => {
   rtl.fireEvent.click(marker(container));
   await waitFor(() => assert.ok(container.querySelector('img.chat-image-media')));
   assert.deepEqual(calls.slice(2), [`GET ${PATH}`, `POST ${PATH}`, `GET ${PATH}`]);
+});
+
+// The gateway may have stored the file although its answer never arrived.
+test('a fetch whose answer was lost shows the picture with the next press', async () => {
+  serve(NOT_STORED, () => json(504), file);
+  const container = renderThread(fromHistory('image'));
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.equal(marker(container).textContent, `📎 ${LATER}`));
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.ok(container.querySelector('img.chat-image-media'), 'the picture did not show'));
+  assert.deepEqual(calls.slice(2), [`GET ${PATH}`]);
+  assert.deepEqual(saved, []);
 });
 
 test('a read-only key asks for no fetch and keeps its note', async () => {

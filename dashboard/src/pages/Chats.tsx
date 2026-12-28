@@ -227,12 +227,19 @@ export function Chats() {
   });
 
   // 8. Message-level actions (react, delete, interactive button click)
-  const { handleReactMessage, handleDeleteMessage, handleClickButton, handleStoreMedia, buttonPromptState } =
-    useChatMessageActions({
-      selectedSessionId,
-      activeChatId: activeChat?.id,
-      selectedSessionPhone: sessionList.selectedSessionPhone,
-    });
+  const {
+    handleReactMessage,
+    handleDeleteMessage,
+    handleClickButton,
+    handleStoreMedia,
+    mediaFetchOf,
+    noteMediaFetch,
+    buttonPromptState,
+  } = useChatMessageActions({
+    selectedSessionId,
+    activeChatId: activeChat?.id,
+    selectedSessionPhone: sessionList.selectedSessionPhone,
+  });
 
   // 9. Global search hit jumping + in-chat search scrolling (MUST come AFTER useChatScrollPosition)
   const { handleSearchHit, scrollToRow, handleRoomJumpToDate } = useChatSearchJump({
@@ -494,6 +501,8 @@ export function Chats() {
                   onDelete={handleDeleteMessage}
                   onClickButton={handleClickButton}
                   onStoreMedia={handleStoreMedia}
+                  mediaFetchOf={mediaFetchOf}
+                  onMediaFetch={noteMediaFetch}
                   buttonPromptState={buttonPromptState}
                 />
 

@@ -16,6 +16,7 @@ let rtl: RTL;
 let focusVisibleOverride: boolean | null = null;
 let matchesOriginal: typeof Element.prototype.matches;
 let ChatThread: typeof import('./ChatThread.tsx').default;
+let useMediaFetches: typeof import('../../hooks/useChatMessageActions.ts').useMediaFetches;
 let RoleProvider: typeof import('../RoleProvider.tsx').RoleProvider;
 
 before(async () => {
@@ -26,6 +27,7 @@ before(async () => {
   rtl = await import('@testing-library/react');
   ({ RoleProvider } = await import('../RoleProvider.tsx'));
   ({ default: ChatThread } = await import('./ChatThread.tsx'));
+  ({ useMediaFetches } = await import('../../hooks/useChatMessageActions.ts'));
   // jsdom answers :focus-visible from the last key or pointer event that any test fired before, so the same
   // call matched in one run and not in the next. Here it holds for the element that has focus, as for the
   // focus a key press brings, and not for a focus event on an element that is not the focused one, as for
@@ -75,6 +77,12 @@ const PROMPT: ChatMessageView = {
   metadata: { buttons: [{ id: 'y', text: 'Yes' }] },
 };
 
+/** The thread, and what the page keeps for it: what the presses on its files came to. */
+function ThreadOnPage(props: ComponentProps<typeof ChatThread>) {
+  const { mediaFetchOf, noteMediaFetch } = useMediaFetches('s1', props.activeChat.id);
+  return createElement(ChatThread, { mediaFetchOf, onMediaFetch: noteMediaFetch, ...props });
+}
+
 function renderThread(
   role: string,
   messages: ChatMessageView[] = [PROMPT],
@@ -96,7 +104,7 @@ function renderThread(
     createElement(
       RoleProvider,
       null,
-      createElement(ChatThread, {
+      createElement(ThreadOnPage, {
         sessionId: 's1',
         activeChat,
         messages: list,

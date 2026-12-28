@@ -3786,11 +3786,11 @@ test('changing the UI language keeps the selected session and the open chat', as
  * Asserting the WIRE call, not the label: a placeholder that merely looks clickable would pass a
  * DOM-only check.
  */
-test('an omitted media bubble fetches the bytes from the per-message media route', async () => {
+test('an omitted picture is fetched from the per-message media route by a press, and shows in its bubble', async () => {
   const { screen, fireEvent, within, waitFor } = rtl;
   resetFetchCalls();
 
-  // jsdom implements neither, and the component uses both to hand the blob to a download link.
+  // jsdom implements neither, and the preview uses both.
   const createdUrls: string[] = [];
   const revokedUrls: string[] = [];
   URL.createObjectURL = (): string => {
@@ -3811,17 +3811,21 @@ test('an omitted media bubble fetches the bytes from the per-message media route
   fireEvent.click(placeholder);
 
   await waitFor(() => {
-    assert.equal(countFetchCalls('GET', MEDIA_PATH), 1, 'expected one GET to the per-message media route');
+    const picture = thread.querySelector('[data-wa-message-id="wamid.2"] img.chat-image-media');
+    assert.equal(picture?.getAttribute('src'), 'blob:mock-0', 'the picture did not show');
   });
-  // The object URL is released once the download is handed off, so browsing a media-heavy thread
-  // does not accumulate blobs.
+  assert.equal(countFetchCalls('GET', MEDIA_PATH), 1, 'expected one GET to the per-message media route');
+  // The object URL is released with the thread, so browsing media-heavy chats does not accumulate blobs.
+  assert.deepEqual(revokedUrls, []);
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }));
   await waitFor(() => {
     assert.deepEqual(revokedUrls, createdUrls, 'every object URL created must be revoked');
   });
 });
 
-// The thread stays cached for minutes after its chat was closed, so what the gateway has stored since is noted in it.
-test('a picture fetched from WhatsApp is still shown when its chat is closed and opened again', async () => {
+// The thread stays cached for minutes after its chat was closed, and a new read of it (after a reconnect) leaves the
+// file out of the list as the first one did.
+test('a picture fetched from WhatsApp still shows when its chat is opened again and when its thread is read again', async () => {
   const { screen, fireEvent, waitFor } = rtl;
   resetFetchCalls();
   mediaNotStored.add(MEDIA_PATH);
@@ -3839,6 +3843,11 @@ test('a picture fetched from WhatsApp is still shown when its chat is closed and
   await waitFor(() => assert.ok(!container.querySelector('.room-messages')));
   fireEvent.click(await screen.findByText('Alice'));
   await waitFor(() => assert.ok(bubble('img.chat-image-media'), 'the bubble is back at its marker'));
+
+  firstPageExtra = [{ ...DB_MESSAGE, id: 'db-gap', waMessageId: 'wamid.gap', body: 'sent during the gap' }];
+  await rtl.act(() => queryClient!.invalidateQueries({ queryKey: ['messages', SESSION.id] }));
+  await screen.findByText('sent during the gap');
+  assert.ok(bubble('img.chat-image-media'), 'the new read of the thread took the picture away');
   assert.equal(countFetchCalls('POST', MEDIA_PATH), 1);
 });
 
@@ -4073,7 +4082,7 @@ test('two media downloads in flight do not clobber each other', async () => {
     // Settle A while B is still open.
     releaseA();
     await waitFor(() => {
-      assert.equal(createdUrls.length, 1, "A's blob should have been handed to the download link");
+      assert.equal(createdUrls.length, 1, "A's picture should have been shown");
     });
 
     // B is still fetching, so its button must still be inert. With a shared slot A's completion
