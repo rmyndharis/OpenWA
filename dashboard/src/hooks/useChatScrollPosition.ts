@@ -248,9 +248,10 @@ export function useChatScrollPosition(
   const prevScrollHeightRef = useRef<number>(0);
   const awaitingOlderRowsRef = useRef<boolean>(false);
   const olderRowsWereDueRef = useRef<boolean>(false);
-  // The row the landing holds the reader by: taken when older rows are first due, and again on each genuine scroll, on
-  // a return to the chat with them still due, once rows landed or the row itself is gone, and after a pending
-  // restore's write while they are due; an image that grew above it moves the offset by as much. See the landing effect.
+  // The row the landing holds the reader by: taken when older rows are first due, and again on each genuine scroll
+  // (the last one kept when none is in view), on a return to the chat with them still due, once rows landed or the
+  // row itself is gone, and after a pending restore's write while they are due; an image that grew above it moves the
+  // offset by as much. See the landing effect.
   const olderAnchorRef = useRef<ScrollAnchor | null>(null);
   // The chat whose thread was still loading when the reader sent a message in it, until its restore decision.
   const sentWhileLoadingRef = useRef<string | null>(null);
@@ -412,7 +413,7 @@ export function useChatScrollPosition(
       // With older rows due, the landing holds the row the reader is on now, not the one they were on when it began.
       if (awaitingOlderRowsRef.current) {
         applyMediaGrowth();
-        olderAnchorRef.current = readingAnchor(el);
+        olderAnchorRef.current = readingAnchor(el) ?? olderAnchorRef.current;
       }
     };
     el.addEventListener('scroll', onScroll, { passive: true });
