@@ -436,6 +436,19 @@ type MessageReceiptsResponse struct {
 	PlayedRemaining   *int                        `json:"playedRemaining,omitempty"`
 }
 
+// StoreMessageMediaResponse is the stored file of a message, as StoreMedia
+// answers it.
+type StoreMessageMediaResponse struct {
+	Mimetype string `json:"mimetype"`
+	// SizeBytes is 0 for a file stored already when the storage does not tell
+	// its size.
+	SizeBytes int64  `json:"sizeBytes,omitempty"`
+	Filename  string `json:"filename,omitempty"`
+	// Fetched is true when the file was fetched from WhatsApp now, false when
+	// it was stored already.
+	Fetched bool `json:"fetched"`
+}
+
 // BulkMediaContent is a per-item media block for a bulk send. It mirrors the
 // server's BulkMediaDto whitelist (url/base64/mimetype/filename/ptt) exactly. It
 // deliberately omits chatId (the parent BulkMessageItem carries it) and caption

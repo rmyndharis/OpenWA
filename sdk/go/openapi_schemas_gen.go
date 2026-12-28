@@ -1036,6 +1036,13 @@ type OpenAPIStatusResultDto struct {
 	ExpiresAt string `json:"expiresAt"`
 }
 
+type OpenAPIStoreMessageMediaResponseDto struct {
+	Mimetype  string   `json:"mimetype"`
+	SizeBytes *float64 `json:"sizeBytes,omitempty"`
+	Filename  *string  `json:"filename,omitempty"`
+	Fetched   bool     `json:"fetched"`
+}
+
 type OpenAPISubscribeChannelDto struct {
 	InviteCode string `json:"inviteCode"`
 }

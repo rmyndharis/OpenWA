@@ -18,8 +18,8 @@
  *   - Asserts a route is REACHABLE from each client, that each verb of a multi-verb route is built,
  *     and that no verb/path pair the verb scan harvests uses a verb the contract does not declare;
  *     not that its body or response match. A call the scan cannot pair with its path (the messages
- *     send-<type> helpers, binary downloads, Go's service helpers and `path :=` variables) is not
- *     verb-checked, so a wrong verb on a single-verb route built that way passes.
+ *     send-<type> helpers, Go's service helpers and `path :=` variables) is not verb-checked, so a
+ *     wrong verb on a single-verb route built that way passes.
  *   - Every query parameter an in-scope operation declares is sent by at least one call to it in each
  *     client (not by every method that calls it), and no call sends a key its operation does not
  *     declare; the known gaps are data (see QUERY_GAPS). A PHP method that passes its own array
@@ -317,7 +317,7 @@ const goVerbPairs = (dir) => {
         pairs.add(`${m[1]} ${normalize(`${base}/*${m[2]}`)}`);
       }
     }
-    for (const m of source.matchAll(/\.do\(\s*ctx\s*,\s*"(GET|POST|PUT|PATCH|DELETE)"\s*,\s*([^\n]+?),\s*(?:nil|[A-Za-z_&])/g)) {
+    for (const m of source.matchAll(/\.do(?:Raw)?\(\s*ctx\s*,\s*"(GET|POST|PUT|PATCH|DELETE)"\s*,\s*([^\n]+?),\s*(?:nil|[A-Za-z_&])/g)) {
       const expr = m[2]
         .split('+')
         .map((t) => t.trim())
@@ -1419,9 +1419,9 @@ const verbPairsOf = (sdk, querySites = []) => {
       sdk.name === 'javascript'
         ? [/(GET|POST|PUT|PATCH|DELETE)'\s*,\s*[\s\S]{0,80}?path:\s*[`'"]([^`'"]+)[`'"](?:\s*,\s*(query\b(?:\s*:\s*(?:\{[^}]*\}|\w+))?))?/g]
         : sdk.name === 'python'
-          ? [/\.request\(\s*"(GET|POST|PUT|PATCH|DELETE)"\s*,\s*((?:f?"[^"\n]*"\s*)+)(?:,\s*query=(\{[^}]*\}|\w+))?/g]
+          ? [/\.request(?:_bytes)?\(\s*"(GET|POST|PUT|PATCH|DELETE)"\s*,\s*((?:f?"[^"\n]*"\s*)+)(?:,\s*query=(\{[^}]*\}|\w+))?/g]
           : sdk.name === 'php'
-            ? [/->request(?:Array|NullableArray)?\(\s*'(GET|POST|PUT|PATCH|DELETE)'\s*,\s*['"]([^'"]+)['"](?:\s*,\s*(\[[^\]]*\]|\$\w+))?/g]
+            ? [/->request(?:Array|NullableArray|Binary)?\(\s*'(GET|POST|PUT|PATCH|DELETE)'\s*,\s*['"]([^'"]+)['"](?:\s*,\s*(\[[^\]]*\]|\$\w+))?/g]
             : [/HttpMethod\.(GET|POST|PUT|PATCH|DELETE)\s*,\s*([\s\S]{2,400}?)\s*,\s*\n?\s*(?:null|new |Map\.|Collections\.|[a-z]\w)/g];
     for (const re of patterns) {
       for (const m of src.matchAll(re)) {

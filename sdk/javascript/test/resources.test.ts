@@ -379,6 +379,17 @@ describe('StatusResource — nested media bodies', () => {
     expect(res.contentType).toBe('image/png');
   });
 
+  it('storeMedia posts to the media route of the message and answers what is stored', async () => {
+    const t = new MockTransport().on('POST', /\/messages\/c1\/m1\/media$/, {
+      body: { mimetype: 'image/jpeg', sizeBytes: 48213, fetched: true },
+    });
+    const res = await client(t).messages.storeMedia('s', 'c1', 'm1');
+    expect(t.lastCall!.method).toBe('POST');
+    expect(t.lastCall!.url).toBe('http://x/api/sessions/s/messages/c1/m1/media');
+    expect(t.lastCall!.body).toBeUndefined();
+    expect(res).toEqual({ mimetype: 'image/jpeg', sizeBytes: 48213, fetched: true });
+  });
+
   it('media fetches the stored status bytes with their content type', async () => {
     const t = new MockTransport().on('GET', /\/status\/w1\/media$/, { text: 'PNG_BYTES', contentType: 'image/png' });
     const res = await client(t).status.media('s', 'w1');

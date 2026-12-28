@@ -2109,6 +2109,15 @@ class TestStatus:
         assert backend.last_call.url == "http://localhost:2785/api/sessions/s/messages/c1/m1/media"
         assert res == {"data": b"PNG_BYTES", "contentType": "image/png"}
 
+    def test_store_media_posts_to_the_media_route_of_the_message(self):
+        stored = {"mimetype": "image/jpeg", "sizeBytes": 48213, "fetched": True}
+        backend = MockBackend().on("POST", "/messages/c1/m1/media", body=stored)
+        res = make_client(backend).messages.store_media("s", "c1", "m1")
+        assert backend.last_call.method == "POST"
+        assert backend.last_call.url == "http://localhost:2785/api/sessions/s/messages/c1/m1/media"
+        assert backend.last_call.body is None
+        assert res == stored
+
     def test_media_fetches_stored_status_bytes(self):
         backend = MockBackend()
         backend.fallback = lambda _: httpx.Response(200, content=b"PNG_BYTES", headers={"content-type": "image/png"})
