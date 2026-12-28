@@ -15,7 +15,7 @@ import { markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { declaredOnlyMedia, throwIfCutByReload, toMessageMedia } from './wwebjs-messaging';
 import { resolvePositiveIntEnv } from '../../common/utils/env-int';
 import { isNotice, isUnlistedContentless } from './wwebjs-message-events';
-import { mapWwebjsMessageType, wwebjsBody } from './message-mapper';
+import { hasFile, mapWwebjsMessageType, wwebjsBody } from './message-mapper';
 import {
   type WwebjsEngineHost,
   endsPageRead,
@@ -196,7 +196,7 @@ export class WwebjsStatus {
         // Reuse the same capped/limited/timeout-bounded inbound media download the live message path
         // uses (capInboundMediaFor), so a seeded status renders identically to one that arrived live.
         let media: IncomingMessage['media'];
-        if (msg.hasMedia) {
+        if (hasFile(msg)) {
           if (remainingMediaBudget <= 0) {
             media = declaredOnlyMedia(msg);
           } else {

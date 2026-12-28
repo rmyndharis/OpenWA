@@ -6,7 +6,7 @@ import { EnginePageReloadingError } from '../../common/errors/engine-page-reload
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { ChannelNotFoundError } from '../../common/errors/channel-not-found.error';
-import { wwebjsBody } from './message-mapper';
+import { hasFile, wwebjsBody } from './message-mapper';
 import { type WwebjsEngineHost, navigationsSeen, readUntilListed, reportPageDeath, withPageWrite } from './wwebjs-host';
 import { type EvaluatePage, isRetryableStatus, maybeCreated } from './wwebjs-page-writes';
 
@@ -403,7 +403,7 @@ export class WwebjsChannels {
     // the response has no field that could say so: a deleted update, and any entry that carries neither
     // text nor media, is left out. A `body` alone is a picture without its file, which is a post still.
     const isPost = (msg: WwjsChannelMessage): boolean =>
-      msg.type !== (MessageTypes.REVOKED as string) && Boolean(wwebjsBody(msg) || msg.body || msg.hasMedia);
+      msg.type !== (MessageTypes.REVOKED as string) && Boolean(wwebjsBody(msg) || msg.body || hasFile(msg));
     const entries = await this.withPage('getChannelMessages', () =>
       readUntilListed(
         this.host,
@@ -423,7 +423,7 @@ export class WwebjsChannels {
         id: readWid(msg.id) || '',
         body: wwebjsBody(msg),
         timestamp: Number(msg.timestamp),
-        hasMedia: Boolean(msg.hasMedia),
+        hasMedia: hasFile(msg),
       }));
   }
 }

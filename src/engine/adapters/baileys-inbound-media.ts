@@ -109,6 +109,19 @@ function unwrapForMediaDownload(b: Pick<typeof BaileysLib, 'normalizeMessageCont
   return unwrapped && unwrapped !== raw ? { ...msg, message: unwrapped } : msg;
 }
 
+/**
+ * A message as Baileys fetches its file. WhatsApp keeps the file of its own announcements at a static address, with
+ * neither of the two addresses Baileys reads, so that one is handed over as the URL.
+ */
+function withFileAddress(
+  b: Pick<typeof BaileysLib, 'extractMessageContent' | 'getContentType' | 'normalizeMessageContent'>,
+  msg: WAMessage,
+): WAMessage {
+  const media = unwrapMediaContent(b, msg.message);
+  if (!media || !media.node.staticUrl || media.node.url || media.node.directPath) return msg;
+  return { ...msg, message: { [media.type]: { ...media.node, url: media.node.staticUrl } } };
+}
+
 function hasNonEmptyBytes(value: unknown): boolean {
   if (!value) return false;
   if (typeof value === 'string') return value.length > 0;
@@ -404,6 +417,7 @@ export class BaileysInboundMedia {
         return Buffer.alloc(0);
       }
       const b = await this.host.loadLib();
+      const source = withFileAddress(b, msg);
       // The address comes from the sender, and so does a re-upload answer (encrypted with the
       // sender's own media key): both are checked before Baileys fetches them.
       const assertWhatsAppSource = (m: WAMessage): WAMessage => {
@@ -412,13 +426,13 @@ export class BaileysInboundMedia {
         }
         return m;
       };
-      assertWhatsAppSource(msg);
+      assertWhatsAppSource(source);
       const sock = this.host.getSocket();
       // A proxied session must not fetch media around its proxy (#859). Baileys reads the dispatcher
       // from the nested `options`; a top-level one is ignored. Read after the socket: once the session
       // is torn down getSocket() throws, and a dispatcher built then would never be closed.
       const dispatcher = this.host.getFetchDispatcher();
-      const channelPlaintext = isPlaintextChannelMedia(b, msg);
+      const channelPlaintext = isPlaintextChannelMedia(b, source);
       let expectedSha256: Buffer | undefined;
       try {
         if (channelPlaintext) {
@@ -498,9 +512,9 @@ export class BaileysInboundMedia {
               { logger: createSilentLogger(), reuploadRequest },
             )) as AsyncIterable<Buffer> & { destroy?: () => void };
           // Fallback retry if downloadMediaMessage rejected with 404/410 without invoking reuploadRequest.
-          stream = await fetchStream(msg).catch(async (error: unknown) => {
+          stream = await fetchStream(source).catch(async (error: unknown) => {
             if (reuploaded || !isExpiredMediaAddress(error)) throw error;
-            return fetchStream(await reuploadRequest(msg));
+            return fetchStream(await reuploadRequest(source));
           });
         }
         if (timedOut || abort.signal.aborted) {

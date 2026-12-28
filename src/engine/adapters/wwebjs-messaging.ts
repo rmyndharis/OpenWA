@@ -54,6 +54,7 @@ import {
   chatOf,
   endsOf,
   hasAiMark,
+  hasFile,
   isMarkOfOwnAgent,
   mapContactFields,
   wwebjsBody,
@@ -161,7 +162,7 @@ export function declaredMediaSize(msg: Message): number {
  * pre-gates, read as the message arrives so the download can be given room first.
  */
 export function plannedInboundDownload(msg: Message): boolean {
-  return Boolean(msg.hasMedia) && isMediaDownloadEnabled() && declaredMediaSize(msg) <= inboundMediaMaxBytes();
+  return hasFile(msg) && isMediaDownloadEnabled() && declaredMediaSize(msg) <= inboundMediaMaxBytes();
 }
 
 /** A give-up of downloadMediaInPage: the page has no media to hand over, and names the exit it took. */
@@ -1809,7 +1810,7 @@ export class WwebjsMessaging {
     const { found, message } = await this.withPage(context, async () => {
       const { message: found, opened } = await this.findByEitherId(chatId, messageId, context);
       if (!found || found.type === MessageTypes.REVOKED) throw this.notFound(since, messageId, chatId);
-      if (!found.hasMedia) throw noFileError(messageId);
+      if (!hasFile(found)) throw noFileError(messageId);
       // Filed in the chat WhatsApp Web keeps it in, as the chat history does, whichever name of it was asked for.
       const message = await this.describe(found, chatOf(found), since, context);
       message.media = declaredOnlyMedia(found);
@@ -1988,7 +1989,7 @@ export class WwebjsMessaging {
       }
       const out = await this.describe(msg, chatId, since, 'getChatHistory', senderContacts);
       if (ownAgent && msg.fromMe && hasAiMark(msg)) out.isAiGenerated = true;
-      if (includeMedia && msg.hasMedia) {
+      if (includeMedia && hasFile(msg)) {
         if (mediaBudget <= 0) {
           out.media = declaredOnlyMedia(msg);
         } else {

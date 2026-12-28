@@ -168,6 +168,32 @@ describe('downloading the file of a message found on Baileys', () => {
     });
   });
 
+  // WhatsApp keeps the file of its own announcements there, and Baileys reads the other two addresses alone.
+  it('fetches a file kept at a static address, for a request and as the message arrives', async () => {
+    const staticUrl = 'https://static.whatsapp.net/media/file.enc';
+    const announcement = {
+      imageMessage: { mimetype: 'image/jpeg', fileLength: 3, url: '', directPath: '', staticUrl },
+    };
+    const { events, download, downloadMediaMessage } = await found(announcement);
+    downloadMediaMessage.mockResolvedValueOnce(streamOf('IMG')).mockResolvedValueOnce(streamOf('IMG'));
+
+    await expect(download()).resolves.toMatchObject({ data: Buffer.from('IMG').toString('base64') });
+    const arrived = await events.mapMessage(stored('NEWS', announcement), 'imageMessage');
+
+    expect(arrived.media).toMatchObject({ data: Buffer.from('IMG').toString('base64') });
+    const handed = downloadMediaMessage.mock.calls.map(([m]: [WAMessage]) => m.message?.imageMessage?.url);
+    expect(handed).toEqual([staticUrl, staticUrl]);
+  });
+
+  it('refuses a static address on a host that is not of WhatsApp, and fetches nothing', async () => {
+    const { download, downloadMediaMessage } = await found({
+      imageMessage: { mimetype: 'image/jpeg', fileLength: 3, staticUrl: 'https://example.com/file.enc' },
+    });
+
+    expect(await failureOf(download())).toBeInstanceOf(EngineTransportError);
+    expect(downloadMediaMessage).not.toHaveBeenCalled();
+  });
+
   it('has the phone upload a file whose address expired again, and hands that over', async () => {
     const { download, downloadMediaMessage, updateMediaMessage } = await found();
     downloadMediaMessage.mockRejectedValueOnce(hostAnswered(410)).mockResolvedValueOnce(streamOf('IMG'));

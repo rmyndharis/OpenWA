@@ -118,6 +118,8 @@ export interface RawMessageFields {
   /** Raw wwebjs payload; `notifyName` carries the sender's push name without an extra lookup. */
   _data?: {
     notifyName?: string;
+    /** Where WhatsApp keeps the file of an announcement of its own, in place of a media path. */
+    staticUrl?: string;
     /** WhatsApp's mark of automation: `biz_1p` for a business's AI agent, `biz_3p` for another company's bot. */
     bizBotType?: string | null;
     ephemeralDuration?: number;
@@ -152,6 +154,13 @@ export interface RawMessageFields {
   /** The catalog owner's JID as the sender's client wrote it (`@s.whatsapp.net`), on a shared product card. */
   businessOwnerJid?: string;
 }
+
+/**
+ * Whether a message has a file to download. whatsapp-web.js tells it by the media path alone, which the announcements
+ * of WhatsApp itself lack: their file is kept at a static address.
+ */
+export const hasFile = (msg: Pick<RawMessageFields, 'hasMedia' | '_data'>): boolean =>
+  Boolean(msg.hasMedia || msg._data?.staticUrl);
 
 /** Kinds whose `body` WhatsApp Web fills with a preview picture (base64). What such a message says is its caption. */
 export const PICTURE_BODY_TYPES: ReadonlySet<string> = new Set([
