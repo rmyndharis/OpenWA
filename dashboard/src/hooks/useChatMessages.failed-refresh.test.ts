@@ -364,8 +364,16 @@ test('a refresh still out for a chat that was left does not end the mark of the 
   assert.equal(client.getQueryState(KEY)?.isInvalidated, true);
 });
 
-test('an open thread that is read again while its refresh or an older page is out is read once more', async () => {
+test('an open thread that is read again is read once, also while its refresh or an older page is out', async () => {
   const { client, result } = await open();
+  stored.length = 0;
+  await rtl.act(() => readThreadsAgain(client, ['messages', 's1']));
+  await moment();
+  assert.deepEqual(
+    stored.map(read => read.offset),
+    [0],
+  );
+
   stored.length = 0;
   unanswered = 100;
   await rtl.act(async () => {

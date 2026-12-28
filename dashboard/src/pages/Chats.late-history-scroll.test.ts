@@ -134,7 +134,7 @@ before(async () => {
     }
     if (path.endsWith('/chats/read')) return Promise.resolve(json({ success: true }));
     if (init?.method === 'DELETE' && /\/chats\/[^/]+\/messages$/.test(path)) {
-      storedCount = 0;
+      storedCount = 2; // what came since
       return Promise.resolve(json({ success: true }));
     }
     return Promise.resolve(json({ message: `unstubbed ${path}` }, 404));
@@ -330,7 +330,7 @@ for (const [what, left] of [
   ['', false],
   [' that was left with an older page on its way', true],
 ] as const) {
-  test(`a cleared chat${what} is empty, although its history is refused right after`, async () => {
+  test(`a cleared chat${what} has only what came since, although its history is refused right after`, async () => {
     const { screen, fireEvent, waitFor, within } = rtl;
     storedCount = 150;
     olderPages = [];
@@ -349,8 +349,8 @@ for (const [what, left] of [
     olderPages.forEach(land => land());
     if (left) {
       await waitFor(() => assert.equal(cache.isFetching({ queryKey: ['messages'] }), 0));
-      await pickAlice(0);
+      await pickAlice(2);
     }
-    await waitFor(() => assert.equal(rowCount(document.querySelector('.room-messages') as Element), 0));
+    await waitFor(() => assert.equal(rowCount(document.querySelector('.room-messages') as Element), 2));
   });
 }
