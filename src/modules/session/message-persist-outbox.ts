@@ -83,7 +83,7 @@ export class MessagePersistOutbox {
     private readonly recoveryPark: MessageRecoveryPark,
     private readonly ackRevoke: MessageAckRevokeProjector,
     private readonly markedEdited: Map<string, Set<string>>,
-    private readonly storedOnRequest: Map<string, Set<string>>,
+    private readonly storedOnRequest: Map<string, Map<string, string>>,
     private readonly getChatMediaArchive: () => ChatMediaArchiveService | undefined,
     private readonly onTouchLastActive: (id: string, engine: IWhatsAppEngine) => void,
     private readonly onSettleOnRetire: (
@@ -971,7 +971,7 @@ export class MessagePersistOutbox {
     takeHeldChanges?: () => Promise<void>,
   ): Promise<InsertOutcome | undefined> {
     const { waMessageId } = delivered;
-    const requested = (): boolean => this.storedOnRequest.get(id)?.has(waMessageId) === true;
+    const requested = (): string | undefined => this.storedOnRequest.get(id)?.get(waMessageId);
     if (!requested()) return undefined;
     const resolveLid = this.lidMappingStore ? (jid: string) => this.lidMappingStore!.findPhoneForLid(jid) : undefined;
     return this.mutationProjector.inMessageTurn(id, waMessageId, async (): Promise<InsertOutcome | undefined> => {
@@ -984,6 +984,7 @@ export class MessagePersistOutbox {
           claim,
         );
         if (unread) return { landed: 'failed', error };
+        if (rowId && rowId !== requested()) return undefined;
         // Named by a lid in one and by a number in the other, it may be the message: announced, never written over.
         const named = reason === 'author' ? [row?.author, claim.author] : [row?.chatId, claim.chatId];
         if (reason && !(await unpaired(named[0], named[1], resolveLid))) return undefined;

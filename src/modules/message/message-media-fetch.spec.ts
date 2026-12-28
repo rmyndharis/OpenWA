@@ -296,6 +296,19 @@ describe('fetching the file of one message', () => {
     });
   });
 
+  it('keeps nothing in memory of a session deleted while WhatsApp looked', async () => {
+    const to = mediaFetch(ds);
+    to.findMessageMedia.mockImplementation(() => {
+      to.engines.delete(SESSION);
+      to.projector.forgetSession(SESSION);
+      return Promise.resolve({ message: described(), download: to.download });
+    });
+
+    await expect(to.fetch()).rejects.toBeInstanceOf(EngineNotReadyError);
+    const { storedOnRequest } = to.projector as unknown as { storedOnRequest: Map<string, unknown> };
+    expect([...storedOnRequest.keys()]).toEqual([]);
+  });
+
   describe('what the operator set', () => {
     const refusal = (setting: string) => ({ status: 422, response: { code: 'REFUSED_BY_SETTING', setting } });
 
@@ -560,6 +573,41 @@ describe('fetching the file of one message', () => {
       await arrive(to);
       expect(announced(to)).toEqual(['message.received']);
       expect(await to.messages.count()).toBe(1);
+    });
+
+    it.each<[string, (to: MediaFetch) => Promise<void>]>([
+      [
+        'the row of its delivery could not be read',
+        async to => {
+          await arrive(to);
+          jest.spyOn(to.messages, 'existsBy').mockRejectedValueOnce(new Error('disk I/O error'));
+          // Named by the lid, which nothing ties to the number yet, it is looked up as a message without a row.
+          await expect(to.fetch(ID, '777@lid')).rejects.toThrow('disk I/O error');
+        },
+      ],
+      [
+        'the database had refused the row of its delivery',
+        async to => {
+          await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+          jest.spyOn(to.messages, 'insert').mockRejectedValueOnce(new Error('disk is full'));
+          await arrive(to);
+          jest.spyOn(to.messages, 'createQueryBuilder').mockImplementationOnce(() => {
+            throw new Error('disk is full');
+          });
+          await expect(to.fetch()).rejects.toThrow('disk is full');
+          await to.projector.retryParkedChanges();
+        },
+      ],
+    ])('announces a message once when a request for it failed because %s', async (_why, fail) => {
+      const to = mediaFetch(ds);
+      to.findMessageMedia.mockImplementation(chatId =>
+        Promise.resolve({ message: described({ chatId, from: chatId }), download: to.download }),
+      );
+      await fail(to);
+      expect(await to.messages.count()).toBe(1);
+
+      await arrive(to);
+      expect(announced(to)).toEqual(['message.received']);
     });
 
     it('announces the live delivery that finds the row written for the request, once', async () => {

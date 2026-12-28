@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { Injectable, OnModuleDestroy, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -45,6 +46,7 @@ import { type PreparedWebhookDelivery, WebhookService } from '../webhook/webhook
 import { HookManager } from '../../core/hooks';
 import {
   LAST_ACTIVE_WRITE_WINDOW_MS,
+  MESSAGE_IDS_KEPT_PER_SESSION,
   claimOf,
   holdEdit,
   noteMessageId,
@@ -107,11 +109,12 @@ export class MessageProjector implements OnModuleDestroy {
   // MESSAGE_IDS_KEPT_PER_SESSION the oldest is forgotten, and a repeat of it goes out unmarked.
   private readonly markedEdited = new Map<string, Set<string>>();
 
-  // Ids whose row a request for their file wrote (see storeOnRequest), by session. Nothing was announced for such a row,
-  // so a live delivery of the message that was still on its way, its file being downloaded or its hooks running, loses
-  // its insert to it without being the repeat such a loss stands for (see MessagePersistOutbox.takeOverRequestedRow).
-  // Kept while the session restarts, as an engine hands over again what the stop cut short.
-  private readonly storedOnRequest = new Map<string, Set<string>>();
+  // The row a request for the file of a message wrote (see storeOnRequest), by session and message id. Nothing was
+  // announced for such a row, so a live delivery of the message that was still on its way, its file being downloaded or
+  // its hooks running, loses its insert to it without being the repeat such a loss stands for (see
+  // MessagePersistOutbox.takeOverRequestedRow). Kept while the session restarts, as an engine hands over again what the
+  // stop cut short.
+  private readonly storedOnRequest = new Map<string, Map<string, string>>();
 
   // When each engine last stamped its session's lastActiveAt. By engine, not session, so a replacement engine stamps
   // with its first message and an entry goes with its engine.
@@ -602,16 +605,16 @@ export class MessageProjector implements OnModuleDestroy {
    */
   async storeOnRequest(id: string, engine: IWhatsAppEngine, message: IncomingMessage): Promise<void> {
     const isOwnedLive = (): boolean => this.engines.isLive(id, engine) && nodeOwnsSession(this.ownership, id);
-    // Noted already by a request that named the chat otherwise: the row is that one's, and so is the note.
-    const noted = this.storedOnRequest.get(id)?.has(message.id) === true;
-    // Ahead of the read, so that a live insert landing after it takes the id back.
-    noteMessageId(this.storedOnRequest, id, message.id);
-    if (await this.messageRepository.existsBy({ sessionId: id, waMessageId: message.id })) {
-      if (!noted) this.storedOnRequest.get(id)?.delete(message.id);
-      return;
-    }
+    if (await this.messageRepository.existsBy({ sessionId: id, waMessageId: message.id })) return;
+    // The end of a session drops what is noted for it, so nothing is noted after it.
+    if (!isOwnedLive()) throw new EngineNotReadyError();
+    // By its key: should this write fail, the row another writer stores later is not taken for this one.
+    const rowId = randomUUID();
+    const noted = this.storedOnRequest.get(id) ?? new Map<string, string>();
+    this.storedOnRequest.set(id, noted.set(message.id, rowId));
+    if (noted.size > MESSAGE_IDS_KEPT_PER_SESSION) noted.delete(noted.keys().next().value!);
     try {
-      await this.storeHistory(id, [message], isOwnedLive);
+      await this.storeHistory(id, [message], isOwnedLive, rowId);
     } catch (error) {
       if (!(error instanceof HeldWriteError)) throw error;
       throw new ServiceUnavailableException(
@@ -622,7 +625,12 @@ export class MessageProjector implements OnModuleDestroy {
     if (!isOwnedLive()) throw new EngineNotReadyError();
   }
 
-  private storeHistory(id: string, messages: IncomingMessage[], isLive: () => boolean): Promise<IncomingMessage[]> {
+  private storeHistory(
+    id: string,
+    messages: IncomingMessage[],
+    isLive: () => boolean,
+    rowId?: string,
+  ): Promise<IncomingMessage[]> {
     return persistHistoryMessages(
       this.messageRepository,
       this.configService,
@@ -637,6 +645,7 @@ export class MessageProjector implements OnModuleDestroy {
           .catch(() => undefined);
       },
       this.lidMappingStore ? jid => this.lidMappingStore!.findPhoneForLid(jid) : undefined,
+      rowId,
     );
   }
 
