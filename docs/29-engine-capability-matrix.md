@@ -1354,8 +1354,10 @@ adapter boundary — none silently stubs.
   agent is not known. WhatsApp Web keeps the mark as `bizBotType`, and puts the same one on what it sends itself to
   such a business, such as a message forwarded through the API. So whatsapp-web.js looks the recipient of a marked own
   message up, and leaves the flag off when that is a business that runs the agent or one whose profile WhatsApp Web
-  does not give, or when the lookup fails. The mark of another company's automation (`biz_bot="3"`, `biz_3p`) is not
-  passed on: WhatsApp shows no label on such a message.
+  does not give, or when the lookup fails. The chat history judges by the profile at the time of the call: a message the
+  account forwarded to a business that has switched its agent off since can come back with `isAiGenerated: true`, though
+  its live `message.sent` had no flag. The mark of another company's automation (`biz_bot="3"`, `biz_3p`) is not passed
+  on: WhatsApp shows no label on such a message.
 - **Inbound poll votes (`poll.vote`).** Baileys no longer reads a vote itself, so the adapter does,
   with the library's `decryptPollVote` and the secret of the poll creation message in the session's
   message store (`BAILEYS_MESSAGE_STORE_LIMIT`), and names the selected options by their SHA-256
