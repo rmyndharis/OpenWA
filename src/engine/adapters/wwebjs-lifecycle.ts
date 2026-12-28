@@ -813,9 +813,11 @@ export class WwebjsLifecycle {
     let newest: Promise<void> | undefined;
     target.inject = () => {
       const run = inject.call(client);
-      if (!launching) return run.catch((error: unknown) => this.reportFailedReinject(client, error));
       const ofTheLaunch = newest === undefined;
       newest = run;
+      if (!launching) {
+        return run.catch((error: unknown) => this.reportFailedReinject(client, error, () => newest !== run));
+      }
       return ofTheLaunch ? run : run.catch(() => undefined);
     };
     return {
@@ -832,7 +834,10 @@ export class WwebjsLifecycle {
     };
   }
 
-  private reportFailedReinject(client: Client, error: unknown): void {
+  /** How long a re-inject that another navigation cut short waits for the library to start the one that takes over. */
+  private static readonly REINJECT_TAKEOVER_MS = 10_000;
+
+  private reportFailedReinject(client: Client, error: unknown, takenOver: () => boolean): void {
     // A teardown or an unlink navigates the page too, and the library re-injects into it while it closes or is
     // replaced: that failure is the teardown at work, not a reloaded page heading for a recycle.
     if (this.tearingDown || this.disconnectReported || this.client !== client) return;
@@ -841,6 +846,19 @@ export class WwebjsLifecycle {
       error: error instanceof Error ? error.message : String(error),
       action: 'page_reinject_failed',
     });
+    // The watchdog recycles a page only once its session is linked, and the reconcile deadline one that is
+    // authenticating. Before that nothing would: the QR of the page that is gone was served for good.
+    const recycle = (): void => {
+      if (this.client !== client || takenOver()) return;
+      if (this.status !== EngineStatus.QR_READY && this.status !== EngineStatus.INITIALIZING) return;
+      this.handlePuppeteerDeath('WhatsApp Web reloaded and whatsapp-web.js could not re-inject');
+    };
+    // Another navigation rejects the evaluate it interrupts before the library starts the inject that takes over.
+    if (isNavigationShapedInitRejection(error instanceof Error ? error.message : String(error))) {
+      setTimeout(recycle, WwebjsLifecycle.REINJECT_TAKEOVER_MS).unref?.();
+    } else {
+      recycle();
+    }
   }
 
   /**
