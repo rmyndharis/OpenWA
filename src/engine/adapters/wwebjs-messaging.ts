@@ -54,6 +54,7 @@ import {
   chatOf,
   endsOf,
   hasAiMark,
+  hasFile,
   isMarkOfOwnAgent,
   mapContactFields,
   wwebjsBody,
@@ -123,6 +124,19 @@ export function wwebjsAckToDeliveryStatus(ack: number): DeliveryStatus {
   return 'pending';
 }
 
+/** The place a location message names. One without coordinates names none. */
+export function wwebjsLocation(msg: Message): IncomingMessage['location'] {
+  const place = msg.type === MessageTypes.LOCATION ? msg.location : undefined;
+  if (place?.latitude == null || place.longitude == null) return undefined;
+  return {
+    latitude: Number(place.latitude),
+    longitude: Number(place.longitude),
+    description: place.description || undefined,
+    address: place.address || undefined,
+    url: place.url || undefined,
+  };
+}
+
 /**
  * Extract call detail from a whatsapp-web.js `call_log` message, or `undefined` for any other type.
  * The public Message wrapper doesn't expose call fields, so we read them off the raw `_data`. An
@@ -161,7 +175,7 @@ export function declaredMediaSize(msg: Message): number {
  * pre-gates, read as the message arrives so the download can be given room first.
  */
 export function plannedInboundDownload(msg: Message): boolean {
-  return Boolean(msg.hasMedia) && isMediaDownloadEnabled() && declaredMediaSize(msg) <= inboundMediaMaxBytes();
+  return hasFile(msg) && isMediaDownloadEnabled() && declaredMediaSize(msg) <= inboundMediaMaxBytes();
 }
 
 /** A give-up of downloadMediaInPage: the page has no media to hand over, and names the exit it took. */
@@ -216,9 +230,9 @@ export interface PageMediaDownload {
  * arbitrarily large string over the protocol into Node. An over-cap payload comes back with its
  * size and no data. When the direct fetch fails for media WhatsApp Web had not resolved yet, the
  * page's own `msg.downloadMedia()` runs as a bounded-count fallback (at most `maxResolveSteps`
- * active steps on the page at once) before fetching again from the updated message fields. For a file
- * somebody asked for (`requested`) it also runs when the address of media at `RESOLVED` expired, as that
- * stage outlives the file.
+ * active steps on the page at once) before fetching again, which the page then answers with the file it
+ * downloaded itself. For a file somebody asked for (`requested`) it also runs when the address of media at
+ * `RESOLVED` expired, as that stage outlives the file.
  * whatsapp-web.js 1.34.8 reads the blob from WhatsApp Web's own cache instead
  * (`WWebJS.resolveMediaBlob`), which has no size measure; this keeps the decrypt, which is what
  * lets it measure before encoding.
@@ -243,7 +257,13 @@ export async function downloadMediaInPage(args: {
     mediaKeyTimestamp?: unknown;
     interactiveHeader?: { mediaType?: string };
     mediaData?: { mediaStage: string; type?: string; size?: unknown };
-    mediaObject?: { size?: unknown; filehash?: string; mediaBlob?: { size?: unknown; forceToBlob?: () => Blob } };
+    deprecatedMms3Url?: unknown;
+    mediaObject?: {
+      size?: unknown;
+      filehash?: string;
+      mediaBlob?: { size?: unknown; forceToBlob?: () => Blob };
+      entries?: { getEntryByEncFilehash?: (key: object) => { directPath?: unknown } | undefined };
+    };
     downloadMedia: (opts: object) => Promise<unknown>;
   };
   const w = window as unknown as {
@@ -378,16 +398,15 @@ export async function downloadMediaInPage(args: {
     if (!mediaType) {
       mediaType = msg.type;
     }
-    const directFetch = (): Promise<ArrayBuffer> => {
+    const fetchFrom = (address: { directPath: unknown; staticUrl?: string }): Promise<ArrayBuffer> => {
       // Encrypted WhatsApp media carries AES-256-CBC PKCS#7 padding (up to 16 bytes) plus a 10-byte HMAC-SHA256 MAC.
       const wireMaxBytes = msg.mediaKey ? args.maxBytes + 26 : args.maxBytes;
       return w.require('WAWebDownloadManager').downloadManager.downloadAndMaybeDecrypt({
-        directPath: msg.directPath,
+        ...address,
         encFilehash: msg.encFilehash,
         filehash: msg.filehash,
         mediaKey: msg.mediaKey,
         mediaKeyTimestamp: msg.mediaKeyTimestamp,
-        ...(msg.staticUrl ? { staticUrl: msg.staticUrl } : {}),
         type: mediaType,
         mimetype: msg.mimetype,
         signal: controller.signal,
@@ -404,6 +423,22 @@ export async function downloadMediaInPage(args: {
         },
         downloadQpl: noopQpl,
       });
+    };
+    const directFetch = (): Promise<ArrayBuffer> => {
+      const { directPath, encFilehash, deprecatedMms3Url, staticUrl } = msg;
+      if (!staticUrl) return fetchFrom({ directPath });
+      // Where there is a static address the page asks for no other, also once the phone has uploaded the file again. It
+      // files the address of that upload here, and leaves the message as it was.
+      const filed = msg.mediaObject?.entries?.getEntryByEncFilehash?.({ encFilehash, deprecatedMms3Url })?.directPath;
+      let fetched = fetchFrom({ directPath, staticUrl });
+      for (const path of new Set([directPath, filed])) {
+        if (!path) continue;
+        fetched = fetched.catch((error: { status?: number } | null) => {
+          if (error?.status !== 404) throw error;
+          return fetchFrom({ directPath: path });
+        });
+      }
+      return fetched;
     };
     const stepLimit =
       typeof args.maxResolveSteps === 'number' && Number.isFinite(args.maxResolveSteps) && args.maxResolveSteps >= 1
@@ -1809,7 +1844,7 @@ export class WwebjsMessaging {
     const { found, message } = await this.withPage(context, async () => {
       const { message: found, opened } = await this.findByEitherId(chatId, messageId, context);
       if (!found || found.type === MessageTypes.REVOKED) throw this.notFound(since, messageId, chatId);
-      if (!found.hasMedia) throw noFileError(messageId);
+      if (!hasFile(found)) throw noFileError(messageId);
       // Filed in the chat WhatsApp Web keeps it in, as the chat history does, whichever name of it was asked for.
       const message = await this.describe(found, chatOf(found), since, context);
       message.media = declaredOnlyMedia(found);
@@ -1988,7 +2023,7 @@ export class WwebjsMessaging {
       }
       const out = await this.describe(msg, chatId, since, 'getChatHistory', senderContacts);
       if (ownAgent && msg.fromMe && hasAiMark(msg)) out.isAiGenerated = true;
-      if (includeMedia && msg.hasMedia) {
+      if (includeMedia && hasFile(msg)) {
         if (mediaBudget <= 0) {
           out.media = declaredOnlyMedia(msg);
         } else {
@@ -2105,15 +2140,8 @@ export class WwebjsMessaging {
     if (call) out.call = call;
     // Mirror the live handler's location + quoted-message enrichment so history renders identically —
     // buildIncomingMessageBase sets type='location' but no coordinates, and never resolves quotes.
-    if (msg.type === MessageTypes.LOCATION && msg.location) {
-      out.location = {
-        latitude: Number(msg.location.latitude),
-        longitude: Number(msg.location.longitude),
-        description: msg.location.description || undefined,
-        address: msg.location.address || undefined,
-        url: msg.location.url || undefined,
-      };
-    }
+    const location = wwebjsLocation(msg);
+    if (location) out.location = location;
     if (msg.hasQuotedMsg) {
       try {
         const quoted = await msg.getQuotedMessage();

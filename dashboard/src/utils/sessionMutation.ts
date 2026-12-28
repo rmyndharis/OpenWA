@@ -4,6 +4,7 @@
 
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import type { Session } from '../services/api.ts';
+import { readAgain } from './readAgain.ts';
 import { replaceSession } from './sessionActions.ts';
 
 /**
@@ -28,5 +29,5 @@ export async function reconcileSessionCache(
  * session queries (list, stats, per-session groups/chats/templates) showing pre-mutation data.
  */
 export async function invalidateSessionQueries(queryClient: QueryClient, queryKey: QueryKey): Promise<void> {
-  await queryClient.invalidateQueries({ queryKey });
+  await readAgain(queryClient, queryKey);
 }

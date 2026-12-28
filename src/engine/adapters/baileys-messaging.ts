@@ -60,7 +60,7 @@ import {
   PayloadTooLargeException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { isBaileysMediaType } from './baileys-inbound-media';
+import { hasBaileysFile } from './baileys-inbound-media';
 import { inboundMediaMaxBytes, noFileError } from './inbound-media-cap';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
@@ -2220,8 +2220,9 @@ export class BaileysMessaging {
     const stored = await this.requireStored(messageId);
     await this.assertStoredInChat(stored, chatId, messageId, socket);
     const { getContentType, normalizeMessageContent } = await this.host.loadLib();
-    const contentType = contentTypeOf(normalizeBaileysContent(stored.message, normalizeMessageContent), getContentType);
-    if (!isBaileysMediaType(contentType)) throw noFileError(messageId);
+    const content = normalizeBaileysContent(stored.message, normalizeMessageContent);
+    const contentType = contentTypeOf(content, getContentType);
+    if (!hasBaileysFile(content, contentType)) throw noFileError(messageId);
     const message = await this.host.mapMessage(stored, contentType, { skipMediaDownload: true });
     if (message.fromMe) message.deliveryStatus = mapBaileysStatus(stored.status) ?? undefined;
     const download = async (): Promise<MessageMediaFile> => {

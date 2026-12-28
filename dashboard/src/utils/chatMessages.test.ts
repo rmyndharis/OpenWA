@@ -582,7 +582,7 @@ test('senderKey prefers the participant JID and falls back to the display name',
   assert.equal(senderKey({}), undefined);
 });
 
-import { capMediaPayloads, MEDIA_PAYLOAD_CACHE_LIMIT, mergeDeliveryStatus } from './chatMessages.ts';
+import { capMediaPayloads, fileKindOf, MEDIA_PAYLOAD_CACHE_LIMIT, mergeDeliveryStatus } from './chatMessages.ts';
 
 const mediaMsg = (id: string, data?: string): ChatMessageView =>
   msg({ id, type: 'image', metadata: { media: { mimetype: 'image/jpeg', filename: `${id}.jpg`, data } } });
@@ -595,6 +595,34 @@ test('capMediaPayloads bounds archived previews together with inline media', () 
   assert.equal(capped[0].metadata?.media?.archived, undefined);
   assert.equal(capped[0].metadata?.media?.omitted, true);
   assert.equal(list[0].metadata?.media?.archived, true, 'the source marker remains unchanged');
+});
+
+test('capMediaPayloads counts the archived picture above a text, which previews as any other', () => {
+  const archive = { ...mediaMsg('old-archive'), type: 'text' as const, mediaPath: 'media/old-archive.jpg' };
+  archive.metadata!.media = { mimetype: 'image/jpeg', omitted: true, archived: true };
+  const list = [archive, ...Array.from({ length: MEDIA_PAYLOAD_CACHE_LIMIT }, (_, i) => mediaMsg(`m-${i}`, 'X'))];
+  assert.equal(capMediaPayloads(list)[0].metadata?.media?.archived, undefined);
+});
+
+test('fileKindOf goes by the type of a message, and by the file above a text or beside a product', () => {
+  const kindOf = (type: ChatMessageView['type'], mimetype?: string) =>
+    fileKindOf({ type, metadata: mimetype === undefined ? undefined : { media: { mimetype } } });
+  assert.equal(kindOf('sticker', 'image/webp'), 'image');
+  assert.equal(kindOf('voice', 'audio/ogg; codecs=opus'), 'audio');
+  assert.equal(kindOf('document', 'image/png'), 'document');
+  assert.equal(kindOf('image', ''), 'image');
+  assert.equal(kindOf('text', 'image/jpeg'), 'image');
+  assert.equal(kindOf('product', 'image/jpeg'), 'image');
+  assert.equal(kindOf('text', 'video/mp4'), 'video');
+  assert.equal(kindOf('text', 'application/pdf'), 'document');
+  for (const drawn of ['image/jpg', 'IMAGE/PNG', 'image/webp', 'image/gif'])
+    assert.equal(kindOf('text', drawn), 'image');
+  for (const undrawn of ['image/heic', 'image/tiff', 'image/svg+xml']) {
+    assert.equal(kindOf('product', undrawn), 'document');
+    assert.equal(kindOf('image', undrawn), 'image');
+  }
+  assert.equal(kindOf('unknown', ''), 'document');
+  assert.equal(kindOf('text'), 'document');
 });
 
 test('capMediaPayloads: under the limit the list is returned untouched (stable reference)', () => {

@@ -28,6 +28,7 @@ import {
   mapBaileysStatus,
   normalizeBaileysContent,
 } from './baileys-message-mapper';
+import { hasBaileysFile, omittedFile } from './baileys-inbound-media';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
 import { isDroppedEphemeral } from './inbound-media-cap';
 import { parseBaileysNumber } from './baileys-number';
@@ -543,7 +544,7 @@ export class BaileysHistory {
 
   /**
    * Media-free WAMessage -> IncomingMessage map for bulk history (downloading media for thousands of
-   * messages would be ruinous; the type is kept, the payload dropped). Returns null for protocol /
+   * messages would be ruinous; the type is kept, the payload left out). Returns null for protocol /
    * reaction / empty messages, for a message of protocol noise alone (sender-key distributions) and for
    * one that has no content of its own ({@link hasNoContentOfItsOwn}).
    */
@@ -583,6 +584,7 @@ export class BaileysHistory {
         timestamp: toUnixSeconds(msg.messageTimestamp),
         pushName: msg.pushName ?? undefined,
         selfJid: this.host.normalizedSelfJid(),
+        media: hasBaileysFile(content, contentType) ? omittedFile(content, contentType) : undefined,
         // Same commerce mapping as the live path, so a whole-catalog share is `unknown` on both.
         order: commerce.order,
         product: commerce.product,

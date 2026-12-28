@@ -1212,7 +1212,7 @@ export interface BaileysLocationContent {
 
 /**
  * Extract the coordinates of a location message, static or live. Returns `undefined` for any other
- * content type, and for a location content type whose sub-message is absent. Pass the NORMALIZED
+ * content type, and for a location content type without them. Pass the NORMALIZED
  * content (an ephemeral/disappearing-chat location nests under the wrapper, so the raw
  * `content.locationMessage` is undefined and the coordinates would be silently dropped).
  */
@@ -1224,13 +1224,13 @@ export function extractBaileysLocation(
     return undefined;
   }
   const lm = content.locationMessage ?? content.liveLocationMessage;
-  if (!lm) {
+  if (lm?.degreesLatitude == null || lm.degreesLongitude == null) {
     return undefined;
   }
   const staticLm = content.locationMessage; // only ILocationMessage has name/address
   return {
-    latitude: lm.degreesLatitude ?? 0,
-    longitude: lm.degreesLongitude ?? 0,
+    latitude: lm.degreesLatitude,
+    longitude: lm.degreesLongitude,
     description: staticLm?.name ?? undefined,
     address: staticLm?.address ?? undefined,
   };

@@ -4,7 +4,7 @@ import '../test-helpers/register-hooks.ts';
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement, type ReactNode } from 'react';
-import { QueryClient, QueryClientProvider, type UseMutationResult } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery, type UseMutationResult } from '@tanstack/react-query';
 
 type Hooks = typeof import('./queries.ts');
 
@@ -60,4 +60,41 @@ test('every change has its list read again when no answer to it came', async () 
     client.clear();
   }
   assert.deepEqual(stale, []);
+});
+
+// The read was sent before the change, and the library takes its landing for the one asked for after it.
+test('every change made while its list is first read is in the list once that landed', async () => {
+  const missed: string[] = [];
+  for (const [name, list, variables = inSession] of CASES) {
+    const client = new QueryClient({ defaultOptions: { queries: { gcTime: 1_000 }, mutations: { gcTime: 1_000 } } });
+    let rows = ['before'];
+    const out: Array<() => void> = [];
+    const queryFn = () => {
+      const asked = rows;
+      return new Promise<string[]>(resolve => out.push(() => resolve(asked)));
+    };
+    const queryKey = list(hooks.queryKeys);
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const useIt = hooks[name] as unknown as (pluginId: string) => UseMutationResult<unknown, Error, unknown>;
+    const { result, unmount } = rtl.renderHook(
+      () => {
+        useQuery({ queryKey, queryFn, staleTime: 30_000 });
+        return useIt('p1');
+      },
+      { wrapper },
+    );
+    rows = ['after'];
+    await rtl.act(() => assert.rejects(result.current.mutateAsync(variables), /did not answer in time/));
+    while (out.length) {
+      await rtl.act(async () => {
+        out.shift()!();
+        await new Promise(resolve => setTimeout(resolve));
+      });
+    }
+    // Read from the cache: the page is told of it a moment later, how much later is up to the machine.
+    if (client.getQueryData<string[]>(queryKey)?.[0] !== 'after') missed.push(name);
+    unmount();
+    client.clear();
+  }
+  assert.deepEqual(missed, []);
 });

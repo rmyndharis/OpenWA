@@ -5210,6 +5210,31 @@ describe('BaileysAdapter inbound fan-out', () => {
     });
   });
 
+  it('EDIT protocolMessage: says that an edited business message has the file in its header', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
+    const baileys = jest.requireMock('@whiskeysockets/baileys') as { getContentType: jest.Mock };
+    baileys.getContentType.mockReturnValueOnce('protocolMessage').mockReturnValueOnce('interactiveMessage');
+    const onMessageEdited = jest.fn();
+    await newAdapter().initialize({ onMessageEdited });
+    const editedMessage = {
+      interactiveMessage: { header: { documentMessage: { fileName: 'invoice.pdf' } }, body: { text: 'Paid' } },
+    };
+
+    fakeSock.fire('messages.upsert', {
+      type: 'notify',
+      messages: [
+        {
+          key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'PROTO_EDIT_PROMPT' },
+          message: { protocolMessage: { key: { id: 'ORIGINAL_MSG_ID' }, type: 14, editedMessage } },
+          messageTimestamp: 1700000035,
+        },
+      ],
+    });
+    await new Promise(r => setImmediate(r));
+
+    expect(firstEditedMessage(onMessageEdited)).toMatchObject({ type: 'text', body: 'Paid', hasMedia: true });
+  });
+
   it.each(['imageMessage', 'instantImageMessage'])('EDIT protocolMessage: reads the caption of an %s', async kind => {
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
     const baileys = jest.requireMock('@whiskeysockets/baileys') as { getContentType: jest.Mock };

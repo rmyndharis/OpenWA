@@ -1,4 +1,5 @@
 import type { ChatMessage, EngineHistoryMessage, MessageType } from '../services/api';
+import { mediaKindFromMime, type BulkMediaKind } from './bulkMedia.ts';
 import { MENTION_CLOSE, MENTION_OPEN } from './messageFormatter.ts';
 
 export type { EngineHistoryMessage };
@@ -184,6 +185,30 @@ export function mergeChatMessages(db: ChatMessageView[], history: ChatMessageVie
 export const MEDIA_PAYLOAD_CACHE_LIMIT = 100;
 
 /**
+ * What the file of a message is drawn as. The type of the message says so, but for a text or a product with a file above
+ * it, whose own kind does.
+ */
+export function fileKindOf({ type, metadata }: Pick<ChatMessageView, 'type' | 'metadata'>): BulkMediaKind {
+  switch (type) {
+    case 'image':
+    case 'sticker':
+      return 'image';
+    case 'audio':
+    case 'voice':
+      return 'audio';
+    case 'video':
+    case 'document':
+      return type;
+    default: {
+      const mimetype = metadata?.media?.mimetype ?? '';
+      const kind = mediaKindFromMime(mimetype);
+      // A picture some browsers do not draw is worth more as a document, which saves it.
+      return kind === 'image' && !/^image\/(jpe?g|png|gif|webp)\b/i.test(mimetype) ? 'document' : kind;
+    }
+  }
+}
+
+/**
  * Enforce MEDIA_PAYLOAD_CACHE_LIMIT on an ascending message list, stripping the oldest payloads
  * first. Returns the input array untouched when already under the cap (stable reference — no
  * downstream re-render), otherwise a new array; entries are copied, never mutated.
@@ -193,10 +218,7 @@ export function capMediaPayloads(list: ChatMessageView[], keep = MEDIA_PAYLOAD_C
   const retainsMedia = (message: ChatMessageView): boolean => {
     const media = message.metadata?.media;
     // An archived marker previews only while its copy exists (mediaPath, as ChatThread checks); retention nulls it.
-    return Boolean(
-      media?.data ||
-      (media?.archived && message.mediaPath && HISTORY_MEDIA_TYPES.has(message.type) && message.type !== 'document'),
-    );
+    return Boolean(media?.data || (media?.archived && message.mediaPath && fileKindOf(message) !== 'document'));
   };
   for (const m of list) if (retainsMedia(m)) payloadCount++;
   if (payloadCount <= keep) return list;

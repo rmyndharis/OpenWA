@@ -18,6 +18,7 @@ import {
   chatOf,
   endsOf,
   hasAiMark,
+  hasFile,
   isMarkOfOwnAgent,
   mapContactFields,
   mapWwebjsMessageType,
@@ -25,7 +26,12 @@ import {
   type RawMessageFields,
   wwebjsBody,
 } from './message-mapper';
-import { extractWwebjsCall, plannedInboundDownload, wwebjsAckToDeliveryStatus } from './wwebjs-messaging';
+import {
+  extractWwebjsCall,
+  plannedInboundDownload,
+  wwebjsAckToDeliveryStatus,
+  wwebjsLocation,
+} from './wwebjs-messaging';
 import { admitInboundSafely, inboundMediaTimeoutMs, withInboundDownloadTimeout } from './inbound-media-cap';
 import { type WwebjsEngineHost, ownEdits } from './wwebjs-host';
 import { inboundLatenessReporter } from './wwebjs-inbound-lateness';
@@ -132,7 +138,7 @@ export function isNotice(msg: WwebjsEntryProbe, logger?: WwebjsDropLogger): bool
 export function isUnlistedContentless(msg: WwebjsEntryProbe, logger?: WwebjsDropLogger): boolean {
   if (msg._data?.viewMode === 'SCHEDULED_MESSAGE') return true;
   const hidden = msg._data?.viewMode === 'HIDDEN';
-  if ((Boolean(wwebjsBody(msg)) || Boolean(msg.hasMedia)) && !(hidden && msg.type === 'interactive_response')) {
+  if ((Boolean(wwebjsBody(msg)) || hasFile(msg)) && !(hidden && msg.type === 'interactive_response')) {
     return false;
   }
   const kind = mapWwebjsMessageType(msg.type);
@@ -384,7 +390,7 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
       // the base builder is sync and carries none, so a phone-sent image would otherwise persist
       // and render as a bare 📎 marker even though the media is downloadable right here. Not for an own
       // status post: the echo consumer drops those, so the download would only hold a limiter slot.
-      if (msg.hasMedia && !incomingMessage.isStatusBroadcast) {
+      if (hasFile(msg) && !incomingMessage.isStatusBroadcast) {
         try {
           incomingMessage.media = await host.capInboundMediaFor(msg, undefined, ticket);
         } catch (error) {
@@ -568,7 +574,7 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
       // only texts and captions: the body attribute of a photo, video or document holds a thumbnail WhatsApp Web may
       // replace. Any other change is no edit.
       const text = wwebjsBody(message);
-      const captioned = message.hasMedia || (PICTURE_BODY_TYPES.has(message.type) && text);
+      const captioned = hasFile(message) || (PICTURE_BODY_TYPES.has(message.type) && text);
       if ((message.type !== MessageTypes.TEXT && !captioned) || String(newBody ?? '') !== text) {
         host.logger.debug('Ignoring a message_edit that is no edit of a text or caption', {
           msgId: message.id?._serialized,
@@ -580,7 +586,7 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
       // occurrence time for ordering multiple edits, so stamp the edit at receipt and project the
       // otherwise-normal message fields through the same adapter mapper used by inbound messages.
       const base = buildIncomingMessageBase({ ...message, timestamp: Math.floor(Date.now() / 1000) });
-      const payload: EditedMessage = buildEditedMessage(base, Boolean(message.hasMedia));
+      const payload: EditedMessage = buildEditedMessage(base, hasFile(message));
       if (isDecryption(payload)) {
         host.logger.debug('Ignoring the message_edit of a message decrypted in place', { msgId: payload.messageId });
         return;
@@ -623,15 +629,8 @@ function lookupWithin<T>(host: WwebjsEngineHost, msgId: string, what: string, ca
 
 /** The coordinates of a location and the detail of a call log, which the synchronous base leaves out. */
 function addLocationAndCall(msg: Message, message: IncomingMessage): void {
-  if (msg.type === MessageTypes.LOCATION && msg.location) {
-    message.location = {
-      latitude: Number(msg.location.latitude),
-      longitude: Number(msg.location.longitude),
-      description: msg.location.description || undefined,
-      address: msg.location.address || undefined,
-      url: msg.location.url || undefined,
-    };
-  }
+  const location = wwebjsLocation(msg);
+  if (location) message.location = location;
   // Surface call-log detail on the live path too (getChatHistory already does this), so a missed/
   // video incoming call renders a labeled bubble instead of a generic "Call".
   const call = extractWwebjsCall(msg);
@@ -698,7 +697,7 @@ async function handleIncoming(
     addLocationAndCall(msg, incomingMessage);
 
     // Handle media
-    if (msg.hasMedia) {
+    if (hasFile(msg)) {
       try {
         const capped = await host.capInboundMediaFor(msg, undefined, ticket);
         if (capped) incomingMessage.media = capped;

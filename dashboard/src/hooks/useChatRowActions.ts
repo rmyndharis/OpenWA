@@ -13,6 +13,7 @@ import {
 import { isUncertainSendOutcome } from '../utils/composerSend';
 import { chatTitle } from '../utils/formatPhone';
 import { CHAT_FLAGS_CHANNEL, chatFlagsChange, readChatFlagsChange } from '../utils/messageAlerts';
+import { readAgain } from '../utils/readAgain';
 import type { ChatRowActions } from '../components/chats/chatActionItems';
 import type { MuteDuration } from '../components/chats/ChatDialogs';
 import { useToastActions } from './useToast';
@@ -168,7 +169,7 @@ export function useChatRowActions({
     showErrorToast(t(key), err instanceof Error ? err.message : undefined);
     if (!isUncertainSendOutcome(err)) return;
     if (stillOn(sessionId)) void loadChats(sessionId, { background: true });
-    if (also) void queryClient.invalidateQueries({ queryKey: also });
+    if (also) void readAgain(queryClient, also);
   };
 
   // A change to a chat reaches the rows on screen when its session is selected, else the list kept for that session's
@@ -322,7 +323,7 @@ export function useChatRowActions({
     try {
       expectSuccess(await contactApi.upsert(sessionId, contactId, firstName, lastName || undefined));
       showSuccessToast(t('chats.rowActions.contactSaved'));
-      void queryClient.invalidateQueries({ queryKey: ['contacts', sessionId] });
+      void readAgain(queryClient, ['contacts', sessionId]);
       renameChat(sessionId, chat.id, [firstName, lastName].filter(Boolean).join(' '));
       setContactDialogChat(open => (open === chat ? null : open));
     } catch (err) {
@@ -340,7 +341,7 @@ export function useChatRowActions({
       .then(expectSuccess)
       .then(() => {
         showSuccessToast(t('chats.rowActions.unblocked', { name: chatTitle(chat) }));
-        return queryClient.invalidateQueries({ queryKey: ['contacts-blocked', sessionId] });
+        return readAgain(queryClient, ['contacts-blocked', sessionId]);
       })
       .catch(failWith('chats.rowActions.blockFailed', sessionId, ['contacts-blocked', sessionId]));
   };
@@ -391,7 +392,7 @@ export function useChatRowActions({
       } else if (kind === 'block') {
         expectSuccess(await contactApi.block(sessionId, chat.id));
         showSuccessToast(t('chats.rowActions.blocked', { name }));
-        await queryClient.invalidateQueries({ queryKey: ['contacts-blocked', sessionId] });
+        await readAgain(queryClient, ['contacts-blocked', sessionId]);
       } else if (kind === 'clear') {
         expectSuccess(await sessionApi.clearChatMessages(sessionId, chat.id));
         showSuccessToast(t('chats.rowActions.cleared', { name }));
