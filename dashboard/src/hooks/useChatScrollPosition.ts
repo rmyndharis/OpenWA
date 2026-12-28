@@ -458,10 +458,12 @@ export function useChatScrollPosition(
       // A container that grew clamps a thread at its bottom, and a layout later in the same commit can make it
       // shorter again: the event of that clamp comes before the observer's report, and reads as the reader having
       // left the bottom. The box is looked at first, so the thread is back at its bottom and the event is ours.
+      const told = el.scrollTop;
       followBox(el);
-      // Any event ends the marker's use: a reader who lands on the same offset later is the reader.
+      // Any event ends the marker's use: a reader who lands on the same offset later is the reader. Where the thread was
+      // moved just now, that has its own event still to come.
       const ours = el.scrollTop === programmaticTopRef.current;
-      programmaticTopRef.current = null;
+      if (el.scrollTop === told) programmaticTopRef.current = null;
       if (ours) return;
       const atBottom = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
       // Near the end an image that got lower, as one whose download breaks off, takes the reader to the new bottom. That

@@ -1634,7 +1634,8 @@ function installObserver(t: Thread): { draw: () => void; watched: () => number; 
       for (const { report, heights } of observers) {
         const changed: Array<{ target: Element }> = [];
         for (const [target, height] of heights) {
-          const now = target.isConnected ? target.getBoundingClientRect().height : 0;
+          // No test changes both by as much, and jsdom gives an image no width.
+          const now = target.isConnected ? target.getBoundingClientRect().height + target.clientWidth : 0;
           if (now === height) continue;
           heights.set(target, now);
           changed.unshift({ target });
@@ -3506,6 +3507,48 @@ for (const reopened of [false, true]) {
       assert.equal(el.scrollTop, 1000);
     } finally {
       restore();
+    }
+  });
+}
+
+// The panel beside the chat makes its room narrower and its text longer. When that closes, the thread is shorter and the
+// browser moves a reader near the end to the new one: where they are put back from there has its own event a frame later.
+for (const reopened of [false, true]) {
+  test(`${reopened ? 'the place in a chat opened again' : 'a found message'} near the end is kept as the panel beside it opens, closes and opens again`, () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const t: Thread = { rows: textRows('a', 46), top: 0 };
+    const restore = installRows(t);
+    const browser = installObserver(t);
+    try {
+      const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      browser.draw();
+      fireEvent.scroll(el);
+      if (reopened) {
+        readerScrollsTo(el, 4150);
+        comeBack(t, rerender, t.rows);
+        browser.draw();
+      } else {
+        pageGoesTo(t, 'a43');
+        fireEvent.scroll(el);
+      }
+      assert.equal(el.scrollTop, 4150);
+      for (const [panel, width, h] of [
+        ['open', 300, 150],
+        ['closed', 500, 100],
+        ['open again', 300, 150],
+        ['closed again', 500, 100],
+      ] as const) {
+        t.rows = t.rows.map(r => ({ ...r, h }));
+        Object.defineProperty(el, 'clientWidth', { configurable: true, value: width });
+        browser.draw();
+        fireEvent.scroll(el);
+        assert.equal(el.scrollTop, reopened ? 41 * h + 50 : 43 * h - 150, `they are moved with the panel ${panel}`);
+      }
+    } finally {
+      restore();
+      browser.restore();
     }
   });
 }
