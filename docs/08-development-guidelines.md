@@ -566,6 +566,7 @@ HTTP code with no filter involved:
 | `EngineTransportError`                                                                                              | `ServiceUnavailableException`  | 503    |
 | `ChatLabelsUnsupportedError`                                                                                        | `UnprocessableEntityException` | 422    |
 | `CallNotFoundError` / `ChannelNotFoundError` / `GroupNotFoundError` / `LabelNotFoundError` / `MessageNotFoundError` | `NotFoundException`            | 404    |
+| `MessageMediaGoneError`                                                                                             | `NotFoundException`            | 404    |
 | `InvalidInviteCodeError` / `RecipientUnreachableError`                                                              | `BadRequestException`          | 400    |
 | `EnginePageError`                                                                                                   | `InternalServerErrorException` | 500    |
 | `RecipientLookupUnansweredError`                                                                                    | `EnginePageError`              | 500    |

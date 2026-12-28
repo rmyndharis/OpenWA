@@ -73,6 +73,16 @@ test('a focusable badge that switches its outline off draws one on keyboard focu
   }
 });
 
+// A scrollbar the page draws is a fill as well: without its thumb a list cut between two rows looks like a whole one.
+const THUMBS = [
+  ['pages/MessageTester.css', '.message-tester .batch-results::-webkit-scrollbar-thumb', 'the results of a bulk send'],
+];
+
+test('a list that draws its own scrollbar keeps the thumb in forced colours', () => {
+  for (const [file, selector, what] of THUMBS)
+    assert.equal(forced(file, [selector], 'background'), 'CanvasText', `${what} no longer show that they go on`);
+});
+
 // A state that differs from its peers by a fill, a colour or a shadow alone looks the same as they do. A font weight, a
 // text decoration, an outline or a border width survive the mode, and so does a mark of its own (a word, an icon, a
 // native control), which is what the entries below have instead.
@@ -209,4 +219,12 @@ test('every filled button draws a border in forced colours', () => {
       topLevel.some(({ selector }) => selector === key),
       `no rule for ${key}: drop this entry`,
     );
+});
+
+// The mode paints a scrollbar part like any other box: a thumb that is a fill alone is the page colour on the page colour.
+test('every scrollbar thumb a stylesheet paints takes a system colour in forced colours', () => {
+  const thumbs = topLevel.filter(({ selector }) => selector.endsWith('::-webkit-scrollbar-thumb'));
+  assert.ok(thumbs.length >= 2, `the scan saw only ${thumbs.length} scrollbar thumbs`);
+  const offenders = thumbs.filter(({ file, selector }) => forced(file, [selector], 'background') !== 'CanvasText');
+  assert.deepEqual(unique(offenders.map(({ file, selector }) => `${file}: ${selector}`)), []);
 });

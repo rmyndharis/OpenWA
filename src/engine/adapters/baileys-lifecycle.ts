@@ -886,6 +886,8 @@ export class BaileysLifecycle {
           if (key.fromMe && stored.key.fromMe !== true) {
             return undefined;
           }
+          // The store keeps the message as JSON, where the library's encoder takes the name of an enum value for 0.
+          const message = stored.message ? b.proto.Message.fromObject(stored.message) : undefined;
           // An RSVP to an event this account posted in a 1:1 chat names the event by its key as the guest
           // sees it, so its remoteJid is this account. Baileys 7.1 rewrites that key to our side, but one left as
           // the guest wrote it is asked for so: our own 1:1 message asked for under our own jid is that same chat.
@@ -898,7 +900,7 @@ export class BaileysLifecycle {
             chatKind(stored.key.remoteJid ?? '') === 'individual' &&
             [me?.id, me?.lid].some(own => !!own && bare(own) === asked);
           if (askedByGuest) {
-            return stored.message ?? undefined;
+            return message;
           }
           const neutral = (jid: string): string => this.host.toNeutralJid(jid);
           const chat = keyChatIds(stored.key);
@@ -918,7 +920,7 @@ export class BaileysLifecycle {
               return undefined;
             }
           }
-          return stored.message ?? undefined;
+          return message;
         },
         // Every group send needs the group's participant list, and without this Baileys queries it for each
         // message. Read through the cache, on a miss with the same query Baileys would have made; a failure

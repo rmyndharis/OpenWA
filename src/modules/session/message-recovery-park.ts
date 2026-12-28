@@ -15,7 +15,7 @@ import { LoggerService } from '../../common/services/logger.service';
 import { isUniqueViolation } from '../../common/utils/db-errors';
 import { ackStatusTransitionFrom } from '../message/message-status.util';
 import { handsBackInbound } from '../../engine/interfaces/inbound-redelivery';
-import { userPart } from '../../engine/identity/wa-id';
+import { messageIdWithoutChat, userPart } from '../../engine/identity/wa-id';
 import { IncomingMessage, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 import {
   ParkedChange,
@@ -46,7 +46,12 @@ import {
   type KeptInboundSteps,
   type ReceivedRowSteps,
 } from './received-row';
-import { mutationTargetsForeignRowPersisted, type MutationSource } from './message-mutation-guard';
+import {
+  mutationTargetsForeignRow,
+  mutationTargetsForeignRowPersisted,
+  type MutationSource,
+} from './message-mutation-guard';
+import { revokeSourceFor } from './message-row-judgement';
 import type { StoredRowVerdict } from './message-mutation-projector';
 import { StatusInboundProjector } from './status-inbound-projector';
 import {
@@ -54,15 +59,23 @@ import {
   KEPT_INBOUND_LOSS,
   PARKED_CHANGES_SHUTDOWN_PASS_MS,
   PARKED_VARIANTS_MAX,
-  outboxPredicateFor,
   persistedRow,
   refOfSource,
   unlinkedAt,
   type ForwardEcho,
+  type InsertOutcome,
 } from './message-projector-types';
 
 /** Whether a record holds a received status, or its poster's delete of it: the session's own, not the engine's. */
 const isStory = (kept: KeptInbound): boolean => kept.kind === 'story' || kept.kind === 'story-removal';
+
+/**
+ * What the changes kept of a message are found by, whichever of its ids they name: a whatsapp-web.js id names the chat,
+ * which moves from the phone number to the lid. The copies of a list message share it, one in the chat of each
+ * recipient.
+ */
+const messageKey = (sessionId: string, waMessageId: string): string =>
+  `${sessionId}:${messageIdWithoutChat(waMessageId)}`;
 
 /** Late-bound collaborator operations invoked by recovery passes and parked-change replay. */
 export interface RecoveryParkRuntime {
@@ -70,6 +83,7 @@ export interface RecoveryParkRuntime {
   revokeCopies(sessionId: string, waMessageId: string, slot: RevokeSlot, verdict?: StoredRowVerdict): Promise<void>;
   advanceKeptAcks(sessionId: string, waMessageId: string, slot: AckSlot): Promise<void>;
   writeEdit(sessionId: string, waMessageId: string, slot: EditSlot, announce: boolean): Promise<unknown>;
+  changeCopies(sessionId: string, waMessageId: string, body: string, source: MutationSource): Promise<void>;
   storeReactions(
     sessionId: string,
     waMessageId: string,
@@ -78,6 +92,11 @@ export interface RecoveryParkRuntime {
     own?: OwnRow,
   ): Promise<void>;
   replaceForwardPlaceholderOnce(sessionId: string, echo: ForwardEcho, source: MutationSource): Promise<void>;
+  takeOverRequestedRow(
+    sessionId: string,
+    delivered: Message,
+    claim: MutationSource,
+  ): Promise<InsertOutcome | undefined>;
   storeHistory(sessionId: string, messages: IncomingMessage[], isLive: () => boolean): Promise<IncomingMessage[]>;
   enqueueMessageMutation(sessionId: string, waMessageId: string, work: () => Promise<void>): void;
   getChatMediaArchive(): ChatMediaArchiveService | undefined;
@@ -88,14 +107,17 @@ export interface RecoveryParkRuntime {
  * history batches, and message changes (revokes, edits, reactions, acks).
  */
 export class MessageRecoveryPark {
-  // The records kept for each message, oldest first: more than one when the claims of its kept changes disagree.
+  // The records kept for each message (see messageKey), oldest first: more than one when the claims of its kept changes
+  // disagree or name it by another id.
   private readonly parkedFor = new Map<string, ParkedChange[]>();
   // The changes of each message being parked now: they hold its deliveries as kept ones do until their records are final.
   private readonly parking = new Map<string, ChangeSlots[]>();
-  // Serializes keepChange and settleParked per message so concurrent callers (such as off-chain acks and on-chain
-  // revokes) cannot interleave across claimsAgree awaits and mix slots into one ParkedChange.
+  // Serializes keepChange and settleParked per message, whichever of its ids they name, so concurrent callers (such as
+  // off-chain acks and on-chain revokes) cannot interleave across claimsAgree awaits and mix slots into one
+  // ParkedChange.
   private readonly parkChains = new Map<string, Promise<void>>();
   private parkSeq = 0;
+  private lastPass = false;
 
   // How many kept history batches hold each message, by session and message id: a change of one waits for its row.
   private readonly historyRows = new Map<string, number>();
@@ -103,7 +125,8 @@ export class MessageRecoveryPark {
   private historySeq = 0;
 
   private readonly parkSteps: ParkedChangeSteps = {
-    outbox: change => this.parkedOutboxSteps(change),
+    // On the message's chain too: a newer change must not come between the read of a delivery and its write.
+    outbox: change => this.onChain(change.sessionId, change.waMessageId, () => this.parkedOutboxSteps(change)),
     pending: change =>
       this.rowPending(change.sessionId, change.waMessageId) ||
       (change.deferred === true &&
@@ -189,10 +212,7 @@ export class MessageRecoveryPark {
       // A copy waits for its row and the changes kept of its message, and is written blank when the row says revoked:
       // a revoke that landed while it was kept found no copy to clear, and its mark did not outlive a restart.
       const { sessionId, messageId } = kept;
-      // The message's own records, as holdCopies reads them: each change record is kept under a key of its own.
-      const key = `${sessionId}:${messageId}`;
-      if (this.rowPending(sessionId, messageId) || this.parkedFor.get(key)?.length || this.parking.has(key))
-        return false;
+      if (this.rowPending(sessionId, messageId) || this.changePending(sessionId, messageId)) return false;
       const revoked = await this.messageRepository.exists({
         where: { sessionId, waMessageId: messageId, type: 'revoked' },
       });
@@ -347,6 +367,12 @@ export class MessageRecoveryPark {
       this.recovery.get('receive', receivedRowKey(sessionId, waMessageId)) !== undefined ||
       this.historyRows.has(`${sessionId}:${waMessageId}`)
     );
+  }
+
+  /** Whether a change of a message is kept to be written, under a record of its own. */
+  changePending(sessionId: string, waMessageId: string): boolean {
+    const key = messageKey(sessionId, waMessageId);
+    return Boolean(this.parkedFor.get(key)?.length) || this.parking.has(key);
   }
 
   /**
@@ -552,8 +578,9 @@ export class MessageRecoveryPark {
 
   /**
    * One more try of a kept received row: inserted under the same dedup oracle as a live insert, so a row another
-   * writer stored meanwhile (a re-delivery, a commit that landed before its error) ends it with nothing written, and
-   * `message:persisted` runs once for the row that lands. Throws while the database refuses it.
+   * writer stored meanwhile (a re-delivery, a commit that landed before its error) ends it with nothing written, unless
+   * a request for the file of the message wrote that row, which takes this one's content. `message:persisted` runs once
+   * for the row that lands. Throws while the database refuses it.
    */
   private async storeReceivedRow(record: ReceivedRow): Promise<boolean> {
     const { sessionId, direction } = record;
@@ -579,16 +606,33 @@ export class MessageRecoveryPark {
         result.generatedMaps?.[0] ?? {},
       );
     } catch (error) {
-      if (isUniqueViolation(error)) return true;
-      throw error;
+      if (!isUniqueViolation(error)) throw error;
+      stored = this.messageRepository.create(row as Partial<Message>);
+      const claim: MutationSource = { ...revokeSourceFor(stored.engineRef ?? stored), kind: 'edit' };
+      const outcome = await this.runtime.takeOverRequestedRow(sessionId, stored, claim);
+      if (outcome?.landed === 'failed') throw outcome.error;
+      if (outcome?.landed !== 'yes') return true;
     }
-    void this.hookManager
-      .execute(
-        'message:persisted',
-        { sessionId, message: persistedRow(stored) },
-        { sessionId, source: 'SessionService' },
-      )
-      .catch(() => undefined);
+    const handOver = (message: Message): void =>
+      void this.hookManager
+        .execute(
+          'message:persisted',
+          { sessionId, message: persistedRow(message) },
+          { sessionId, source: 'SessionService' },
+        )
+        .catch(() => undefined);
+    // At shutdown the plugins may not wait for another read, and the engines that change a row are gone.
+    if (this.lastPass) handOver(stored);
+    else {
+      // As the row stands, and in the message's turn: a change that reached it since the insert has been handed over
+      // already, and one that comes during the read is handed over after it. Not waited for: a request for the file of
+      // the message can hold the turn.
+      this.runtime.enqueueMessageMutation(sessionId, stored.waMessageId ?? stored.id, async () => {
+        const current = await this.messageRepository.findOneBy({ id: stored.id }).catch(() => stored);
+        // Gone when its session or its chat was removed since.
+        if (current) handOver(current);
+      });
+    }
     if (direction === 'incoming' || this.configService?.get<boolean>('chatMedia.archiveOutbound', false) === true) {
       void this.runtime
         .getChatMediaArchive()
@@ -604,12 +648,13 @@ export class MessageRecoveryPark {
    * logged (`message_change_lost` for a change).
    */
   settleParkedChanges(budgetMs = PARKED_CHANGES_SHUTDOWN_PASS_MS): Promise<void> {
+    this.lastPass = true;
     // The kept webhook dispatches get their own pass, in the delivery service's shutdown drain. A chat removal tried
     // past this pass would count the database closing under it against itself.
     return this.recovery.drain(budgetMs, ['session', 'send', 'receive', 'history', 'change', 'purge', 'spelling']);
   }
 
-  /** Run the kept changes now: a test's clock, and the shutdown pass, do not wait for the timer. */
+  /** Run the kept changes now: a test's clock, and a request that finds the database back, do not wait for the timer. */
   retryParkedChanges(): Promise<void> {
     return this.recovery.flush();
   }
@@ -629,7 +674,7 @@ export class MessageRecoveryPark {
     engine = this.engines.get(sessionId),
   ): Promise<void> {
     if (!waMessageId || !slotNames(slots).length) return;
-    const key = `${sessionId}:${waMessageId}`;
+    const key = messageKey(sessionId, waMessageId);
     const parking = this.parking.get(key) ?? [];
     this.parking.set(key, parking);
     parking.push(slots);
@@ -647,7 +692,7 @@ export class MessageRecoveryPark {
 
   /** Serialize park mutations for one message across async claim checks so revoke and content slots never mix. */
   private serializePark(sessionId: string, waMessageId: string, work: () => Promise<void>): Promise<void> {
-    const chainKey = `${sessionId}\u0000${waMessageId}`;
+    const chainKey = messageKey(sessionId, waMessageId);
     const prior = this.parkChains.get(chainKey) ?? Promise.resolve();
     const run = prior.catch(() => undefined).then(work);
     const tail = run.catch(() => undefined);
@@ -668,8 +713,10 @@ export class MessageRecoveryPark {
     error: unknown,
     engine: IWhatsAppEngine | undefined,
   ): Promise<void> {
-    const key = `${sessionId}:${waMessageId}`;
+    const key = messageKey(sessionId, waMessageId);
     const records = this.parkedFor.get(key) ?? [];
+    // A change shares a record only with those of its own id: a message can have a row under each.
+    const own = (): ParkedChange[] => records.filter(record => record.waMessageId === waMessageId);
     const touched = new Set<ParkedChange>();
     // A revoke never shares a record with content: the bounds may then give up the content, never the revoke.
     const content = (record: ParkedChange): boolean =>
@@ -685,15 +732,15 @@ export class MessageRecoveryPark {
       kind: string,
       sender?: string,
     ): Promise<{ record: ParkedChange; agrees: boolean; created: boolean }> => {
-      for (const record of [...records]) {
+      for (const record of own()) {
         if (!records.includes(record)) continue;
         const kept = keptOf(record);
         if (kept !== false && (await this.claimsAgree(kept, by)) && records.includes(record)) {
           return { record, agrees: true, created: false };
         }
       }
-      this.boundVariants(records, keptOf, kind, sender);
-      const free = records.find(
+      this.boundVariants(own(), keptOf, kind, sender);
+      const free = own().find(
         record => keptOf(record) === false && (kind === 'revoke' ? !content(record) : !record.slots.revoke),
       );
       if (free) return { record: free, agrees: false, created: false };
@@ -703,14 +750,14 @@ export class MessageRecoveryPark {
         engine,
         Date.now(),
         this.parkSteps,
-        `${key}#${++this.parkSeq}`,
+        `${sessionId}:${waMessageId}#${++this.parkSeq}`,
       );
       return { record, agrees: false, created: true };
     };
     if (slots.revoke) {
       const by = slots.revoke.judge ?? slots.revoke.source;
       // What it supersedes goes now, as for a revoke that lands: an edit or a reaction whose claim agrees with it.
-      await this.supersedeKept(records, { revoke: slots.revoke });
+      await this.supersedeKept(records, waMessageId, { revoke: slots.revoke });
       const { record, agrees, created } = await recordFor(
         r => (r.slots.revoke ? (r.slots.revoke.judge ?? r.slots.revoke.source) : false),
         by,
@@ -723,7 +770,7 @@ export class MessageRecoveryPark {
     }
     // A revoke kept whose claim agrees with an edit or a reaction wins over it: such a change is not kept beside it.
     const revoked = async (by: MutationSource | undefined): Promise<boolean> => {
-      for (const record of [...records]) {
+      for (const record of own()) {
         if (!records.includes(record)) continue;
         const { revoke } = record.slots;
         if (revoke && (await this.claimsAgree(revoke.judge ?? revoke.source, by)) && records.includes(record)) {
@@ -787,6 +834,8 @@ export class MessageRecoveryPark {
     if (records.length) this.parkedFor.set(key, records);
     else this.parkedFor.delete(key);
     for (const record of parked) this.recovery.park(record.key, record);
+    // Tried after this one, an older change kept under the other id would win.
+    await this.supersedeKept(records, waMessageId, slots, true);
   }
 
   /** A change the journal kept across a restart, back among the message's records and holding its deliveries. */
@@ -798,7 +847,7 @@ export class MessageRecoveryPark {
     Object.assign(record.slots, slots);
     record.restored = true;
     record.measure();
-    const message = `${sessionId}:${waMessageId}`;
+    const message = messageKey(sessionId, waMessageId);
     this.parkedFor.set(message, [...(this.parkedFor.get(message) ?? []), record]);
     const seq = Number(key.slice(key.lastIndexOf('#') + 1));
     if (Number.isInteger(seq)) this.parkSeq = Math.max(this.parkSeq, seq);
@@ -806,11 +855,28 @@ export class MessageRecoveryPark {
     return record;
   }
 
+  private readonly resolveLid = (jid: string): Promise<string | null> =>
+    this.lidMappingStore?.findPhoneForLid(jid) ?? Promise.resolve(null);
+
   /** Whether a change claimed by `by` agrees with one kept under `kept`: no claim, or one the rule does not prove foreign. */
   private async claimsAgree(kept: MutationSource | undefined, by: MutationSource | undefined): Promise<boolean> {
     if (!kept || !by) return true;
-    const resolveLid = this.lidMappingStore ? (jid: string) => this.lidMappingStore!.findPhoneForLid(jid) : undefined;
-    return (await mutationTargetsForeignRowPersisted(refOfSource(kept), by, resolveLid)) === null;
+    return (await mutationTargetsForeignRowPersisted(refOfSource(kept), by, this.resolveLid)) === null;
+  }
+
+  /**
+   * Whether a change of `waMessageId` claimed by `by` agrees with one `record` keeps under `kept` (see claimsAgree).
+   * Under another id, only where it names the chat of the kept one itself: the number on file for a lid can be another
+   * contact's, whose copy of a list message is found by the same key.
+   */
+  private async agrees(
+    record: ParkedChange,
+    kept: MutationSource | undefined,
+    waMessageId: string,
+    by: MutationSource | undefined,
+  ): Promise<boolean> {
+    if (record.waMessageId === waMessageId) return this.claimsAgree(kept, by);
+    return Boolean(kept && by) && mutationTargetsForeignRow(refOfSource(kept!), by!) === null;
   }
 
   /** Make room for one more change of a kind whose claim agrees with none kept: the oldest past the bound is lost. */
@@ -856,38 +922,58 @@ export class MessageRecoveryPark {
    * agrees with it, so a change of another chat neither applies nor cancels a kept one. A kept revoke stays.
    */
   async settleParked(sessionId: string, waMessageId: string, landed: ChangeSlots): Promise<void> {
-    const key = `${sessionId}:${waMessageId}`;
-    const chainKey = `${sessionId}\u0000${waMessageId}`;
-    if (!this.parkedFor.get(key)?.length && !this.parking.has(key) && !this.parkChains.has(chainKey)) return;
+    const key = messageKey(sessionId, waMessageId);
+    if (!this.parkedFor.get(key)?.length && !this.parking.has(key) && !this.parkChains.has(key)) return;
     await this.serializePark(sessionId, waMessageId, async () => {
       const records = this.parkedFor.get(key);
       if (!records?.length) return;
-      await this.supersedeKept(records, landed);
+      await this.supersedeKept(records, waMessageId, landed);
       this.holdCopies(sessionId, waMessageId);
     });
   }
 
-  /** Let go of what `landed` supersedes in `records` (see settleParked); a record left empty leaves the queue. */
-  private async supersedeKept(records: ParkedChange[], landed: ChangeSlots): Promise<void> {
+  /**
+   * Let go of what `landed`, a change of `waMessageId`, supersedes in `records` (see settleParked); a record left empty
+   * leaves the queue. An edit or a reaction kept under another id takes what `landed` says instead, as the message can
+   * have a row under each. `elsewhere` looks at those alone, for a change that is kept itself.
+   */
+  private async supersedeKept(
+    records: ParkedChange[],
+    waMessageId: string,
+    landed: ChangeSlots,
+    elsewhere = false,
+  ): Promise<void> {
     const by = landed.revoke?.judge ?? landed.revoke?.source ?? landed.edit?.judge;
     for (const record of [...records]) {
-      if (!records.includes(record)) continue;
+      const other = record.waMessageId !== waMessageId;
+      if (!records.includes(record) || (elsewhere && !other)) continue;
       const kept = record.slots;
-      if ((landed.edit || landed.revoke) && kept.edit && (await this.claimsAgree(kept.edit.judge, by))) {
+      let taken = false;
+      if (
+        (landed.edit || landed.revoke) &&
+        kept.edit &&
+        (await this.agrees(record, kept.edit.judge, waMessageId, by))
+      ) {
         if (!records.includes(record)) continue;
-        delete kept.edit;
+        taken = true;
+        // Its copies and its row are owed the newer text, whatever it wrote of its own.
+        if (other && !landed.revoke)
+          kept.edit = { ...kept.edit, body: landed.edit?.body, outboxSettled: undefined, textChanged: undefined };
+        else delete kept.edit;
       }
       for (const [sender, reaction] of [...(kept.reactions ?? [])]) {
         const landedReaction = landed.reactions?.get(sender);
         if (
           (landedReaction || landed.revoke) &&
-          (await this.claimsAgree(reaction.judge, landedReaction?.judge ?? by))
+          (await this.agrees(record, reaction.judge, waMessageId, landedReaction?.judge ?? by))
         ) {
           if (!records.includes(record)) break;
-          kept.reactions?.delete(sender);
+          taken = true;
+          if (other && landedReaction) kept.reactions?.set(sender, { ...reaction, value: landedReaction.value });
+          else kept.reactions?.delete(sender);
         }
       }
-      if (!records.includes(record)) continue;
+      if (!taken || !records.includes(record)) continue;
       if (kept.reactions && !kept.reactions.size) delete kept.reactions;
       if (record.empty()) this.recovery.settle('change', record.key);
       else {
@@ -902,7 +988,7 @@ export class MessageRecoveryPark {
    * (a revoke, an edit with its text); a reaction or a receipt leaves them as they are.
    */
   private holdCopies(sessionId: string, waMessageId: string): void {
-    const key = `${sessionId}:${waMessageId}`;
+    const key = messageKey(sessionId, waMessageId);
     // A change still being parked holds them too: a record it supersedes may leave before its own is listed.
     const kept = [...(this.parkedFor.get(key) ?? []).map(({ slots }) => slots), ...(this.parking.get(key) ?? [])];
     // A kept revoke holds the message's edit events too, which it withdraws as well.
@@ -916,7 +1002,7 @@ export class MessageRecoveryPark {
 
   /** A kept change left the queue: its deliveries are let go unless another record holds them, and a loss is logged. */
   private releaseParked(change: ParkedChange, reason?: RecoveryLoss): void {
-    const key = `${change.sessionId}:${change.waMessageId}`;
+    const key = messageKey(change.sessionId, change.waMessageId);
     const records = this.parkedFor.get(key) ?? [];
     if (records.includes(change)) records.splice(records.indexOf(change), 1);
     if (!records.length) this.parkedFor.delete(key);
@@ -940,26 +1026,23 @@ export class MessageRecoveryPark {
 
   /**
    * The outbox steps of a kept change, before any kept change writes a row: the delivery copies of a revoked message
-   * are withdrawn and those of an edited one rewritten, judged by their payloads alone (no row is read). The row step
-   * repeats them with what the row says (the chat a handler filed a moved message under).
+   * are withdrawn and those of an edited one rewritten, judged by their payloads alone (the row is asked only for the
+   * id it is stored under). The row step repeats them with what the row says (the chat a handler filed a moved message
+   * under).
    */
   private async parkedOutboxSteps(change: ParkedChange): Promise<void> {
     const { sessionId, waMessageId, slots } = change;
+    const { edit } = slots;
     if (slots.revoke && !slots.revoke.outboxSettled) {
       await this.runtime.revokeCopies(sessionId, waMessageId, slots.revoke);
       slots.revoke.outboxSettled = true;
-    } else if (slots.edit?.body !== undefined && slots.edit.judge && !slots.edit.outboxSettled) {
+    } else if (edit?.body !== undefined && edit.judge && !edit.outboxSettled) {
       const owned = nodeOwnsSession(this.ownership, sessionId)
         ? true
         : await nodeOwnsOrUncontested(this.ownership, sessionId);
       if (!owned) return;
-      await this.webhookService.changeMessageCopies?.(
-        sessionId,
-        waMessageId,
-        { kind: 'rewrite', body: slots.edit.body },
-        outboxPredicateFor(this.lidMappingStore, slots.edit.judge),
-      );
-      slots.edit.outboxSettled = true;
+      await this.runtime.changeCopies(sessionId, waMessageId, edit.body, edit.judge);
+      edit.outboxSettled = true;
     }
   }
 

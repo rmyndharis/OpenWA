@@ -25,6 +25,7 @@ class ChatHistoryMessageDecodeTest {
             + "\"chatId\":\"628@c.us\",\"body\":\"\",\"type\":\"call\",\"timestamp\":1719312000,"
             + "\"fromMe\":false,\"isGroup\":false,\"kind\":\"individual\",\"ephemeralDuration\":604800,"
             + "\"isForwarded\":true,\"forwardingScore\":2,\"hdCopyOf\":\"false_628@c.us_ORIGINAL\","
+            + "\"isAiGenerated\":true,"
             + "\"call\":{\"video\":true,\"missed\":false},"
             + "\"contact\":{\"pushName\":\"Budi\",\"number\":\"628\",\"isMyContact\":true,"
             + "\"verifiedLevel\":0,\"labels\":[\"vip\"]}}";
@@ -35,6 +36,7 @@ class ChatHistoryMessageDecodeTest {
         assertTrue(m.isForwarded());
         assertEquals(2L, m.forwardingScore());
         assertEquals("false_628@c.us_ORIGINAL", m.hdCopyOf());
+        assertTrue(m.isAiGenerated());
         assertNotNull(m.call());
         assertTrue(m.call().video());
         assertFalse(m.call().missed());
@@ -59,6 +61,7 @@ class ChatHistoryMessageDecodeTest {
         assertNull(legacy.poll());
         assertNull(legacy.isForwarded());
         assertNull(legacy.hdCopyOf());
+        assertNull(legacy.isAiGenerated());
     }
 
     @Test
@@ -81,6 +84,7 @@ class ChatHistoryMessageDecodeTest {
         assertNull(m.ephemeralDuration());
         assertNull(m.isForwarded());
         assertNull(m.forwardingScore());
+        assertNull(m.isAiGenerated());
         assertNull(m.font());
         assertNull(m.backgroundColor());
     }

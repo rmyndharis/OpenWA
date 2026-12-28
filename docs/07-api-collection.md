@@ -408,6 +408,16 @@ curl "$BASE/api/sessions/$SESSION_ID/messages/628123456789@c.us/true_62812345678
   -H "X-API-Key: $API_KEY" -o media.bin
 ```
 
+#### POST /api/sessions/:sessionId/messages/:chatId/:messageId/media
+
+Fetch the file of an older message from WhatsApp and store it, after which the `GET` above serves it. Answers
+`{ mimetype, sizeBytes, filename, fetched }`, with `fetched: false` when the file was stored already.
+
+```bash
+curl -X POST "$BASE/api/sessions/$SESSION_ID/messages/628123456789@c.us/true_628123456789@c.us_3EB0ABCD/media" \
+  -H "X-API-Key: $API_KEY"
+```
+
 #### GET /api/sessions/:sessionId/messages/batch/:batchId
 
 Get the status and progress of a bulk batch.

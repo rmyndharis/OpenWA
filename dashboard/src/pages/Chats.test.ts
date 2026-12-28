@@ -274,6 +274,9 @@ const MEDIA_PATH_2 = mediaPathFor(OMITTED_MEDIA_MESSAGE_2.waMessageId as string)
 // of order — the shape in which one fetch's completion can clobber another's state.
 const mediaGates = new Map<string, Promise<void>>();
 
+// Media paths whose file the gateway does not hold: 404, until a POST there has it fetched from WhatsApp.
+const mediaNotStored = new Set<string>();
+
 /** Hold the media response for `path` until the returned release function is called. */
 function holdMedia(path: string): () => void {
   let release!: () => void;
@@ -417,6 +420,11 @@ function installFetchStub(): void {
         });
       return firstPageGate ? firstPageGate.then(firstPage) : Promise.resolve(firstPage());
     }
+    if (mediaNotStored.has(path)) {
+      if (method === 'GET') return Promise.resolve(jsonResponse({ message: 'No media stored for this message' }, 404));
+      mediaNotStored.delete(path);
+      return Promise.resolve(jsonResponse({ mimetype: 'image/jpeg', sizeBytes: 10, fetched: true }));
+    }
     // The media route answers bytes, not JSON — Content-Disposition: attachment.
     if (method === 'GET' && (path === MEDIA_PATH || path === MEDIA_PATH_2)) {
       const bytes = () => new Response(new Blob(['jpeg-bytes']), { status: 200 });
@@ -500,6 +508,8 @@ before(async () => {
   });
   ({ installJsdomGlobals } = await import('../test-helpers/jsdom.ts'));
   await installJsdomGlobals();
+  // jsdom has no layout, and so no scrollIntoView.
+  Element.prototype.scrollIntoView = () => undefined;
   installFetchStub();
   // RoleProvider initializes from sessionStorage; 'admin' makes canWrite true so the composer
   // controls render enabled.
@@ -536,6 +546,7 @@ afterEach(async () => {
   queryClient = undefined;
   // A gate left held would stall the next test's fetch forever.
   mediaGates.clear();
+  mediaNotStored.clear();
   olderPageGate = null;
   sendGate = null;
   firstPageGate = null;
@@ -1237,6 +1248,23 @@ test('Escape dismisses the emoji picker instead of the conversation behind it', 
   await waitFor(() =>
     assert.equal(screen.queryByRole('button', { name: 'Back' }) === null, true, 'the room stayed open'),
   );
+});
+
+test('Escape closes the canned replies and not the conversation behind them', async () => {
+  const { screen, fireEvent } = rtl;
+  resetFetchCalls();
+  renderChats();
+  fireEvent.click(await screen.findByText('Alice'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Canned replies' }));
+  const search = screen.getByRole('textbox', { name: 'Search' });
+  search.focus();
+
+  fireEvent.keyDown(search, { key: 'Escape' });
+  assert.equal(screen.queryAllByRole('textbox', { name: 'Search' }).length, 0, 'the list stayed open');
+  assert.equal(screen.queryAllByRole('button', { name: 'Back' }).length, 1, 'the conversation closed with the list');
+
+  fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' });
+  assert.equal(screen.queryAllByRole('button', { name: 'Back' }).length, 0, 'the next Escape is not the room');
 });
 
 test('the emoji picker yields Escape to a surface layered above it', async () => {
@@ -3777,11 +3805,11 @@ test('changing the UI language keeps the selected session and the open chat', as
  * Asserting the WIRE call, not the label: a placeholder that merely looks clickable would pass a
  * DOM-only check.
  */
-test('an omitted media bubble fetches the bytes from the per-message media route', async () => {
+test('an omitted picture is fetched from the per-message media route by a press, and shows in its bubble', async () => {
   const { screen, fireEvent, within, waitFor } = rtl;
   resetFetchCalls();
 
-  // jsdom implements neither, and the component uses both to hand the blob to a download link.
+  // jsdom implements neither, and the preview uses both.
   const createdUrls: string[] = [];
   const revokedUrls: string[] = [];
   URL.createObjectURL = (): string => {
@@ -3802,13 +3830,44 @@ test('an omitted media bubble fetches the bytes from the per-message media route
   fireEvent.click(placeholder);
 
   await waitFor(() => {
-    assert.equal(countFetchCalls('GET', MEDIA_PATH), 1, 'expected one GET to the per-message media route');
+    const picture = thread.querySelector('[data-wa-message-id="wamid.2"] img.chat-image-media');
+    assert.equal(picture?.getAttribute('src'), 'blob:mock-0', 'the picture did not show');
   });
-  // The object URL is released once the download is handed off, so browsing a media-heavy thread
-  // does not accumulate blobs.
+  assert.equal(countFetchCalls('GET', MEDIA_PATH), 1, 'expected one GET to the per-message media route');
+  // The object URL is released with the thread, so browsing media-heavy chats does not accumulate blobs.
+  assert.deepEqual(revokedUrls, []);
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }));
   await waitFor(() => {
     assert.deepEqual(revokedUrls, createdUrls, 'every object URL created must be revoked');
   });
+});
+
+// The thread stays cached for minutes after its chat was closed, and a new read of it (after a reconnect) leaves the
+// file out of the list as the first one did.
+test('a picture fetched from WhatsApp still shows when its chat is opened again and when its thread is read again', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  resetFetchCalls();
+  mediaNotStored.add(MEDIA_PATH);
+  URL.createObjectURL = (): string => 'blob:fetched';
+  URL.revokeObjectURL = (): void => undefined;
+
+  const { container } = renderChats();
+  const bubble = (selector: string) => container.querySelector(`[data-wa-message-id="wamid.2"] ${selector}`);
+  fireEvent.click(await screen.findByText('Alice'));
+  await waitFor(() => assert.ok(bubble('button.message-media-omitted')));
+  fireEvent.click(bubble('button.message-media-omitted') as HTMLElement);
+  await waitFor(() => assert.ok(bubble('img.chat-image-media'), 'the picture did not show'));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+  await waitFor(() => assert.ok(!container.querySelector('.room-messages')));
+  fireEvent.click(await screen.findByText('Alice'));
+  await waitFor(() => assert.ok(bubble('img.chat-image-media'), 'the bubble is back at its marker'));
+
+  firstPageExtra = [{ ...DB_MESSAGE, id: 'db-gap', waMessageId: 'wamid.gap', body: 'sent during the gap' }];
+  await rtl.act(() => queryClient!.invalidateQueries({ queryKey: ['messages', SESSION.id] }));
+  await screen.findByText('sent during the gap');
+  assert.ok(bubble('img.chat-image-media'), 'the new read of the thread took the picture away');
+  assert.equal(countFetchCalls('POST', MEDIA_PATH), 1);
 });
 
 test('the media viewer saves an image under its file name, not its caption', async () => {
@@ -4042,14 +4101,14 @@ test('two media downloads in flight do not clobber each other', async () => {
     // Settle A while B is still open.
     releaseA();
     await waitFor(() => {
-      assert.equal(createdUrls.length, 1, "A's blob should have been handed to the download link");
+      assert.equal(createdUrls.length, 1, "A's picture should have been shown");
     });
 
-    // B is still fetching, so its button must still be disabled. With a shared slot A's completion
+    // B is still fetching, so its button must still be inert. With a shared slot A's completion
     // cleared it here and B became clickable again mid-download.
     assert.equal(
-      buttonFor(OMITTED_MEDIA_MESSAGE_2.waMessageId as string).disabled,
-      true,
+      buttonFor(OMITTED_MEDIA_MESSAGE_2.waMessageId as string).getAttribute('aria-disabled'),
+      'true',
       "B's download was still open — A settling must not re-enable it",
     );
   } finally {
@@ -4606,6 +4665,208 @@ test('an edit arriving after the newest message was deleted for everyone does no
   );
   assert.ok(!within(room).queryByText('late edit'), 'the edit of a deleted message came back into the thread');
 });
+
+// WhatsApp names the chat of one contact by lid and that of another by phone number. The copies of a message sent to both
+// at once have one id but for that.
+const ANA = '201@lid';
+const ANAS_NUMBER = '15550005555@c.us';
+const BEN = '15550004444@c.us';
+const copyIn = (chatId: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
+  ...DB_MESSAGE,
+  id: `row-${chatId}`,
+  waMessageId: `true_${chatId}_3EB0LIST`,
+  chatId,
+  from: 'me',
+  to: chatId,
+  body: 'our offer',
+  direction: 'outgoing',
+  status: 'sent',
+  ...extra,
+});
+
+function listAnaAndBen(): void {
+  chatsResponder = () =>
+    Promise.resolve(
+      jsonResponse([
+        { ...CHAT, id: ANA, name: 'Ana', lastMessage: 'our offer' },
+        { ...CHAT, id: BEN, name: 'Ben', lastMessage: 'our offer' },
+      ]),
+    );
+}
+
+async function openWith(container: HTMLElement, name: string, rows: ChatMessage[]): Promise<HTMLElement> {
+  const { fireEvent, screen, waitFor } = rtl;
+  firstPageOverride = rows;
+  fireEvent.click(await screen.findByText(name));
+  const thread = container.querySelector('.room-messages') as HTMLElement;
+  await waitFor(() =>
+    assert.ok(
+      thread.querySelector(`[data-wa-message-id="${rows[0].waMessageId}"]`),
+      `the chat of ${name} did not open`,
+    ),
+  );
+  return thread;
+}
+
+const DELETED = { from: 'me', to: ANA, body: '', type: 'revoked', timestamp: 1_700_003_000 };
+const changesOfACopy: Array<[string, Record<string, unknown>, (thread: HTMLElement) => boolean]> = [
+  ['message.ack', { status: 'read', ack: 3 }, t => t.querySelector('.message-status-icon.read') !== null],
+  [
+    'message.reaction',
+    { reaction: '👍', senderId: ANA, reactions: { [ANA]: '👍' } },
+    t => t.querySelector('.message-reactions-badge') !== null,
+  ],
+  ['message.edited', { body: 'our new offer', timestamp: 1 }, t => t.textContent?.includes('our new offer') ?? false],
+  ['message.revoked', DELETED, t => !t.textContent?.includes('our offer')],
+];
+
+for (const [event, data, changed] of changesOfACopy) {
+  test(`${event} of the copy one contact has leaves the copy of another as it was`, async () => {
+    const { waitFor } = rtl;
+    listAnaAndBen();
+    const { container } = renderChats();
+    // Stored before WhatsApp moved the chat to the lid, which the change names.
+    const stored = [copyIn(ANAS_NUMBER)];
+    await openWith(container, 'Ana', stored);
+    assert.equal(changed(await openWith(container, 'Ben', [copyIn(BEN)])), false);
+
+    const id = copyIn(ANA).waMessageId;
+    receiveEvent(event, { id, messageId: id, revokedId: id, chatId: ANA, ...data });
+    await flush();
+    assert.equal(changed(container.querySelector('.room-messages') as HTMLElement), false, 'the other copy changed');
+
+    const thread = await openWith(container, 'Ana', stored);
+    await waitFor(() => assert.ok(changed(thread), 'the copy that was meant did not change'));
+  });
+}
+
+for (const [event, data] of changesOfACopy.slice(2)) {
+  test(`${event} reads the chat list again when only another contact's copy is open`, async () => {
+    const { waitFor } = rtl;
+    listAnaAndBen();
+    const { container } = renderChats();
+    await openWith(container, 'Ben', [copyIn(BEN)]);
+    resetFetchCalls();
+
+    const id = copyIn(ANA).waMessageId;
+    receiveEvent(event, { id, messageId: id, revokedId: id, chatId: ANA, ...data });
+
+    const listPath = `/api/sessions/${SESSION.id}/chats?limit=1000&offset=0`;
+    await waitFor(() => assert.equal(countFetchCalls('GET', listPath), 1, 'the row of the chat keeps the old text'));
+  });
+}
+
+for (const [event, data, changed] of changesOfACopy) {
+  test(`${event} changes a message that only the history of the engine has`, async () => {
+    window.sessionStorage.setItem('openwa_engine_type', 'whatsapp-web.js');
+    listAnaAndBen();
+    const id = copyIn(ANA).waMessageId as string;
+    const sent = { from: 'me', to: ANA, fromMe: true, isGroup: false, kind: 'individual', type: 'text' } as const;
+    historyExtra = [{ ...sent, id, chatId: ANA, body: 'our offer', timestamp: 1_700_000_001 }];
+    const { container } = renderChats();
+    const thread = await openWith(container, 'Ana', [DB_MESSAGE]);
+    await rtl.within(thread).findByText('our offer');
+    receiveEvent(event, { id, messageId: id, revokedId: id, chatId: ANA, ...data });
+    await rtl.waitFor(() => assert.ok(changed(thread), 'the message did not change'));
+  });
+}
+
+// An id of Baileys does not name the chat, so a message sent to both at once has the same one in both.
+test('a deletion leaves the list text of a chat whose newest message is another one', async () => {
+  listAnaAndBen();
+  const { container } = renderChats();
+  const mistyped = { waMessageId: '3EB0LIST', body: 'our ofer' };
+  await openWith(container, 'Ben', [copyIn(BEN, mistyped)]);
+  const newest = copyIn(ANA, { id: 'row-newest', waMessageId: '3EB0NEXT', timestamp: 1_700_000_001 });
+  const thread = await openWith(container, 'Ana', [newest, copyIn(ANA, mistyped)]);
+  receiveEvent('message.revoked', { ...DELETED, id: '3EB0LIST', revokedId: '3EB0LIST', chatId: ANA });
+  await rtl.waitFor(() => assert.equal(thread.textContent?.includes('our ofer'), false));
+  assert.equal(listRow(container, 'Ana').querySelector('.chat-item-snippet')?.textContent, 'our offer');
+});
+
+for (const numberFirst of [false, true]) {
+  test(`changes of a message stored under both its ids, the older ${numberFirst ? 'above' : 'below'}`, async () => {
+    const { fireEvent, waitFor, within } = rtl;
+    listAnaAndBen();
+    const { container } = renderChats();
+    const present = copyIn(ANA);
+    const older = copyIn(ANAS_NUMBER, {
+      status: 'read',
+      timestamp: 1_700_000_000 + (numberFirst ? -1 : 1),
+      metadata: { reactions: { [ANA]: '❤️' } },
+    });
+    const thread = await openWith(container, 'Ana', [present, older]);
+    const bubbleOf = (row: ChatMessage) =>
+      thread.querySelector(`[data-wa-message-id="${row.waMessageId}"]`) as HTMLElement;
+    const ticks = () => [present, older].map(row => bubbleOf(row).querySelector('.message-status-icon')?.classList[1]);
+    const badges = () =>
+      [present, older].map(row => bubbleOf(row).querySelector('.message-reactions-badge')?.textContent);
+    assert.deepEqual(ticks(), ['sent', 'read']);
+    const change = { id: present.waMessageId, messageId: present.waMessageId, chatId: ANA };
+
+    receiveEvent('message.ack', { ...change, status: 'delivered', ack: 2 });
+    await waitFor(() => assert.deepEqual(ticks(), ['delivered', 'read']));
+
+    // The gateway changes the row under the id a reaction or an edit names.
+    receiveEvent('message.reaction', { ...change, reaction: '👍', senderId: ANA, reactions: { [ANA]: '👍' } });
+    await waitFor(() => assert.deepEqual(badges(), ['👍', '❤️']));
+    fireEvent.click(within(bubbleOf(present)).getByRole('button', { name: '😂' }));
+    await waitFor(() => assert.match(badges()[0] ?? '', /😂/));
+    assert.equal(badges()[1], '❤️');
+
+    receiveEvent('message.edited', { ...change, body: 'our new offer', timestamp: 1 });
+    await waitFor(() => assert.ok(bubbleOf(present).textContent?.includes('our new offer')));
+    assert.ok(bubbleOf(older).textContent?.includes('our offer'));
+    const listed = () => listRow(container, 'Ana').querySelector('.chat-item-snippet')?.textContent ?? '';
+    // The one the edit names is the newest of the chat then.
+    if (numberFirst) await waitFor(() => assert.equal(listed(), 'our new offer', 'the chat list keeps the old text'));
+
+    receiveEvent('message.revoked', { ...DELETED, ...change });
+    await waitFor(() => assert.equal(/our (new )?offer/.test(thread.textContent ?? ''), false, 'a text was left'));
+    assert.equal(listed().includes('offer'), false, 'the chat list keeps the deleted text');
+  });
+}
+
+test('a reaction or an edit of a message stored under both its ids reaches one row, each on its own page', async () => {
+  const { fireEvent, waitFor } = rtl;
+  const older = 'false_201@lid_3EB0LIST';
+  const present = `false_${CHAT_2.id}_3EB0LIST`;
+  olderPageExtra = [pagedRow(-1, { id: 'row-older', waMessageId: older, body: 'our offer' })];
+  const { container } = renderChats();
+  const thread = await openPagedChat(container);
+  const change = { id: present, messageId: present, chatId: CHAT_2.id, from: CHAT_2.id, to: 'me', type: 'text' };
+  receiveEvent('message.received', { ...change, body: 'our offer', fromMe: false, timestamp: 1_700_003_001 });
+  makeScrollable(thread, 0);
+  fireEvent.scroll(thread);
+  const bubbleOf = (id: string) => thread.querySelector(`[data-wa-message-id="${id}"]`);
+  await waitFor(() => assert.ok(bubbleOf(older) && bubbleOf(present)));
+  const before = bubbleOf(older)?.textContent;
+
+  receiveEvent('message.reaction', {
+    ...change,
+    reaction: '👍',
+    senderId: CHAT_2.id,
+    reactions: { [CHAT_2.id]: '👍' },
+  });
+  receiveEvent('message.edited', { ...change, body: 'our new offer' });
+  await waitFor(() => assert.ok(bubbleOf(present)?.textContent?.includes('our new offer')));
+  assert.ok(bubbleOf(present)?.querySelector('.message-reactions-badge'));
+  assert.equal(bubbleOf(older)?.textContent, before);
+});
+
+// whatsapp-web.js names a deletion by the id of its notice, and the message beside it when it still has that one.
+for (const [named, ids] of [
+  ['only beside the notice', { id: 'true_201@lid_NOTICE', revokedId: copyIn(ANA).waMessageId }],
+  ['only by the notice', { id: copyIn(ANA).waMessageId, revokedId: 'true_201@lid_ANOTHER' }],
+] as const) {
+  test(`a deletion clears the message it names ${named}`, async () => {
+    listAnaAndBen();
+    const { container } = renderChats();
+    const thread = await openWith(container, 'Ana', [copyIn(ANAS_NUMBER)]);
+    receiveEvent('message.revoked', { ...DELETED, ...ids, chatId: ANA });
+    await rtl.waitFor(() => assert.equal(thread.textContent?.includes('our offer'), false));
+  });
+}
 
 const LARGE_CHAT_PAGE: Chat[] = [
   CHAT,
@@ -5980,12 +6241,9 @@ test('a channel whose entries are all empty shows the empty room state', async (
 
   fireEvent.click(screen.getByRole('tab', { name: 'Channels' }));
   fireEvent.click(await screen.findByText('News'));
+  // The pane has no field to write in, so it does not invite to send a first message.
   await waitFor(() =>
-    assert.ok(
-      container
-        .querySelector('.channel-room .messages-empty')
-        ?.textContent?.includes('No messages yet. Send the first message to get started!'),
-    ),
+    assert.equal(container.querySelector('.channel-room .messages-empty')?.textContent, 'No messages yet'),
   );
   assert.equal(container.querySelectorAll('.channel-room .message-bubble').length, 0);
 });

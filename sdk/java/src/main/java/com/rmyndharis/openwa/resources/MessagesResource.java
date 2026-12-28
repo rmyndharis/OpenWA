@@ -33,6 +33,7 @@ import com.rmyndharis.openwa.model.SendPollRequest;
 import com.rmyndharis.openwa.model.SendTemplateRequest;
 import com.rmyndharis.openwa.model.SendTextRequest;
 import com.rmyndharis.openwa.model.StarMessageRequest;
+import com.rmyndharis.openwa.model.StoreMessageMediaResponse;
 import com.rmyndharis.openwa.model.VotePollRequest;
 import com.rmyndharis.openwa.model.SuccessResult;
 import com.rmyndharis.openwa.model.UnpinMessageRequest;
@@ -357,6 +358,27 @@ public final class MessagesResource {
                 + encodeSegment(messageId)
                 + "/media",
             null);
+    }
+
+    /**
+     * Fetch the file of an older message from WhatsApp and store it, after which {@link #media} serves its bytes.
+     * A file stored already is answered without asking WhatsApp. A download can pass the client's default 30 s
+     * timeout: raise it, or call again, which joins a download still running or finds the file stored. Requires an
+     * OPERATOR-level key.
+     */
+    public StoreMessageMediaResponse storeMedia(String sessionId, String chatId, String messageId) {
+        return client.request(
+            HttpMethod.POST,
+            "/api/sessions/"
+                + encodeSegment(sessionId)
+                + "/messages/"
+                + encodeSegment(chatId)
+                + "/"
+                + encodeSegment(messageId)
+                + "/media",
+            null,
+            null,
+            StoreMessageMediaResponse.class);
     }
 
     /** Get reactions for a specific message. whatsapp-web.js only; Baileys answers {@code 501}. */

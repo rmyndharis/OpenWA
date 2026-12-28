@@ -1,11 +1,48 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, CircleDashed, Loader2, Megaphone, MessageSquare } from 'lucide-react';
+import { AlertCircle, ArrowLeft, CircleDashed, Loader2, Megaphone, MessageSquare } from 'lucide-react';
 import type { Channel, ChannelMessage, ContactStatusGroup } from '../../services/api';
 import { stripMentionDelimiters } from '../../utils/chatMessages';
 import { statusFontStyle } from '../../utils/statusFonts';
 import MessageBody from './MessageBody';
 import StatusMedia from './StatusMedia';
+
+/**
+ * A feed opens at its newest post, mirroring the chat room's initial scroll, and stays there while the files of its
+ * posts get their height, until the reader scrolls away. `posts` is what a new post changes.
+ */
+function useFeedAtNewest(feedId: string, posts: unknown) {
+  const feedRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = feedRef.current;
+    if (!el) return undefined;
+    let end = 0;
+    let left = false;
+    const toNewest = () => {
+      if (left) return;
+      el.scrollTop = el.scrollHeight;
+      end = el.scrollTop;
+    };
+    toNewest();
+    // jsdom and old browsers have none.
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    // Told by where the feed was put: a file can have grown it by the time the event of that comes. A taller pane
+    // moves the end up. A reader who has left is back at the very end alone: the browser moves the feed past where it
+    // was put as well, to hold them on their post while a file above it opens.
+    const onScroll = () => {
+      const bottom = el.scrollHeight - el.clientHeight;
+      left = el.scrollTop < Math.min(end, bottom) - 1 || (left && el.scrollTop < bottom - 1);
+    };
+    const observer = new ResizeObserver(toNewest);
+    for (const post of el.children) observer.observe(post);
+    el.addEventListener('scroll', onScroll);
+    return () => {
+      observer.disconnect();
+      el.removeEventListener('scroll', onScroll);
+    };
+  }, [feedId, posts]);
+  return feedRef;
+}
 
 interface ChannelRoomPaneProps {
   channel: Channel;
@@ -26,14 +63,9 @@ export function ChannelRoomPane({
 }: ChannelRoomPaneProps) {
   const { t } = useTranslation();
 
-  // A channel feed opens at its newest post, mirroring the chat room's initial scroll. The pane is
-  // also keyed by channel id, so switching channels remounts the feed instead of reusing the DOM
+  // The pane is also keyed by channel id, so switching channels remounts the feed instead of reusing the DOM
   // (and its stale scroll offset) of the previous channel.
-  const channelFeedRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const el = channelFeedRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [channel.id, messages]);
+  const channelFeedRef = useFeedAtNewest(channel.id, messages);
 
   // Read-only channel pane: no send footer, reactions, delete, reply, or markChatRead:
   // subscribed channels are a broadcast feed, not a two-way conversation.
@@ -46,13 +78,20 @@ export function ChannelRoomPane({
         <Megaphone size={20} />
         <h2 title={channel.name}>{channel.name}</h2>
       </header>
+      {/* A failed refetch keeps the posts on screen. Above the feed, which opens at its newest post, far below its top. */}
+      {Boolean(error) && messages.length > 0 && (
+        <div className="error-banner" role="alert">
+          <AlertCircle size={20} />
+          <span className="error-banner-text">{t('chats.loadMessagesError')}</span>
+        </div>
+      )}
       <div className="messages-list" ref={channelFeedRef}>
         {isLoading ? (
           <div className="messages-loading">
             <Loader2 className="animate-spin" size={32} />
             <span>{t('chats.loadingMessages')}</span>
           </div>
-        ) : error ? (
+        ) : error && messages.length === 0 ? (
           <div className="messages-empty">
             <MessageSquare size={32} />
             <span>{t('chats.loadMessagesError')}</span>
@@ -60,7 +99,7 @@ export function ChannelRoomPane({
         ) : messages.length === 0 ? (
           <div className="messages-empty">
             <MessageSquare size={32} />
-            <span>{t('chats.noMessagesInChat')}</span>
+            <span>{t('chats.noMessageYet')}</span>
           </div>
         ) : (
           messages.map(m => (
@@ -95,16 +134,10 @@ export function StatusRoomPane({ group, sessionId, formatChatTime, onClose }: St
   // The pane heading truncates with an ellipsis, so the untruncated text has to reach the tooltip.
   const activeStatusTitle = group.contact.name ?? group.contact.pushName ?? group.contact.id;
 
-  // Same open-at-newest behavior for the status viewer pane, keyed off the active contact and the
-  // ids of its items. The viewer follows refetches because the deps are the derived group's, not a
-  // click-time snapshot. The ids, not the item list, which is grouped anew on every render of the
-  // page and moved a reader who had scrolled up on any live message.
-  const statusFeedRef = useRef<HTMLDivElement | null>(null);
-  const activeStatusItemIds = group.items.map(item => item.id).join(',');
-  useEffect(() => {
-    const el = statusFeedRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [group.contact.id, activeStatusItemIds]);
+  // Keyed off the active contact and the ids of its items. The viewer follows refetches because the deps are
+  // the derived group's, not a click-time snapshot. The ids, not the item list, which is grouped anew on every
+  // render of the page and moved a reader who had scrolled up on any live message.
+  const statusFeedRef = useFeedAtNewest(group.contact.id, group.items.map(item => item.id).join(','));
 
   // Read-only status viewer: no send footer, reactions, delete, reply, or markChatRead:
   // statuses are ephemeral broadcast posts, not a two-way conversation.

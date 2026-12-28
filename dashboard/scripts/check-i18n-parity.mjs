@@ -34,10 +34,13 @@ const REQUIRED_DYNAMIC_ENUM_KEYS = [
     (k) => `sessionStatus.${k}`,
   ),
   ...['pending', 'sent', 'delivered', 'read', 'failed'].map((k) => `chats.messageStatus.${k}`),
+  ...['gone', 'tooLarge', 'setting', 'unknown', 'later'].map((k) => `chats.media.refused.${k}`),
   ...['reachout_timelock', 'tos_block', 'proxy_block', 'passkey_required', 'passkey_required_note', 'until'].map(
     (k) => `sessions.restriction.${k}`,
   ),
-  ...['pending', 'processing', 'completed', 'cancelled', 'failed'].map((k) => `messageTester.batch.status.${k}`),
+  ...['pending', 'processing', 'completed', 'cancelled', 'failed', 'sent', 'notSent'].map(
+    (k) => `messageTester.batch.status.${k}`,
+  ),
 ];
 // A leaf value identical to the reference is only flagged when at least this long — short UI words
 // (e.g. "Media", "OK") legitimately coincide across languages, full sentences almost never do.

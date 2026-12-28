@@ -60,7 +60,7 @@ function makeHost(getSock: () => FakeSock | null): BaileysMessagingHost {
     normalizedSelfJid: () => '628000000000@s.whatsapp.net',
     getEphemeralExpiration: () => undefined,
     toUnixSeconds: ts => (typeof ts === 'number' ? ts : 0),
-    loadLib: () => Promise.resolve({} as never),
+    loadLib: () => Promise.resolve({ proto: { Message: { fromObject: (content: unknown) => content } } } as never),
     putStoredMessage: () => undefined,
     recordMessage: () => undefined,
     recordMessageEdit: () => undefined,
@@ -75,6 +75,7 @@ function makeHost(getSock: () => FakeSock | null): BaileysMessagingHost {
     recordLidMapping: () => undefined,
     getOnMessageCreate: () => undefined,
     mapMessage: jest.fn(),
+    downloadFile: jest.fn(),
   };
 }
 
@@ -1195,7 +1196,11 @@ describe('BaileysMessaging.forwardMessage strips messageContextInfo', () => {
     const normalizeMessageContent = (content: WAMessage['message']) => content?.ephemeralMessage?.message ?? content;
     const messaging = new BaileysMessaging({
       ...makeHost(() => sock),
-      loadLib: () => Promise.resolve({ normalizeMessageContent } as never),
+      loadLib: () =>
+        Promise.resolve({
+          normalizeMessageContent,
+          proto: { Message: { fromObject: (content: unknown) => content } },
+        } as never),
       getStoredMessage: () => Promise.resolve(stored as unknown as WAMessage),
     });
 

@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { DataSource, type Repository } from 'typeorm';
-import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
+import { Message, MessageDirection, MessageStatus, REQUESTED_ROW } from '../message/entities/message.entity';
 import { KeyedMutationQueue } from '../../common/utils/keyed-mutation-queue';
 import type { LoggerService } from '../../common/services/logger.service';
 import type { EventsGateway } from '../events/events.gateway';
@@ -133,5 +133,19 @@ describe('a change judged before the row of the API send it names has its id', (
     await react(LID, { chatId: LID, direction: MessageDirection.OUTGOING });
 
     expect(await reactions()).toBeUndefined();
+  });
+
+  it.each([
+    ['names its chat', PHONE],
+    ['names no chat', ''],
+  ])('lands an edit that %s on a row written meanwhile for a request for its file', async (_which, chatId) => {
+    const judge = { kind: 'edit' as const, chatId, fromMe: true };
+    const verdict = await projector.storedRowVerdict('s1', 'OUT-1', judge);
+    await repository.update({ id: rowId }, { waMessageId: 'OUT-1', engineRef: () => REQUESTED_ROW });
+    const slot: EditSlot = { body: 'edited on the phone', judge, mark: 'changed', announceText: false };
+
+    await projector.writeEdit('s1', 'OUT-1', slot, false, verdict);
+
+    expect(await stored()).toMatchObject({ body: 'edited on the phone', metadata: { edited: true } });
   });
 });

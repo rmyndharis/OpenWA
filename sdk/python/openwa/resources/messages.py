@@ -41,6 +41,7 @@ from ..types import (
     SendPollRequest,
     SendTemplateRequest,
     SendTextRequest,
+    StoreMessageMediaResponse,
     SuccessResult,
 )
 
@@ -170,6 +171,18 @@ class MessagesResource:
             f"/api/sessions/{quote_segment(session_id)}/messages/{quote_segment(chat_id)}/{quote_segment(message_id)}/media",
         )
         return {"data": data, "contentType": content_type}
+
+    def store_media(self, session_id: str, chat_id: str, message_id: str) -> StoreMessageMediaResponse:
+        """Fetch the file of an older message from WhatsApp and store it, after which ``media`` serves its bytes.
+
+        A file stored already is answered without asking WhatsApp. A download can pass the client's default 30 s
+        ``timeout``: raise it, or call again, which joins a download still running or finds the file stored. Requires
+        an OPERATOR-level key.
+        """
+        return self._http.request(
+            "POST",
+            f"/api/sessions/{quote_segment(session_id)}/messages/{quote_segment(chat_id)}/{quote_segment(message_id)}/media",
+        )
 
     def send_bulk(self, session_id: str, body: SendBulkRequest) -> BulkMessageResponse:
         return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/messages/send-bulk", body=body)

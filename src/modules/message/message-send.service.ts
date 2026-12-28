@@ -20,6 +20,7 @@ import {
 import { warmFind } from '../../database/off-thread-reads';
 import { SessionService, linkPreviewDefault } from '../session/session.service';
 import { MessageProjector } from '../session/message-projector.service';
+import { quotedText } from '../session/message-projector-types';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { AlbumPartialSendError } from './album-partial-send.error';
 import {
@@ -41,7 +42,7 @@ import {
   IWhatsAppEngine,
   MessageResult,
 } from '../../engine/interfaces/whatsapp-engine.interface';
-import { Message, MessageDirection, MessageEngineRef, MessageStatus } from './entities/message.entity';
+import { Message, MessageDirection, MessageEngineRef, MessageStatus, isRequestedRow } from './entities/message.entity';
 import { HookManager, applySendingGate } from '../../core/hooks';
 import { SendPacingService, SettleAdmission, countsTowardSendBreaker } from './send-pacing.service';
 import type { AlbumProgress } from '../../engine/interfaces/whatsapp-engine.interface';
@@ -1333,9 +1334,9 @@ export class MessageSendService {
           ? { sessionId, chatId: In([...new Set([chatId, ...expanded])]), waMessageId: quotedMessageId }
           : { sessionId, waMessageId: quotedMessageId },
         // Only what is stored ahead of the inline media, so the media is not read.
-        select: { id: true, body: true },
+        select: { id: true, type: true, body: true },
       });
-      return quoted?.body || '';
+      return quoted ? quotedText(quoted) : '';
     } catch (err) {
       this.logger.warn(`Failed to resolve quoted message ${quotedMessageId}`, { error: String(err) });
       return '';
@@ -1807,6 +1808,8 @@ export class MessageSendService {
         );
         return claimed?.affected ? await this.messageRepository.findOne({ where: { id: twin.id } }) : undefined;
       }
+      // Ahead of the merge: a row that a request for the file of this message wrote is this send's from here on.
+      await this.messageRepository.update({ ...where, engineRef: isRequestedRow() }, { engineRef: null });
       const metadata = twin.metadata;
       if (echo.type !== 'revoked' && metadata && !isUrlPointerMetadata(metadata)) {
         // Null: the echo row was revoked or removed since it was read, which the next sweep tells apart.

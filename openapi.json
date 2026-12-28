@@ -6383,7 +6383,7 @@
             }
           },
           "404": {
-            "description": "No such message: the id is outside the engine's lookup window (roughly the last hundred messages of the chat, or absent from the Baileys store) or the message was revoked.",
+            "description": "No such message: the id is outside the engine's lookup window (on whatsapp-web.js the 600 newest entries of the chat, on Baileys the message store) or the message was revoked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6515,7 +6515,7 @@
             }
           },
           "404": {
-            "description": "No such message: the id is outside the engine's lookup window (roughly the last hundred messages of the chat, or absent from the Baileys store) or the message was revoked.",
+            "description": "No such message: the id is outside the engine's lookup window (on whatsapp-web.js the 600 newest entries of the chat, on Baileys the message store) or the message was revoked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6646,7 +6646,7 @@
             }
           },
           "404": {
-            "description": "No such message: the id is outside the engine's lookup window (roughly the last hundred messages of the chat, or absent from the Baileys store) or the message was revoked.",
+            "description": "No such message: the id is outside the engine's lookup window (on whatsapp-web.js the 600 newest entries of the chat, on Baileys the message store) or the message was revoked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6778,7 +6778,7 @@
             }
           },
           "404": {
-            "description": "No such message: the id is outside the engine's lookup window (roughly the last hundred messages of the chat, or absent from the Baileys store) or the message was revoked.",
+            "description": "No such message: the id is outside the engine's lookup window (on whatsapp-web.js the 600 newest entries of the chat, on Baileys the message store) or the message was revoked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7175,7 +7175,7 @@
             }
           },
           "404": {
-            "description": "No such message: the id is outside the engine's lookup window (roughly the last hundred messages of the chat, or absent from the Baileys store) or the message was revoked.",
+            "description": "No such message: the id is outside the engine's lookup window (on whatsapp-web.js the 600 newest entries of the chat, on Baileys the message store) or the message was revoked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7430,6 +7430,135 @@
         "tags": [
           "messages"
         ]
+      },
+      "post": {
+        "description": "For a message whose file the gateway does not hold: it arrived while downloads were off, its file was over the cap or did not download, or, on whatsapp-web.js, it came with a history sync. The file is stored as if the message had just arrived, and `GET` on this path serves it from then on. A file stored already is answered without asking WhatsApp.",
+        "operationId": "MessageController_storeChatMedia",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "description": "Session ID",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "chatId",
+            "required": true,
+            "in": "path",
+            "description": "Chat ID containing the message",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "messageId",
+            "required": true,
+            "in": "path",
+            "description": "WhatsApp message ID whose file to fetch",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file is stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreMessageMediaResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Session not active, or a status, which has a media route of its own. With `code: \"NO_MEDIA\"` the message has no file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is missing, unknown, revoked, or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such message in this chat, or it was deleted for everyone. whatsapp-web.js looks among everything WhatsApp Web holds; Baileys among the messages it keeps, the newest `BAILEYS_MESSAGE_STORE_LIMIT` the session received or sent, so one that came with a history sync is not found. With `code: \"MEDIA_GONE\"` the message is there, but WhatsApp no longer has its file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The file is larger than `MEDIA_DOWNLOAD_MAX_BYTES`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A setting refuses the file, and a retry gets the same answer. `code` is `REFUSED_BY_SETTING` and `setting` names it: `MEDIA_DOWNLOAD_ENABLED` (downloads are off), `MESSAGE_RETENTION_DAYS` (the message is older), `STORE_EPHEMERAL_MESSAGES` (a disappearing message, and those are not kept) or `CHAT_MEDIA_ARCHIVE_TTL_DAYS` (the message is older, and `MESSAGE_INLINE_MEDIA=archive` keeps no other copy).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Finding the message or downloading its file took longer than `MEDIA_DOWNLOAD_TIMEOUT_MS`, the download failed, the phone has not uploaded an expired file again yet, the whatsapp-web.js page connection died, or a restore of the database is running. Retry shortly. On S3 storage also, with `Retry-After: 1`, while 50 media downloads are open.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Fetch the file of a message from WhatsApp and store it",
+        "tags": [
+          "messages"
+        ]
       }
     },
     "/api/sessions/{sessionId}/messages/delete": {
@@ -7498,7 +7627,7 @@
             }
           },
           "404": {
-            "description": "No such message: the id is outside the engine's lookup window (roughly the last hundred messages of the chat, or absent from the Baileys store) or the message was revoked.",
+            "description": "No such message: the id is outside the engine's lookup window (on whatsapp-web.js the 600 newest entries of the chat, on Baileys the message store) or the message was revoked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -23045,6 +23174,11 @@
             "type": "integer",
             "description": "With `SEND_PACING_LIMITED`: seconds until the session accepts sends again, counted from when this message was refused.",
             "example": 34521
+          },
+          "outcomeUnknown": {
+            "type": "boolean",
+            "description": "With `SEND_FAILED`: `true` when the message may have reached the recipient all the same, because the engine was asked to send it and gave no clear answer, such as a timeout, a lost connection or a reload of its WhatsApp Web page. Check the chat before sending to them again. Never `false`: every other failure goes without it, a recipient WhatsApp cannot resolve and a chat it refused before the message was written included, and so does a result stored by an earlier version.",
+            "example": true
           }
         },
         "required": [
@@ -23131,7 +23265,7 @@
             "type": "string",
             "format": "date-time",
             "nullable": true,
-            "description": "When the batch reached a terminal status; null while it is still running."
+            "description": "When the batch ended; null while it is still running. A cancelled batch runs on until the message that was being sent has its result, and gets no result after that. It stays null when that result was never stored, as when the gateway stopped first."
           }
         },
         "required": [
@@ -23513,6 +23647,11 @@
             "description": "How many times the message has been forwarded. Set with `isForwarded`.",
             "example": 1
           },
+          "isAiGenerated": {
+            "type": "boolean",
+            "description": "True when WhatsApp marks the message as written by the AI agent of a WhatsApp Business account. Absent otherwise, which does not say that a person wrote it.",
+            "example": true
+          },
           "call": {
             "description": "Set for `call` messages.",
             "allOf": [
@@ -23708,6 +23847,35 @@
           "delivery",
           "read",
           "played"
+        ]
+      },
+      "StoreMessageMediaResponseDto": {
+        "type": "object",
+        "properties": {
+          "mimetype": {
+            "type": "string",
+            "description": "The type the sender gave the file.",
+            "example": "image/jpeg"
+          },
+          "sizeBytes": {
+            "type": "number",
+            "description": "Size of the file in bytes. Left out for a file stored already when the storage does not tell its size.",
+            "example": 48213
+          },
+          "filename": {
+            "type": "string",
+            "description": "The name the sender gave the file.",
+            "example": "invoice.pdf"
+          },
+          "fetched": {
+            "type": "boolean",
+            "description": "`true` when the file was fetched from WhatsApp now, `false` when it was stored already.",
+            "example": true
+          }
+        },
+        "required": [
+          "mimetype",
+          "fetched"
         ]
       },
       "DeleteMessageDto": {
@@ -28404,7 +28572,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A stable machine-readable reason, on some errors only: SESSION_NAME_TEARDOWN_PENDING, SESSION_CREDENTIALS_ON_OTHER_NODE and SESSION_CREDENTIALS_SUPERSEDED (409), SESSION_STOP_INCOMPLETE, SESSION_LOGOUT_INCOMPLETE and SESSION_FORCE_KILL_INCOMPLETE (502), SEND_PACING_LIMITED (429), ENGINE_PAGE_ERROR (500, whatsapp-web.js: WhatsApp Web threw inside the page during a send or status post), ENGINE_PAGE_RELOADING (409, whatsapp-web.js: WhatsApp Web is reloading its page; the request is safe to repeat, except that a repeated channel delete or unsubscription that the first attempt had already applied answers 403), IMPORT_ALREADY_RUNNING, EXPORT_IN_PROGRESS, IMPORT_WOULD_ORPHAN_ENGINES, IMPORT_NESTED_TRANSACTION, IMPORT_SESSION_DELETE_RUNNING, RESTART_DATABASE_NOT_STARTED and RESTART_ALREADY_RUNNING (409), IMPORT_TOO_LARGE (413), EXPORT_STOPPED and IMPORT_STOPPED (503), EXPORT_NO_ROOM_FOR_SNAPSHOT (507), IDEMPOTENCY_KEY_INVALID (400), IDEMPOTENCY_KEY_REUSED (422), IDEMPOTENCY_KEY_IN_PROGRESS and IDEMPOTENCY_OUTCOME_UNKNOWN (409), ALBUM_PARTIALLY_SENT (409, send-album: the album failed after its header went out; do not resend it whole), POLL_OPTION_NOT_FOUND (400, whatsapp-web.js vote-poll)."
+            "description": "A stable machine-readable reason, on some errors only: SESSION_NAME_TEARDOWN_PENDING, SESSION_CREDENTIALS_ON_OTHER_NODE and SESSION_CREDENTIALS_SUPERSEDED (409), SESSION_STOP_INCOMPLETE, SESSION_LOGOUT_INCOMPLETE and SESSION_FORCE_KILL_INCOMPLETE (502), SEND_PACING_LIMITED (429), ENGINE_PAGE_ERROR (500, whatsapp-web.js: WhatsApp Web threw inside the page during a send or status post), ENGINE_PAGE_RELOADING (409, whatsapp-web.js: WhatsApp Web is reloading its page; the request is safe to repeat, except that a repeated channel delete or unsubscription that the first attempt had already applied answers 403), IMPORT_ALREADY_RUNNING, EXPORT_IN_PROGRESS, IMPORT_WOULD_ORPHAN_ENGINES, IMPORT_NESTED_TRANSACTION, IMPORT_SESSION_DELETE_RUNNING, RESTART_DATABASE_NOT_STARTED and RESTART_ALREADY_RUNNING (409), IMPORT_TOO_LARGE (413), EXPORT_STOPPED and IMPORT_STOPPED (503), EXPORT_NO_ROOM_FOR_SNAPSHOT (507), IDEMPOTENCY_KEY_INVALID (400), IDEMPOTENCY_KEY_REUSED (422), IDEMPOTENCY_KEY_IN_PROGRESS and IDEMPOTENCY_OUTCOME_UNKNOWN (409), ALBUM_PARTIALLY_SENT (409, send-album: the album failed after its header went out; do not resend it whole), POLL_OPTION_NOT_FOUND (400, whatsapp-web.js vote-poll), NO_MEDIA (400), MEDIA_GONE (404) and REFUSED_BY_SETTING (422), when the file of a message is fetched."
           },
           "reason": {
             "type": "string",
@@ -28443,6 +28611,10 @@
               "type": "string"
             },
             "description": "With POLL_OPTION_NOT_FOUND: the option texts the poll offers."
+          },
+          "setting": {
+            "type": "string",
+            "description": "With REFUSED_BY_SETTING: the environment variable that refuses the request."
           },
           "pageError": {
             "type": "object",

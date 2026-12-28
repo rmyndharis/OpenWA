@@ -54,7 +54,9 @@ import { Modal } from '../components/Modal';
 import './Sessions.css';
 import { formatLastActive, formatSessionStatus } from '../utils/sessionDisplay';
 import { normalizePhoneText } from '../utils/phone';
+import { isUncertainSendOutcome } from '../utils/composerSend';
 import { isComposingKey } from '../utils/composition';
+import { isConnectionLost, wordReadError, wordRequestError } from '../utils/timeoutText';
 import { onTabListKeyDown } from '../utils/tabKeys';
 
 /**
@@ -270,7 +272,7 @@ export function Sessions() {
       if (request < listApplied.current) return sessionsRef.current;
       listReadFailed.current = true;
       listRetryAfterMs.current = ((err as { retryAfterSeconds?: number }).retryAfterSeconds ?? 0) * 1000;
-      setError(err instanceof Error ? err.message : t('sessions.create.errorDefault'));
+      setError(err instanceof Error ? wordReadError(err.message, t) : t('sessions.create.errorDefault'));
       setListFailed(true);
       return [];
     } finally {
@@ -340,9 +342,13 @@ export function Sessions() {
       void invalidateSessionQueries(queryClient, queryKeys.sessions);
     },
     // The hook's toast reports the refusal; a failed list read keeps the banner, since it still
-    // describes the list on screen.
-    onFailed: msg => {
-      if (!listReadFailed.current) setError(msg);
+    // describes the list on screen. A create that may have been made all the same reads the list first,
+    // and needs no message once the session is in it.
+    onFailed: async (msg, err, name) => {
+      if (isUncertainSendOutcome(err) && (await fetchSessions()).some(session => session.name === name)) return;
+      if (listReadFailed.current) return;
+      // The list was read after a lost connection, so the server can be reached.
+      setError(isConnectionLost(msg) ? t('sessions.create.errorDefault') : wordRequestError(msg, t));
     },
   });
 
@@ -525,6 +531,8 @@ export function Sessions() {
       const msg = err instanceof Error ? err.message : t('sessions.delete.errorDefault');
       console.error('Failed to delete:', err);
       toast.error(t('sessions.delete.errorTitle'), msg);
+      // It may be gone all the same. Not waited for: the dialog would stay for as long as this read takes.
+      void fetchSessions();
     } finally {
       deletingRef.current = false;
       setDeletingId(null);
@@ -660,6 +668,9 @@ export function Sessions() {
       // when the gateway never accepted the change.
       if (configSessionId.current === id) setSessionConfig(previous);
       toast.error(t('sessions.details.autoRejectCalls'), err instanceof Error ? err.message : t('common.unknownError'));
+      // A write that got no answer can have been stored all the same.
+      const stored = await sessionApi.getConfig(id).catch(() => null);
+      if (stored && configSessionId.current === id) setSessionConfig(stored);
     } finally {
       savingConfigIdsRef.current.delete(id);
       setSavingConfigIds(current => {
@@ -752,6 +763,10 @@ export function Sessions() {
       if (proxyVisit.current === visit) setProxySession(null);
     } catch (err) {
       toast.error(t('sessions.proxy.saveError'), err instanceof Error ? err.message : t('common.unknownError'));
+      // It may have been stored all the same. Waited for, since the next save goes by what is stored: without an
+      // address it keeps the proxy, which needs one. A read that fails leaves that unknown.
+      const stored = await sessionApi.getProxy(id).catch(() => null);
+      if (proxyVisit.current === visit) setProxyInfo(stored);
     } finally {
       if (proxySavingVisitRef.current === visit) proxySavingVisitRef.current = null;
       if (proxyVisit.current === visit) setProxySaving(false);
@@ -1306,7 +1321,7 @@ export function Sessions() {
                         host: proxyInfo.proxyHost ?? '—',
                         type: proxyInfo.proxyType ?? 'http',
                       })
-                    : t('sessions.proxy.noProxy')}
+                    : t(proxyInfo ? 'sessions.proxy.noProxy' : 'dashboard.loadError')}
                 </span>
                 {proxyInfo?.hasCredentials ? (
                   <small className="detail-hint">{t('sessions.proxy.hasCredentials')}</small>

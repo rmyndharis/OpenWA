@@ -728,6 +728,8 @@ export interface ChatHistoryMessage {
   isForwarded?: boolean;
   /** How many times the message has been forwarded. Set with `isForwarded`. */
   forwardingScore?: number;
+  /** True when WhatsApp marks the message as written by a business's AI agent. Absent otherwise. */
+  isAiGenerated?: boolean;
   /** On a copy sent beside a photo or video (in HD, for instance): the id of the message it copies. */
   hdCopyOf?: string;
   /** For group messages, the participant who sent it (`from` is the group JID). */
@@ -813,6 +815,16 @@ export interface MessageReceiptsResponse {
   playedRemaining?: number;
 }
 
+/** The stored file of a message, as `messages.storeMedia` answers it. */
+export interface StoreMessageMediaResponse {
+  mimetype: string;
+  /** Left out for a file stored already when the storage does not tell its size. */
+  sizeBytes?: number;
+  filename?: string;
+  /** `true` when the file was fetched from WhatsApp now, `false` when it was stored already. */
+  fetched: boolean;
+}
+
 // ── Bulk ──────────────────────────────────────────────────────────
 
 export type BulkMessageType = 'text' | 'image' | 'video' | 'audio' | 'document';
@@ -871,8 +883,12 @@ export interface BatchMessageResult {
   status: BatchMessageStatus;
   messageId?: string;
   sentAt?: string;
-  /** With `SEND_PACING_LIMITED`, `reason` is the rule that refused and `retryAfterSeconds` the wait from then on. */
-  error?: { code: string; message: string; reason?: string; retryAfterSeconds?: number };
+  /**
+   * With `SEND_PACING_LIMITED`, `reason` is the rule that refused and `retryAfterSeconds` the wait from then on.
+   * With `SEND_FAILED`, `outcomeUnknown: true` says that the message may have gone out all the same: check the
+   * chat before sending to this recipient again.
+   */
+  error?: { code: string; message: string; reason?: string; retryAfterSeconds?: number; outcomeUnknown?: boolean };
 }
 
 /** Lifecycle of one recipient's send inside a batch — the `status` of {@link BatchMessageResult}. */

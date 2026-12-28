@@ -54,7 +54,14 @@ function sidebarElement(
     filter = 'all',
     rowActions,
     deniedPermissions = [],
-  }: { filter?: ChatListFilter; rowActions?: ChatRowActions; deniedPermissions?: string[] } = {},
+    failed = false,
+  }: {
+    filter?: ChatListFilter;
+    rowActions?: ChatRowActions;
+    deniedPermissions?: string[];
+    /** Whether the last read of the channels failed. */
+    failed?: boolean;
+  } = {},
 ) {
   const role = {
     role: 'operator' as const,
@@ -69,7 +76,11 @@ function sidebarElement(
     scoped: false,
     setScoped: () => undefined,
   };
-  const query = { isLoading: false, error: null, data: channels.all } as unknown as UseQueryResult<Channel[], Error>;
+  const query = {
+    isLoading: false,
+    error: failed ? new Error('down') : null,
+    data: channels.all,
+  } as unknown as UseQueryResult<Channel[], Error>;
   return createElement(
     RoleContext.Provider,
     { value: role },
@@ -269,4 +280,24 @@ test('status list shows readBlocked and keeps compose button when only status:re
     'expected compose button when status:send is allowed',
   );
   assert.equal(view.container.querySelector('.chats-list-empty')?.textContent, t('chats.status.readBlocked'));
+});
+
+test('channels that were read stay when they cannot be read again', () => {
+  const news = [{ id: '1@newsletter', name: 'News' }];
+  const shown = (all: Channel[], found: Channel[]) => {
+    const { container } = renderSidebar('channels', [], { all, shown: found }, { failed: true });
+    const list = container.querySelector('.chats-list')!;
+    const text = (part: string) => list.querySelector(part)?.textContent;
+    // The notice is above the list, and does not scroll away with it.
+    const above = list.previousElementSibling;
+    const notice = above?.getAttribute('role') === 'alert' ? above.textContent : null;
+    const result = [text('.chat-item-name') ?? text('.chats-list-empty'), notice];
+    rtl.cleanup();
+    return result;
+  };
+
+  assert.deepEqual(shown(news, news), ['News', t('dashboard.loadError')]);
+  // A search that matches no channel is told apart from a list that could not be read.
+  assert.deepEqual(shown(news, []), [t('chats.empty'), t('dashboard.loadError')]);
+  assert.deepEqual(shown([], []), [t('chats.channels.notReady'), null]);
 });

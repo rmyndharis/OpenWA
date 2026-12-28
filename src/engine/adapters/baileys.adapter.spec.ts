@@ -292,7 +292,7 @@ import { EngineThrottledError } from '../../common/errors/engine-throttled.error
 import { LidNotMappedError } from '../../common/errors/lid-not-mapped.error';
 import { countsTowardSendBreaker, sentNothing } from '../../modules/message/send-pacing.service';
 import { markEngineSendFailure } from '../../common/errors/engine-send-failure';
-import { EngineNotSentError, provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { EngineNotSentError, provesNothingSent, wasNeverWritten } from '../../common/errors/engine-not-sent.error';
 import { sendFailureProvesNothingSent } from '../../modules/message/idempotency/run-idempotent-send';
 import { loadRemoteMediaBuffer } from '../../common/media/load-remote-media';
 import { describeAudio, describeVideo } from './baileys-audio-probe';
@@ -3140,6 +3140,8 @@ describe('BaileysAdapter messaging', () => {
     const error: unknown = await adapter.sendTextMessage('628111@s.whatsapp.net', 'hello').catch((e: unknown) => e);
     expect(sentNothing(error)).toBe(false);
     expect(countsTowardSendBreaker(error)).toBe(false);
+    // The message itself was not written, which is all a batch says of it.
+    expect(wasNeverWritten(error)).toBe(true);
   });
 
   // The library's own write timeout (promiseTimeout) carries statusCode 408 and an object data, not a numeric
@@ -3151,13 +3153,29 @@ describe('BaileysAdapter messaging', () => {
     const rejection = adapter.sendTextMessage('628111@s.whatsapp.net', 'hello');
     await expect(rejection).rejects.toBe(timedOut);
     await expect(rejection).rejects.not.toBeInstanceOf(EngineTransportError);
+    expect(wasNeverWritten(timedOut)).toBe(false);
   });
 
-  it('leaves any other WhatsApp refusal code to propagate untouched', async () => {
-    const adapter = await readyAdapter();
-    const refusal = new Boom('forbidden', { data: 403 });
-    fakeSock.sendMessage.mockRejectedValue(refusal);
-    await expect(adapter.sendTextMessage('628111@s.whatsapp.net', 'hello')).rejects.toBe(refusal);
+  // Such as the lookup of a group the account has left. The error itself propagates, so the answer stays what it was,
+  // the breaker goes on counting it, and the admission and the Idempotency-Key stay held.
+  describe.each([
+    ['any other WhatsApp refusal', () => new Boom('forbidden', { data: 403 })],
+    ['a failure to encrypt', () => new Boom('All encryptions failed', { statusCode: 500, data: { failed: [] } })],
+  ])('%s', (_failure, raise) => {
+    it.each<[string, (adapter: BaileysAdapter) => Promise<unknown>]>([
+      ['a person', adapter => adapter.sendTextMessage('628111@s.whatsapp.net', 'hello')],
+      ['a group', adapter => adapter.sendTextMessage('120363000000000001@g.us', 'hello')],
+      ['a status', adapter => adapter.postTextStatus('hello', { recipients: ['628111@c.us'] })],
+    ])('of a send to %s propagates untouched, as one that wrote nothing', async (_to, send) => {
+      const adapter = await readyAdapter();
+      const raised = raise();
+      fakeSock.sendMessage.mockRejectedValue(raised);
+      const error: unknown = await send(adapter).catch((e: unknown) => e);
+      expect(error).toBe(raised);
+      expect(countsTowardSendBreaker(error)).toBe(true);
+      expect(sentNothing(error)).toBe(false);
+      expect(wasNeverWritten(error)).toBe(true);
+    });
   });
 
   /** An adapter for a session started behind a proxy, which every fetch it makes must leave through. */
@@ -3736,6 +3754,49 @@ describe('BaileysAdapter inbound fan-out', () => {
     const [stored] = (onHistoryMessages.mock.calls[0] as [Array<{ adReferral?: unknown }>])[0];
     expect(live.adReferral).toEqual(referral);
     expect(stored.adReferral).toEqual(referral);
+  });
+
+  it('flags what the AI agent of a business wrote, received and own, live and from history', async () => {
+    const onMessage = jest.fn();
+    const onMessageCreate = jest.fn();
+    const onHistoryMessages = jest.fn();
+    const adapter = newAdapter();
+    await adapter.initialize({ onMessage, onMessageCreate, onHistoryMessages });
+    baileys.getContentType.mockReturnValue('conversation');
+    const message = (id: string, fromMe: boolean, mark?: boolean) => ({
+      key: { remoteJid: '628111@s.whatsapp.net', fromMe, id },
+      message: { conversation: 'We open at nine.' },
+      messageTimestamp: 1700000000,
+      ...(mark === undefined ? {} : { is1PBizBotMessage: mark }),
+    });
+    const flags = (messages: IncomingMessage[]) => messages.map(m => [m.id, m.isAiGenerated]);
+
+    fakeSock.fire('messages.upsert', {
+      type: 'notify',
+      messages: [message('AI', false, true), message('PERSON', false), message('OWN_AI', true, true)],
+    });
+    await waitUntil(() => onMessage.mock.calls.length > 1 && onMessageCreate.mock.calls.length > 0, 2000);
+    fakeSock.fire('messaging-history.set', {
+      contacts: [],
+      chats: [],
+      messages: [message('AI_H', false, true), message('PERSON_H', false, false), message('OWN_AI_H', true, true)],
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+
+    const received = (onMessage.mock.calls as Array<[IncomingMessage]>).map(([m]) => m);
+    expect(flags(received)).toEqual([
+      ['AI', true],
+      ['PERSON', undefined],
+    ]);
+    expect(received[1]).not.toHaveProperty('isAiGenerated');
+    expect(flags((onMessageCreate.mock.calls as Array<[IncomingMessage]>).map(([m]) => m))).toEqual([['OWN_AI', true]]);
+    const [stored] = onHistoryMessages.mock.calls[0] as [IncomingMessage[]];
+    expect(flags(stored)).toEqual([
+      ['AI_H', true],
+      ['PERSON_H', undefined],
+      ['OWN_AI_H', true],
+    ]);
   });
 
   describe('commerce messages map the same way on the live and history paths', () => {
@@ -5107,10 +5168,10 @@ describe('BaileysAdapter inbound fan-out', () => {
     });
   });
 
-  it('EDIT protocolMessage: extracts media caption correctly (e.g. image caption)', async () => {
+  it.each(['imageMessage', 'instantImageMessage'])('EDIT protocolMessage: reads the caption of an %s', async kind => {
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
     const baileys = jest.requireMock('@whiskeysockets/baileys') as { getContentType: jest.Mock };
-    baileys.getContentType.mockReturnValueOnce('protocolMessage').mockReturnValueOnce('imageMessage');
+    baileys.getContentType.mockReturnValueOnce('protocolMessage').mockReturnValueOnce(kind);
 
     const onMessage = jest.fn();
     const onMessageEdited = jest.fn();
@@ -5131,7 +5192,10 @@ describe('BaileysAdapter inbound fan-out', () => {
               key: { id: 'ORIGINAL_MSG_ID' },
               type: 14, // MESSAGE_EDIT
               editedMessage: {
-                imageMessage: { caption: 'Edited image caption text' },
+                [kind]: {
+                  caption: 'Edited image caption text',
+                  contextInfo: { mentionedJid: ['628222@s.whatsapp.net'] },
+                },
               },
             },
           },
@@ -5151,6 +5215,7 @@ describe('BaileysAdapter inbound fan-out', () => {
     expect(edited.timestamp).toBe(1700000035);
     expect(edited.type).toBe('image');
     expect(edited.hasMedia).toBe(true);
+    expect(edited.mentionedIds).toEqual(['628222@c.us']);
   });
 
   it('EDIT protocolMessage: correctly maps senderId for own outgoing edits (fromMe = true)', async () => {
@@ -6952,13 +7017,19 @@ describe('BaileysAdapter store-backed ops', () => {
     },
   );
 
+  // Recipients read the new caption from content of the message's own kind, and nothing else in it.
+  const recaptioned = (kind: string) => ({ forward: { key: ownStored.key, message: { [kind]: { caption: 'new' } } } });
   it.each([
-    ['a text with a link preview', { extendedTextMessage: { text: 'hi' } }],
-    ['a photo caption', { imageMessage: { caption: 'old' } }],
-    ['a video caption', { videoMessage: { caption: 'old' } }],
-    ['a document caption', { documentMessage: { caption: 'old', fileName: 'a.pdf' } }],
-    ['a text in a disappearing chat', { ephemeralMessage: { message: { conversation: 'hi' } } }],
-  ])('editMessage still edits %s', async (_kind, message) => {
+    ['a text with a link preview', { extendedTextMessage: { text: 'hi' } }, { text: 'new', linkPreview: null }],
+    ['a photo caption', { imageMessage: { caption: 'old', directPath: '/a' } }, recaptioned('imageMessage')],
+    ['a video sent without a caption', { videoMessage: { directPath: '/a' } }, recaptioned('videoMessage')],
+    ['a document caption', { documentMessage: { caption: 'old', fileName: 'a.pdf' } }, recaptioned('documentMessage')],
+    [
+      'a text in a disappearing chat',
+      { ephemeralMessage: { message: { conversation: 'hi' } } },
+      { text: 'new', linkPreview: null },
+    ],
+  ])('editMessage still edits %s', async (_kind, message, content) => {
     jest
       .requireMock<Record<string, jest.Mock>>('@whiskeysockets/baileys')
       .normalizeMessageContent.mockImplementation((c: { ephemeralMessage?: { message: unknown } } | undefined) =>
@@ -6972,7 +7043,9 @@ describe('BaileysAdapter store-backed ops', () => {
       timestamp: SENT_AT,
       engineChatId: '628111@c.us',
     });
-    expect(fakeSock.sendMessage).toHaveBeenCalledTimes(1);
+    expect(fakeSock.sendMessage.mock.calls.map(([, sent]) => sent as unknown)).toEqual([
+      { ...content, edit: ownStored.key },
+    ]);
   });
 
   it('editMessage throws MessageNotFoundError when the stored key belongs to another chat', async () => {

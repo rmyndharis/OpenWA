@@ -78,7 +78,7 @@ describe('whom the deletion of a status reaches', () => {
   const deletion = async (
     postedAt: number,
     onRecord: string[],
-    opts: { id?: string; without?: string[]; inStoreOnly?: boolean; recordFails?: boolean } = {},
+    opts: { id?: string; without?: string[]; inStoreOnly?: boolean; recordFails?: boolean; unloaded?: boolean } = {},
   ) => {
     const receivers = new Set(onRecord);
     const held = [OWN, THEIRS, CHAT].map(id => ({
@@ -87,9 +87,16 @@ describe('whom the deletion of a status reaches', () => {
     }));
     const find = (id: string) => held.find(status => String(status.id) === id);
     let reached: string[] | undefined;
+    let loaded = !opts.unloaded;
     const modules: Record<string, unknown> = {
       WAWebCollections: {
-        Status: { getMyStatus: () => ({}) },
+        Status: {
+          getMyStatus: () => (loaded ? {} : undefined),
+          sync: async () => {
+            await new Promise(resolve => setImmediate(resolve));
+            loaded = true;
+          },
+        },
         Msg: {
           get: (id: string) => (opts.inStoreOnly ? undefined : find(id)),
           getMessagesById: ([id]: string[]) => Promise.resolve({ messages: [find(id)].filter(Boolean) }),
@@ -174,6 +181,14 @@ describe('whom the deletion of a status reaches', () => {
     await expect(
       deletion(LINKED_AT - 60, ['ann@lid'], { without: ['WAWebUserPrefsMultiDevice', 'WAWebStatusDBMessageInfo'] }),
     ).resolves.toEqual({ reached: ['ann@lid'], failure: undefined });
+  });
+
+  // The library sends nothing, and says nothing, while the page has no status of the account.
+  it('is the same on a page that has not loaded the statuses of the account yet', async () => {
+    await expect(deletion(LINKED_AT + 61, ['ben@lid'], { unloaded: true })).resolves.toEqual({
+      reached: ['ben@lid'],
+      failure: undefined,
+    });
   });
 
   it('is nobody when the record fails, and the failure is answered', async () => {

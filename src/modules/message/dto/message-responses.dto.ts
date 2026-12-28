@@ -325,6 +325,13 @@ export class ChatHistoryMessageDto {
   })
   forwardingScore?: number;
 
+  @ApiPropertyOptional({
+    description:
+      'True when WhatsApp marks the message as written by the AI agent of a WhatsApp Business account. Absent otherwise, which does not say that a person wrote it.',
+    example: true,
+  })
+  isAiGenerated?: boolean;
+
   @ApiPropertyOptional({ type: ChatHistoryCallDto, description: 'Set for `call` messages.' })
   call?: ChatHistoryCallDto;
 
@@ -422,4 +429,26 @@ export class MessageReceiptsResponseDto {
 
   @ApiPropertyOptional({ description: 'Number of participants remaining to play', example: 0 })
   playedRemaining?: number;
+}
+
+/** What the route that fetches the file of a message answers; the bytes are served by the media route. */
+export class StoreMessageMediaResponseDto {
+  @ApiProperty({ description: 'The type the sender gave the file.', example: 'image/jpeg' })
+  mimetype!: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Size of the file in bytes. Left out for a file stored already when the storage does not tell its size.',
+    example: 48213,
+  })
+  sizeBytes?: number;
+
+  @ApiPropertyOptional({ description: 'The name the sender gave the file.', example: 'invoice.pdf' })
+  filename?: string;
+
+  @ApiProperty({
+    description: '`true` when the file was fetched from WhatsApp now, `false` when it was stored already.',
+    example: true,
+  })
+  fetched!: boolean;
 }

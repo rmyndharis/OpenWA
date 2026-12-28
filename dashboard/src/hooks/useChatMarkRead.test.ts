@@ -172,3 +172,30 @@ test('initial message load failure on a chat with unreadCount 0 does not mark it
   rerender({ loadingMessages: false, messagesError: true });
   assert.deepEqual(unreadCalls, []);
 });
+
+test('a read without an answer is reported in the words of the page, not in those of the browser', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(globalThis, 'fetch', () => Promise.reject(new TypeError('Failed to fetch')));
+  const warning = t.mock.method(noopToast, 'warning');
+  const chat = makeChat('15550005555@c.us', 1);
+  const { sessionList, wrapper } = makeHarness([chat]);
+  rtl.renderHook(
+    () =>
+      useChatMarkRead({
+        sessionList,
+        activeChat: chat,
+        canMarkRead: true,
+        engineType: 'baileys',
+        messages: [],
+        loadingMessages: false,
+        messagesError: false,
+      }),
+    { wrapper },
+  );
+  t.mock.timers.tick(1_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(
+    warning.mock.calls.map(call => call.arguments),
+    [['chats.errors.markRead', 'toast.connectionLost.message']],
+  );
+});

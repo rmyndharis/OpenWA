@@ -479,6 +479,9 @@ export async function changeLabelInPage(chatId: string, labelId: string, add: bo
  * minute allows for a post the linking itself overlapped. A post after that keeps its own record, which may be narrower
  * than the audience of today. A build that does not say when it was linked records for every post.
  *
+ * A page that has not loaded the account's statuses yet, as right after a start, loads them first: until then the
+ * library sends no revoke, and does not say so.
+ *
  * Answers `false` when the receivers are known to be missing and the build cannot record them: nothing was sent, and
  * the revoke would not reach them. An id that is not a status of the account is left to the library's own answer.
  * Every lookup tests the answer and guards the throw, as in {@link pinInPage}. Self-contained, since Puppeteer ships it
@@ -505,6 +508,8 @@ export async function recordStatusReceiversInPage(statusId: string): Promise<boo
     ((await call(messages, 'getMessagesById')?.([statusId])) as { messages?: unknown[] } | undefined)
       ?.messages?.[0]) as Held | undefined;
   if (!status?.id.fromMe || !status.id.remote.isStatus()) return true;
+  const statuses = find('WAWebCollections')?.Status as Module;
+  if (!call(statuses, 'getMyStatus')?.()) await call(statuses, 'sync')?.();
 
   const linkedAt = call(find('WAWebUserPrefsMultiDevice'), 'getPairingTimestamp')?.();
   if (typeof linkedAt === 'number' && status.t > linkedAt + 60) return true;

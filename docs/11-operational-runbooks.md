@@ -227,7 +227,9 @@ curl -H "X-API-Key: $API_KEY" \
 # (about 4/3 of the file size) until its row is stored, in one of INBOUND_MEDIA_CONCURRENCY
 # slots per session, so a session holds at most INBOUND_MEDIA_CONCURRENCY x 4 x
 # ceil(MEDIA_DOWNLOAD_MAX_BYTES / 3) bytes (about 267 MiB at the defaults) even while inserts
-# stall. Lower either setting to shrink that bound (MEDIA_DOWNLOAD_MAX_BYTES also caps outbound
+# stall. A file asked for with POST .../messages/{chatId}/{messageId}/media comes on top, one
+# download at a time per session.
+# Lower either setting to shrink that bound (MEDIA_DOWNLOAD_MAX_BYTES also caps outbound
 # media sends), or set MEDIA_DOWNLOAD_ENABLED=false to hold none. Media logged as "No room for
 # inbound media" arrived with the omitted marker because no slot was freed for 2 x
 # MEDIA_DOWNLOAD_TIMEOUT_MS. A slot is held until its message's commit settles: the

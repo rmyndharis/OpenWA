@@ -119,6 +119,7 @@ flowchart TB
         HOME[Dashboard /]
         SESSIONS[Sessions /sessions]
         CHATS[Chats /chats]
+        AUTOREPLY[Auto Reply /autoreply]
         NUMBERS[Number Checker /number-checker]
         WEBHOOKS[Webhooks /webhooks]
         TEMPLATES[Templates /templates]
@@ -156,10 +157,13 @@ mounted for any admin key.
                      group, clear, delete) [operator]; contact info
                      panel and group info dialog; new chat / new group [operator]; read-only
                      channel feed on whatsapp-web.js; opt-in new-message alerts)
+/autoreply         → Auto Reply (a session's automation rules: create, edit, enable / disable, delete; a rule
+                     that replies in groups or to every message says so) [operator]
 /number-checker    → Number Checker (single and bulk check of whether numbers are on WhatsApp) [operator]
 /webhooks          → Webhooks (per-session webhook endpoints)
 /templates         → Message Templates
-/message-tester    → Message Tester (ad-hoc send-* + check-number)
+/message-tester    → Message Tester (ad-hoc send-* + check-number; the bulk mode sends one message to up
+                     to 100 recipients, can start from a saved template, and lists the result of each)
 /logs              → Activity / Audit Logs            [admin only]
 /api-keys          → API Keys Management              [admin, unscoped key only]
 /infrastructure    → Infrastructure status & config   [admin, unscoped key only]
@@ -435,13 +439,13 @@ mounted for any admin key.
 ### Bespoke components
 
 The UI is built from a small set of project-specific components under `dashboard/src/components/`,
-most with a colocated CSS file. Seven top-level components ship none: `ErrorBoundary` styles inline
+most with a colocated CSS file. Eight top-level components ship none: `ErrorBoundary` styles inline
 via `style={{...}}`, `GithubIcon` carries no styling beyond `fill="currentColor"`, `Modal` reuses the
-global `.modal-*` rules from `index.css`, `GroupPicker` and `SessionScopePicker` are styled by the
-one page that uses each (`pages/MessageTester.css`, `pages/ApiKeys.css`), and `RoleProvider` and
-`NumberCheckProvider` render no DOM. Under `chats/` only `RoomSearch` ships its own stylesheet: the
-other components take their classes from `pages/Chats.css`, and `MediaLightbox` adds the
-`yet-another-react-lightbox` vendor CSS. There is no design-system package to pull from.
+global `.modal-*` rules from `index.css`, `GroupPicker`, `BatchPanel` and `SessionScopePicker` are
+styled by the one page that uses each (`pages/MessageTester.css`, `pages/ApiKeys.css`), and
+`RoleProvider` and `NumberCheckProvider` render no DOM. Under `chats/` only `RoomSearch` ships its
+own stylesheet: the other components take their classes from `pages/Chats.css`, and `MediaLightbox`
+adds the `yet-another-react-lightbox` vendor CSS. There is no design-system package to pull from.
 
 | Component                    | File                                 | Responsibility                                                                                                                         |
 | ---------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -451,12 +455,13 @@ other components take their classes from `pages/Chats.css`, and `MediaLightbox` 
 | `Modal`                      | `components/Modal.tsx`               | Accessible dialog (`role="dialog"`, Escape/overlay close, focus trap + restore); uses the global `.modal-*` styles                     |
 | `CustomSelect`               | `components/CustomSelect.tsx`        | Keyboard-navigable select replacement (type-ahead, arrow keys) used by Sessions / Logs / Login                                         |
 | `DashboardCharts`            | `components/DashboardCharts.tsx`     | `recharts`-based message-volume / activity charts on the Dashboard                                                                     |
-| `FilterBuilder`              | `components/FilterBuilder.tsx`       | Visual condition builder for webhook event filters                                                                                     |
+| `FilterBuilder`              | `components/FilterBuilder.tsx`       | Visual condition builder for webhook event filters and automation rules                                                                |
 | `GlobalSearch`               | `components/GlobalSearch.tsx`        | Debounced message search behind a toggle in the Chats sidebar header, with all-sessions / current-session scope                        |
 | `PluginInstances`            | `components/PluginInstances.tsx`     | Per-plugin instance list: create / edit / delete and secret regeneration                                                               |
 | `ErrorBoundary`              | `components/ErrorBoundary.tsx`       | Top-level React error boundary wrapping the whole app                                                                                  |
 | `GithubIcon`                 | `components/GithubIcon.tsx`          | Inline brand SVG                                                                                                                       |
 | `GroupPicker`                | `components/GroupPicker.tsx`         | Searchable multi-select of a session's groups, used by the Message Tester's multi-group send                                           |
+| `BatchPanel`                 | `components/BatchPanel.tsx`          | One bulk batch of the Message Tester: its progress, the result of each recipient, the cancel and the copy of the failed ones           |
 | `SessionScopePicker`         | `components/SessionScopePicker.tsx`  | Per-key session scope checklist on the API Keys page                                                                                   |
 | `RoleProvider`               | `components/RoleProvider.tsx`        | Context holding the logged-in key's role, read with `useRole` (`canWrite` gates write actions)                                         |
 | `NumberCheckProvider`        | `components/NumberCheckProvider.tsx` | Holds the Number Checker's bulk run and its rows above the routes, so leaving the page does not stop a run; read with `useNumberCheck` |
@@ -472,7 +477,19 @@ description and participants), `ChatDialogs` (mute and save-contact dialogs), `C
 `ChatAvatar`, `KindIcon`, `StatusComposeModal` and `StatusMedia`. Prompt choices arrive on live
 `message.received` as top-level `buttons` and are also stored in message `metadata.buttons` so a
 reload can re-render them. Clicking still requires the prompt to be in the engine store; an evicted
-prompt 404s. A read-only key sees the choices disabled and gets no reply, react or delete actions,
+prompt 404s. A message whose file the list left out shows a button in place of it: a press reads the
+media route and, on a `404`, has the gateway fetch the file from WhatsApp with
+`POST /sessions/:sessionId/messages/:chatId/:messageId/media`. A picture, sticker, video or voice
+note then shows in its bubble, whether the gateway held it or fetched it, and a document is saved. A
+refusal says why, and the button can be pressed again only when another try can help. A message
+without a file, a key that may not fetch it and a gateway older than the route get a plain "Media
+unavailable". What a press came to is kept until the page is left: a chat that is closed and opened
+again still shows the picture, the fetch that is running or the refusal. For a read-only key the
+press reads the route and no more, and a file that is not there is "Media unavailable" too. Every
+video and voice note, in a chat and in the status tab, has a download link under its player
+(`MediaSaveLink`), for a browser that cannot play or save it.
+
+A read-only key sees the prompt choices disabled and gets no reply, react or delete actions,
 the same as the disabled composer, no message search in the sidebar or in a chat, no New chat
 button, and of a chat's actions only its contact or group info.
 
@@ -492,20 +509,31 @@ matches it (`utils/templateSlash.ts`), for a key that can write and with no file
 Send button or a click puts the highlighted template's text in the field, to be edited and sent
 like any other message; Escape or the picker's close button leaves the draft to be sent as typed,
 and a send the gateway refuses gives the draft back with the picker still closed for it.
+The canned replies button beside the emoji toggle, there for any API key that has the picker, lists the
+same templates with a search over their names and texts. The one picked goes in at the caret of the
+draft, and takes the place of the draft only where that is a `/` word. A composer too narrow for both
+toggles leaves this button out.
 A template with placeholders such as `{{name}}` is not sent exactly as inserted, and the composer
 says the placeholders are to be filled in for as long as one of them is left in the draft. A thread
 at its bottom stays there when the composer under it changes height, and a thread the page scrolled
-to a search hit stays on that message. A button that closes with the focus on it (an emoji of the
-panel, the remove button of a staged file, the close button of the reply banner) hands the focus to
-the message field, except after a tap, which would raise a phone's keyboard; Escape on an emoji does
-the same, and so does starting a reply from the menu of a message.
+to a search hit stays on that message. A button that closes with the focus on it (an emoji or a
+template of a panel, the remove button of a staged file, the close button of the reply banner) hands
+the focus to the message field, except after a tap, which would raise a phone's keyboard; Escape
+inside either panel does the same, and so does starting a reply from the menu of a message.
 
 The message thread is paged. `useChatMessages` is a `useInfiniteQuery` whose cursor is the number
 of DB rows fetched so far, not the length of the rendered list — the thread also carries engine
 history and drops the duplicates between the two, so its length is not an offset the gateway would
-agree with. Reaching the top requests the next page; the reading position is held across the
-prepend rather than jumping. Both rules are pure functions with tests: `utils/messagePages.ts` for
-the cursor, `shouldFetchOlderMessages` in `utils/scrollDecision.ts` for when to ask.
+agree with. Reaching the top requests the next page. Both rules are pure functions with tests:
+`utils/messagePages.ts` for the cursor, `shouldFetchOlderMessages` in `utils/scrollDecision.ts` for
+when to ask. Older messages that land above the reader leave the reading position where it is,
+whether they come with such a page, with a refresh or with a history that was late. The position is
+that of a message, so a chat opened again shows the one its reader left. One whose messages are all
+gone, as after a clear, opens at its newest message.
+
+What the thread was read too early for is asked for on its own every five seconds, without reading
+its pages again: the history that WhatsApp Web refuses while it reloads its page, and the outcome of
+a message that was still being sent. A channel asks for its posts as often while the page reloads.
 
 Pages live under `dashboard/src/pages/`, each as a `*.tsx` + `*.css` pair (e.g. `Sessions.tsx` +
 `Sessions.css`). Pages are lazy-loaded in `App.tsx` via `React.lazy` + `Suspense`.

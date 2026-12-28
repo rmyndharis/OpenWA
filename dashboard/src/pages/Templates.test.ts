@@ -199,6 +199,18 @@ test('any other failed read shows the error, not an empty library', async () => 
   assert.equal(rtl.screen.queryByText('No templates saved') === null, true);
 });
 
+test('templates that could not be read again stay on screen, under a line that says so', async () => {
+  templates = [{ id: 'tpl-1', name: 'invoice-reminder', body: 'Hi {{name}}' }];
+  renderTemplates();
+  await rtl.screen.findByText('invoice-reminder');
+  assert.equal(rtl.screen.queryAllByRole('alert').length, 0);
+
+  templatesStatus = 500;
+  await rtl.act(() => queryClient!.refetchQueries({ queryKey: ['sessions', 'sess-1', 'templates'] }));
+  assert.equal((await rtl.screen.findByRole('alert')).textContent, 'Failed to load data');
+  rtl.screen.getByText('invoice-reminder');
+});
+
 test('a successful empty read still shows the empty state', async () => {
   renderTemplates();
   // Before a session is selected the templates read has not started and the list is briefly empty, so

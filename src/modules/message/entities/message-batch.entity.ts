@@ -27,6 +27,8 @@ export interface BatchMessageError {
   reason?: string;
   /** With `SEND_PACING_LIMITED`: seconds until the session accepts sends again, from the refusal on. */
   retryAfterSeconds?: number;
+  /** With `SEND_FAILED`: the message may have gone out all the same. Left out otherwise. */
+  outcomeUnknown?: true;
 }
 
 export interface BatchMessageResult {

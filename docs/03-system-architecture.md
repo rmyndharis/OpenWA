@@ -943,7 +943,8 @@ export interface EngineEventCallbacks {
   // timeouts for a message still being processed, then 5 minutes for the session, at most 64 changes at once. A change
   // that cannot wait, or is still waiting when the time runs out, is dropped.
   onMessageCreate?: (message: IncomingMessage, ticket?: InboundTicket) => void; // outgoing (incl. linked-phone sends)
-  onMessageAck?: (messageId: string, status: DeliveryStatus, chatId?: string) => void;
+  // earlierChatId: the phone number the chat had before WhatsApp moved it to the lid (whatsapp-web.js).
+  onMessageAck?: (messageId: string, status: DeliveryStatus, chatId?: string, earlierChatId?: string) => void;
   onMessageReceipt?: (event: MessageReceiptEvent) => void; // per-recipient group/status receipts (Baileys only)
   onMessageRevoked?: (
     message: RevokedMessage,

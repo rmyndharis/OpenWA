@@ -2,6 +2,7 @@ import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
 import { readCurrentLid } from './wwebjs-contacts';
 import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import { countsTowardSendBreaker, sentNothing } from '../../modules/message/send-pacing.service';
 import * as loadRemoteMediaModule from '../../common/media/load-remote-media';
@@ -453,6 +454,58 @@ describe('whatsapp-web.js operations that race a session teardown', () => {
     expect(forward).not.toHaveBeenCalled();
     expect(onDisconnected).toHaveBeenCalledTimes(1);
     expect(adapter.getStatus()).toBe(EngineStatus.DISCONNECTED);
+  });
+
+  describe('the lookup of a quoted message by the id it goes by now', () => {
+    const quoting = (client: Record<string, unknown>) => {
+      const sendMessage = jest.fn(() => Promise.reject(new Error('Could not get the quoted message.')));
+      const { adapter } = readyAdapter({
+        getNumberId: () => Promise.resolve(found(LID)),
+        getMessageById: () => Promise.resolve(null),
+        sendMessage,
+        ...client,
+      });
+      const onDisconnected = jest.fn();
+      (adapter as unknown as { callbacks: unknown }).callbacks = { onDisconnected };
+      const quotedMessageId = `true_${CHAT}_3EB0ABCD`;
+      return {
+        adapter,
+        sendMessage,
+        onDisconnected,
+        send: () => adapter.sendLocationMessage(CHAT, { latitude: 1, longitude: 2, quotedMessageId }),
+      };
+    };
+
+    // As for the read before a forward: the send has its answer by then, and a live page only quoted the words.
+    it('leaves the session ready when it says "connection closed" and the page is alive', async () => {
+      const { adapter, sendMessage, onDisconnected, send } = quoting({
+        pupPage: { isClosed: () => false },
+        pupBrowser: { isConnected: () => true },
+        getChatById: () => Promise.reject(new Error('Evaluation failed: Error: connection closed')),
+      });
+
+      const result = await outcomeOf(send());
+
+      expect(result).toEqual({ error: expect.any(MessageNotFoundError) as unknown });
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(onDisconnected).not.toHaveBeenCalled();
+      expect(adapter.getStatus()).toBe(EngineStatus.READY);
+    });
+
+    it('still reports a page that is gone', async () => {
+      const { adapter, sendMessage, onDisconnected, send } = quoting({
+        pupPage: { isClosed: () => true },
+        pupBrowser: { isConnected: () => false },
+        getChatById: () => Promise.reject(closedTarget()),
+      });
+
+      const result = await outcomeOf(send());
+
+      expect(result).toEqual({ error: expect.any(MessageNotFoundError) as unknown });
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(onDisconnected).toHaveBeenCalledTimes(1);
+      expect(adapter.getStatus()).toBe(EngineStatus.DISCONNECTED);
+    });
   });
 
   it('keeps a send that was already on the wire an outcome-unknown failure', async () => {

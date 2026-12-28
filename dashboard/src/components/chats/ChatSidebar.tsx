@@ -96,7 +96,10 @@ interface ChatSidebarProps {
   };
   statusTab: {
     loading: boolean;
+    /** Set when no statuses could be read. */
     error: boolean;
+    /** Set when the statuses on screen could not be read again. */
+    stale?: boolean;
     groups: ContactStatusGroup[];
     activeContactId: string | null;
     onSelectContact: (contactId: string) => void;
@@ -443,6 +446,10 @@ function ChatSidebar({
   }
   // Read on every render of the list, so the rows' Today and Yesterday move on with the first render of a new day.
   const today = new Date().toDateString();
+  const channelsStale = Boolean(channelsTab.query.error && channelsTab.query.data?.length);
+  const staleReason =
+    (activeTab === 'channels' && channelsStale && t('dashboard.loadError')) ||
+    (activeTab === 'status' && statusTab.stale && t('chats.status.loadError'));
 
   if (newChatPanel) {
     return <aside className="chats-sidebar">{newChatPanel}</aside>;
@@ -656,6 +663,14 @@ function ChatSidebar({
         </div>
       )}
 
+      {/* A failed refetch keeps the channels or statuses on screen, which can be out of date. */}
+      {staleReason && (
+        <div className="error-banner" role="alert">
+          <AlertCircle size={20} />
+          <span className="error-banner-text">{staleReason}</span>
+        </div>
+      )}
+
       {/* Channels list — wwjs-only (newsletter/channel API isn't implemented on Baileys, which
           throws 501 for both listing and reading). channelsQuery is gated off entirely on that
           engine, so the branch order below never depends on a request having actually run. */}
@@ -673,7 +688,7 @@ function ChatSidebar({
             <div className="chats-list-loading">
               <Loader2 className="animate-spin" size={24} />
             </div>
-          ) : channelsTab.query.error ? (
+          ) : channelsTab.query.error && !channelsTab.query.data?.length ? (
             <div className="chats-list-empty">
               <AlertCircle size={24} className="text-warn" />
               <span>{t('chats.channels.notReady')}</span>
@@ -744,7 +759,8 @@ function ChatSidebar({
             </div>
           ) : statusTab.groups.length === 0 ? (
             <div className="chats-list-empty">
-              <span>{t('chats.status.empty')}</span>
+              {/* A search that matches none says nothing about the statuses there are. */}
+              <span>{t(searchQuery ? 'chats.empty' : 'chats.status.empty')}</span>
             </div>
           ) : (
             statusTab.groups.map(group => (

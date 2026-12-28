@@ -61,7 +61,7 @@ describe('a keyed Baileys send refused with the not-ready 409', () => {
     sock = fakeSock();
     replacement = fakeSock();
     current = sock;
-    loadLib = jest.fn().mockResolvedValue({});
+    loadLib = jest.fn().mockResolvedValue({ proto: { Message: { fromObject: (content: unknown) => content } } });
     getStoredMessage = jest.fn((id: string) =>
       Promise.resolve({ key: { remoteJid: LID, id, fromMe: false }, message: { conversation: 'quoted' } }),
     );
@@ -290,7 +290,10 @@ describe('a keyed Baileys send refused with the not-ready 409', () => {
       Promise.resolve({ key: { remoteJid: LID, id, fromMe: true }, message: { conversation: 'mine' } }),
     );
     loadLib.mockResolvedValue({
-      proto: { PinInChat: { Type: { PIN_FOR_ALL: 1 } } },
+      proto: {
+        Message: { fromObject: (content: unknown) => content },
+        PinInChat: { Type: { PIN_FOR_ALL: 1 } },
+      },
       normalizeMessageContent: (content: unknown) => content,
     });
     sock.sendMessage.mockImplementation(() => {

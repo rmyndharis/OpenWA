@@ -8,7 +8,9 @@ import {
   chatOfPage,
   isIndividualWid,
   messageIdByAuthor,
+  earlierChatOf,
   messageIdInChat,
+  messageIdWithoutChat,
   parseWaId,
   phoneDigits,
   rememberChatOfPage,
@@ -313,7 +315,42 @@ describe('wa-id', () => {
     });
   });
 
+  describe('earlierChatOf', () => {
+    const ME = '628000@c.us';
+    const PHONE = '628111@c.us';
+
+    it('is the phone number at the end of a message whose id names the lid', () => {
+      expect(earlierChatOf('true_148000111@lid_3EB0AA', ME, PHONE)).toBe(PHONE);
+      expect(earlierChatOf('false_148000111@lid_3EB0AA', PHONE, ME)).toBe(PHONE);
+      expect(earlierChatOf('false_148000111@lid_3EB0AA', '628111:3@s.whatsapp.net', ME)).toBe(PHONE);
+    });
+
+    it('is none for a message whose id and end name one chat, that names no person, or whose end is unknown', () => {
+      for (const [id, from, to] of [
+        ['true_148000111@lid_3EB0AA', ME, '148000111@lid'],
+        ['false_628111@c.us_3EB0AA', PHONE, ME],
+        ['false_120363000111@g.us_3EB0AA_148000111@lid', '120363000111@g.us', ME],
+        ['true_120363111222@newsletter_3EB0AA', '120363111222@newsletter', ME],
+        ['3EB0AA', PHONE, ME],
+        ['true_148000111@lid_3EB0AA', ME, undefined],
+        ['true_628999@c.us_3EB0AA', ME, PHONE],
+      ]) {
+        expect(earlierChatOf(id!, from, to)).toBeUndefined();
+      }
+    });
+  });
+
   describe('messageIdInChat', () => {
+    it('leaves an id as it is for the chat of another person, whose name is of the same kind', () => {
+      for (const [id, chat] of [
+        ['true_148000111@lid_3EB0AA', '148000222@lid'],
+        ['true_628111222@c.us_3EB0AA', '628111333@c.us'],
+        ['false_628111222@c.us_3EB0AA', '628111333@s.whatsapp.net'],
+      ]) {
+        expect(messageIdInChat(id, chat)).toBe(id);
+      }
+    });
+
     it("rewrites a person's chat to the form given, whichever way round", () => {
       expect(messageIdInChat('false_628111222@c.us_3EB0AA', '148000111@lid')).toBe('false_148000111@lid_3EB0AA');
       expect(messageIdInChat('true_148000111@lid_3EB0AA', '628111222@c.us')).toBe('true_628111222@c.us_3EB0AA');
@@ -349,6 +386,33 @@ describe('wa-id', () => {
         'false_628111222@c.us_A_B_C',
       ]) {
         expect(messageIdInChat(id, '148000111@lid')).toBe(id);
+      }
+    });
+  });
+
+  describe('messageIdWithoutChat', () => {
+    it('is the same for the id that names the phone number of a chat and the one that names its lid', () => {
+      const id = messageIdWithoutChat('true_628111222@c.us_3EB0AA');
+      expect(messageIdWithoutChat('true_148000111@lid_3EB0AA')).toBe(id);
+      for (const other of [
+        'false_148000111@lid_3EB0AA',
+        'true_148000111@lid_3EB0AB',
+        'true_148000111@lid_3EB0AA_out',
+        '3EB0AA',
+      ]) {
+        expect(messageIdWithoutChat(other)).not.toBe(id);
+      }
+    });
+
+    it('leaves an id that names no chat of a person as it is', () => {
+      for (const id of [
+        '3EB0AA',
+        'true_120363000111@g.us_3EB0AA_628111222@c.us',
+        'true_120363111222@newsletter_3EB0AA',
+        'true_status@broadcast_3EB0AA',
+        '',
+      ]) {
+        expect(messageIdWithoutChat(id)).toBe(id);
       }
     });
   });

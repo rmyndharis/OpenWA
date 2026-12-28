@@ -81,8 +81,9 @@ test('an error that only mentions a failed load or a gateway status keeps its ow
     raise([
       ['Install failed', download],
       ['Send failed', upstream],
+      ['Catalog failed', 'Failed to fetch plugin catalog: Upstream returned HTTP 404'],
     ]),
-    ['Install failed', 'Send failed'],
+    ['Install failed', 'Send failed', 'Catalog failed'],
   );
 });
 
@@ -100,4 +101,11 @@ test('a request the gateway did not answer in time shows the localized detail', 
   const detail = container.querySelector('.toast-message')?.textContent;
   assert.equal(detail, i18nT('toast.requestTimeout'));
   assert.notEqual(detail, REQUEST_TIMEOUT_MESSAGE);
+
+  // Most pages put the reason into the title.
+  rtl.act(() => {
+    toast.error(`Failed to create webhook: ${REQUEST_TIMEOUT_MESSAGE}`);
+  });
+  const titles = Array.from(container.querySelectorAll('.toast-title'), title => title.textContent);
+  assert.equal(titles[1], `Failed to create webhook: ${i18nT('toast.requestTimeout')}`);
 });

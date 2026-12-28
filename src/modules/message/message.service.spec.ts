@@ -1246,6 +1246,20 @@ describe('MessageService', () => {
       expect(messageProjector.recordOutboundMessageEdit).not.toHaveBeenCalled();
     });
 
+    it('refuses an edit a plugin left without a text, as the request without one is', async () => {
+      (hookManager.execute as jest.Mock).mockResolvedValueOnce({
+        continue: true,
+        data: { input: { chatId: 'test@c.us', messageId: 'wa-msg-1', body: '' } },
+      });
+
+      await expect(
+        service.editMessage('sess-1', { chatId: 'test@c.us', messageId: 'wa-msg-1', body: 'secret' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(mockEngine.editMessage).not.toHaveBeenCalled();
+      expect(messageProjector.recordOutboundMessageEdit).not.toHaveBeenCalled();
+    });
+
     it('threads a plugin-rewritten edit body through to the engine and the stored row', async () => {
       (hookManager.execute as jest.Mock).mockResolvedValueOnce({
         continue: true,

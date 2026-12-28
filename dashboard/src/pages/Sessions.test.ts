@@ -98,6 +98,7 @@ function resetFetchCalls(): void {
   fetchCalls.length = 0;
   sessionProxy = { enabled: false, proxyType: null, proxyHost: null, hasCredentials: false };
   proxyGetFails = false;
+  unanswered = null;
   sessionListFailures = 0;
   sessionListEmpty = false;
   distinctFailureMessages = false;
@@ -119,6 +120,7 @@ function resetFetchCalls(): void {
   pairingGate = null;
   configPatchGate = null;
   proxyPatchGate = null;
+  readGate = null;
   afterMutation = null;
   listThrottle = null;
   listRefusals = 0;
@@ -140,6 +142,8 @@ let sessionConfig = {
   linkPreview: null as boolean | null,
 };
 let configPatchFails = false;
+// When set, the next request that changes something runs this, which is what the gateway made of it, and gets no answer.
+let unanswered: (() => void) | null = null;
 let proxyGetFails = false;
 // How many of the next GET /api/sessions reads fail, as they do while the gateway is down.
 let sessionListFailures = 0;
@@ -185,6 +189,13 @@ let pairingGate: Promise<void> | null = null;
 let configPatchGate: Promise<void> | null = null;
 // When set, PATCH .../proxy answers only once this settles.
 let proxyPatchGate: Promise<void> | null = null;
+// When set, the next GET .../config or .../proxy answers what is stored when it arrives, but only once this settles.
+let readGate: Promise<void> | null = null;
+const held = (answer: Response): Promise<Response> => {
+  const until = readGate ?? Promise.resolve();
+  readGate = null;
+  return until.then(() => answer);
+};
 // When set, runs on the macrotask after a create or delete has answered: a push that lands before
 // React has rendered what that answer wrote.
 let afterMutation: (() => void) | null = null;
@@ -220,6 +231,12 @@ function installFetchStub(): void {
       }
     }
     fetchCalls.push({ method, path, body, at: performance.now() });
+
+    if (unanswered && method !== 'GET') {
+      unanswered();
+      unanswered = null;
+      return Promise.reject(new DOMException('The gateway did not answer in time', 'TimeoutError'));
+    }
 
     if (method === 'GET' && path === '/api/sessions') {
       if (listRefusals > 0) {
@@ -286,7 +303,7 @@ function installFetchStub(): void {
 
     const configMatch = path.match(/^\/api\/sessions\/([^/]+)\/config$/);
     if (configMatch) {
-      if (method === 'GET') return Promise.resolve(jsonResponse({ ...sessionConfig }));
+      if (method === 'GET') return held(jsonResponse({ ...sessionConfig }));
       if (method === 'PATCH') {
         // Per-test switch: the revert case needs the write to fail while the initial read succeeds,
         // which a single stub response cannot express.
@@ -302,7 +319,7 @@ function installFetchStub(): void {
     const proxyMatch = path.match(/^\/api\/sessions\/([^/]+)\/proxy$/);
     if (proxyMatch) {
       if (method === 'GET' && proxyGetFails) return Promise.resolve(jsonResponse({ message: 'boom' }, 500));
-      if (method === 'GET') return Promise.resolve(jsonResponse({ ...sessionProxy }));
+      if (method === 'GET') return held(jsonResponse({ ...sessionProxy }));
       if (method === 'PATCH') {
         if (proxyPatchFails) {
           const answer = jsonResponse({ message: 'Proxy write refused' }, 500);
@@ -593,7 +610,11 @@ test('the list is read again while a card is initializing, which brings the reas
     assert.equal(card.querySelector('.session-error') === null, true);
 
     Object.assign(row, { lastError: LAUNCH_ERROR });
-    act(() => mock.timers.tick(30_000));
+    // The page sets the interval after it has drawn the card, on a busy computer noticeably later.
+    for (let i = 0; i < 200 && !within(card).queryByText(LAUNCH_ERROR); i++) {
+      act(() => mock.timers.tick(30_000));
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
 
     await within(card).findByText(LAUNCH_ERROR);
   } finally {
@@ -727,6 +748,77 @@ test('a failed refetch keeps the rows, and a search that matches none still show
   fireEvent.change(screen.getByPlaceholderText(/Search sessions/), { target: { value: 'no-such-session' } });
   await screen.findByText('No sessions found');
   screen.getByText('gateway unavailable');
+});
+
+// A change that got no answer can have been made all the same, so the page reads what the gateway has.
+test('a create without an answer reads the list again, which shows the session it made', async () => {
+  const { screen, fireEvent, within } = rtl;
+  resetFetchCalls();
+  const made: Session = { ...SESSION_QR, id: 'sess-slow-1', name: 'slow-bot', status: 'created', engineLoaded: false };
+  unanswered = () => SESSIONS.push(made);
+  try {
+    renderSessions();
+    await screen.findByText('new-device');
+    fireEvent.click(screen.getByRole('button', { name: 'New Session' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByPlaceholderText('e.g., marketing-bot'), { target: { value: 'slow-bot' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+
+    await screen.findByText('slow-bot');
+    // The toast has the reason; the list on screen is current, so no banner speaks of it.
+    const reasons = screen.getAllByText(/did not answer in time/).map(el => el.closest('.toast') !== null);
+    assert.deepEqual(reasons, [true]);
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(made), 1);
+  }
+});
+
+// A toast is gone after a few seconds, so what the list does not answer stays above it.
+const NOT_CREATED = "Session 'retry-bot' was not created: another database transaction stayed open. Retry the create.";
+const NO_ANSWER =
+  'The gateway did not answer in time. A change may still have been applied: check before trying again.';
+for (const [cause, fail, reason] of [
+  ['a refusal to be retried', () => (createFailure = { status: 503, message: NOT_CREATED }), NOT_CREATED],
+  ['no answer', () => (unanswered = () => undefined), NO_ANSWER],
+  // The list was read a moment ago, so the message does not say that the server cannot be reached.
+  ['a lost connection', () => (createFailure = { status: 502, message: 'HTTP 502' }), 'Failed to create session'],
+] as const) {
+  test(`a create that ends in ${cause} keeps its reason above a list without the session`, async () => {
+    const { screen, fireEvent, within, waitFor } = rtl;
+    resetFetchCalls();
+    fail();
+    renderSessions();
+    await screen.findByText('new-device');
+    fireEvent.click(screen.getByRole('button', { name: 'New Session' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByPlaceholderText('e.g., marketing-bot'), { target: { value: 'retry-bot' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => assert.ok(screen.queryAllByText(reason).some(el => !el.closest('.toast'))));
+    assert.equal(fetchCalls.filter(c => c.method === 'GET' && c.path === '/api/sessions').length, 2);
+  });
+}
+
+test('a delete without an answer reads the list again, which shows the session gone', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  resetFetchCalls();
+  const row: Session = { ...SESSION_STALE_ENGINE, id: 'sess-slow-2', name: 'slow-gone' };
+  const leave = () => {
+    if (SESSIONS.includes(row)) SESSIONS.splice(SESSIONS.indexOf(row), 1);
+  };
+  SESSIONS.push(row);
+  unanswered = leave;
+  try {
+    renderSessions();
+    const card = (await screen.findByText('slow-gone')).closest('.session-card') as HTMLElement;
+    fireEvent.click(within(card).getByRole('button', { name: 'Delete' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => assert.equal(screen.queryAllByText('slow-gone').length, 0));
+    screen.getByText(/did not answer in time/);
+  } finally {
+    leave();
+  }
 });
 
 test('Enter in the name field follows the same gate as the Create button', async () => {
@@ -2598,6 +2690,128 @@ test('a rejected write reverts the toggle instead of leaving it showing a state 
   // are being auto-rejected when the gateway still has it off.
   await rtl.waitFor(() => assert.equal((rtl.screen.getByRole('checkbox') as HTMLInputElement).checked, false));
   configPatchFails = false;
+});
+
+test('a toggle whose write got no answer shows what the gateway stored', async () => {
+  resetFetchCalls();
+  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000, linkPreview: null };
+  unanswered = () => (sessionConfig.autoRejectCalls = true);
+  renderSessions();
+
+  rtl.fireEvent.click(await openDetailFor('new-device'));
+  await rtl.screen.findByText(/did not answer in time/);
+  await rtl.waitFor(() => {
+    const toggle = rtl.screen.getByRole<HTMLInputElement>('checkbox');
+    assert.deepEqual([toggle.checked, toggle.disabled], [true, false]);
+  });
+});
+
+test('a proxy save without an answer shows the proxy that the gateway stored', async () => {
+  resetFetchCalls();
+  unanswered = () =>
+    (sessionProxy = { enabled: true, proxyType: 'http', proxyHost: 'proxy.internal:8080', hasCredentials: false });
+  renderSessions();
+
+  const card = (await rtl.screen.findByText('new-device')).closest('.session-card') as HTMLElement;
+  rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Proxy' }));
+  const dialog = rtl.within(await rtl.screen.findByRole('dialog'));
+  await dialog.findByText('No proxy configured');
+  rtl.fireEvent.click(dialog.getByRole('checkbox'));
+  rtl.fireEvent.change(dialog.getByLabelText('Proxy URL'), { target: { value: 'http://proxy.internal:8080' } });
+  rtl.fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+
+  await dialog.findByText('proxy.internal:8080 (http)');
+  // What was typed stays, to be saved again where it was not stored.
+  assert.equal(dialog.getByLabelText<HTMLInputElement>('Proxy URL').value, 'http://proxy.internal:8080');
+});
+
+// The next save goes by what is stored, so it waits for the read that says so.
+test('a proxy switched off without an answer holds Save until the stored proxy is read', async () => {
+  const { screen, fireEvent, within } = rtl;
+  resetFetchCalls();
+  sessionProxy = { enabled: true, proxyType: 'http', proxyHost: 'proxy.internal:8080', hasCredentials: true };
+  const read = pendingResponse();
+  unanswered = () => {
+    sessionProxy = { enabled: false, proxyType: null, proxyHost: null, hasCredentials: false };
+    readGate = read.promise;
+  };
+  renderSessions();
+  const dialog = within(await openProxyEditor());
+  fireEvent.click(dialog.getByRole('checkbox'));
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  await screen.findByText(/did not answer in time/);
+  assert.equal(dialog.queryByRole('button', { name: 'Save' }) === null, true, 'Save was offered before the read');
+
+  await finishResponse(read);
+  dialog.getByText('No proxy configured');
+  fireEvent.click(dialog.getByRole('checkbox'));
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  await dialog.findByText(/^Enter a valid http/);
+  assert.equal(fetchCalls.filter(c => c.method === 'PATCH').length, 1);
+});
+
+test('a proxy whose stored state is unknown is not switched on without an address', async () => {
+  const { fireEvent, within } = rtl;
+  resetFetchCalls();
+  sessionProxy = { enabled: true, proxyType: 'http', proxyHost: 'proxy.internal:8080', hasCredentials: true };
+  unanswered = () => {
+    sessionProxy = { enabled: false, proxyType: null, proxyHost: null, hasCredentials: false };
+    proxyGetFails = true;
+  };
+  renderSessions();
+  const dialog = within(await openProxyEditor());
+  fireEvent.click(dialog.getByRole('checkbox'));
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  // Neither the proxy that was there before the save nor "No proxy configured": the read failed.
+  await dialog.findByText('Failed to load data');
+  fireEvent.click(dialog.getByRole('checkbox'));
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  await dialog.findByText(/^Enter a valid http/);
+  assert.equal(fetchCalls.filter(c => c.method === 'PATCH').length, 1);
+});
+
+// The read after a write that got no answer belongs to the session it was sent for, as the answer itself does.
+test('the settings read after an unanswered toggle leave another session alone', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  resetFetchCalls();
+  const base = { maxReconnectAttempts: null, reconnectBaseDelay: 5000, linkPreview: null };
+  sessionConfig = { ...base, autoRejectCalls: false };
+  const read = pendingResponse();
+  unanswered = () => {
+    sessionConfig = { ...base, autoRejectCalls: true };
+    readGate = read.promise;
+  };
+  renderSessions();
+  fireEvent.click(await openDetailFor('new-device'));
+  await screen.findByText(/did not answer in time/);
+  fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'Close' })[0]);
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+
+  sessionConfig = { ...base, autoRejectCalls: false };
+  assert.equal((await openDetailFor('stale-engine')).checked, false);
+  await finishResponse(read);
+  assert.equal(screen.getByRole<HTMLInputElement>('checkbox').checked, false);
+});
+
+test('the proxy read after an unanswered save leaves another session alone', async () => {
+  const { screen, fireEvent, within } = rtl;
+  resetFetchCalls();
+  const read = pendingResponse();
+  unanswered = () => {
+    sessionProxy = { enabled: true, proxyType: 'http', proxyHost: 'proxy.internal:8080', hasCredentials: false };
+    readGate = read.promise;
+  };
+  renderSessions();
+  const first = await openProxyEditor();
+  setProxyDraft(first, 'http://proxy.internal:8080');
+  fireEvent.click(within(first).getByRole('button', { name: 'Save' }));
+  await screen.findByText(/did not answer in time/);
+  fireEvent.click(within(first).getByRole('button', { name: 'Cancel' }));
+
+  sessionProxy = { enabled: false, proxyType: null, proxyHost: null, hasCredentials: false };
+  const second = within(await openProxyEditor('stale-engine'));
+  await finishResponse(read);
+  second.getByText('No proxy configured');
 });
 
 // Close stays enabled while a toggle is saving, so another session's modal can be open by the time the

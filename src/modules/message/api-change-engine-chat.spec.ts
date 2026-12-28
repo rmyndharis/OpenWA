@@ -10,6 +10,7 @@ import type { EventsGateway } from '../events/events.gateway';
 import type { WebhookService } from '../webhook/webhook.service';
 import type { StatusStoreService } from '../status-store/status-store.service';
 import type { SessionLidResolver } from '../session/session-lid-resolver.service';
+import { waitUntil } from '../../../test/helpers/wait-until';
 
 /**
  * A delete or edit through the API acts on a message the engine found in the chat its caller named, which may be
@@ -31,6 +32,8 @@ describe('a delete or edit through the API, judged by the chat the engine found 
   let persisted: string[];
   let hooks: HookManager;
   let projector: MessageProjector;
+  // The phone number reported for LID; none unless a test sets one.
+  let phoneOfLid: string | null;
 
   const store = (row: Partial<Message>): Promise<unknown> =>
     messages.insert({
@@ -43,7 +46,7 @@ describe('a delete or edit through the API, judged by the chat the engine found 
       direction: MessageDirection.INCOMING,
       ...row,
     } as never);
-  const row = (): Promise<Message> => messages.findOneByOrFail({ waMessageId: 'WA-1' });
+  const row = (waMessageId = 'WA-1'): Promise<Message> => messages.findOneByOrFail({ waMessageId });
   const lidRef = (direction: 'incoming' | 'outgoing') => ({ chatId: LID, direction: direction as MessageDirection });
   const engineFound = (engineChatId?: string): void => {
     engine.deleteMessage.mockResolvedValue(engineChatId ? { engineChatId } : undefined);
@@ -62,6 +65,7 @@ describe('a delete or edit through the API, judged by the chat the engine found 
     engine = { deleteMessage: jest.fn(), editMessage: jest.fn() };
     engines.set('s1', engine as unknown as IWhatsAppEngine);
     hooks = new HookManager();
+    phoneOfLid = null;
     persisted = [];
     hooks.register('index', 'message:persisted', ctx => {
       persisted.push((ctx.data as { message: Message }).message.type);
@@ -79,8 +83,7 @@ describe('a delete or edit through the API, judged by the chat the engine found 
       undefined,
       undefined,
       undefined,
-      // No pairing of the lid and the phone number is reported.
-      { findPhoneForLid: jest.fn().mockResolvedValue(null) } as never,
+      { findPhoneForLid: (jid: string) => Promise.resolve(jid === LID ? phoneOfLid : null) } as never,
     );
     const pacing = { assertSendAllowed: jest.fn().mockResolvedValue(undefined) };
     service = new MessageService(messages, engines, projector, hooks, {} as never, pacing as never, {} as never);
@@ -157,6 +160,18 @@ describe('a delete or edit through the API, judged by the chat the engine found 
       expect(await row()).toMatchObject({ chatId: PHONE, type: 'revoked' });
     });
 
+    it('is cleared and edited by the phone number it came under when the engine keeps the chat under the lid now', async () => {
+      const engineRef = { chatId: PHONE, direction: MessageDirection.OUTGOING };
+      await store({ chatId: FILED, to: PHONE, direction: MessageDirection.OUTGOING, engineRef });
+      engineFound(LID);
+
+      await service.editMessage('s1', { chatId: PHONE, messageId: 'WA-1', body: 'edited' });
+      expect(await row()).toMatchObject({ chatId: FILED, body: 'edited' });
+
+      await service.deleteMessage('s1', { chatId: PHONE, messageId: 'WA-1' });
+      expect(await row()).toMatchObject({ chatId: FILED, type: 'revoked', body: '' });
+    });
+
     it('is cleared by a delete naming its list when a hook filed it under the list', async () => {
       hooks.register('lister', 'message:received', ctx =>
         Promise.resolve({ continue: true, data: { ...(ctx.data as IncomingMessage), chatId: LIST } }),
@@ -201,6 +216,117 @@ describe('a delete or edit through the API, judged by the chat the engine found 
       await service.deleteMessage('s1', { chatId: FILED, messageId: 'WA-1' });
 
       expect(await row()).toMatchObject({ chatId: FILED, type: 'text', body: 'the original text' });
+    });
+  });
+
+  // WhatsApp Web renamed the chat in the ids of a person's messages when WhatsApp moved it from the phone number to the
+  // lid. A row keeps the id it was stored under.
+  describe('a message named by the id it has since its chat moved to the lid', () => {
+    const NOW = `true_${LID}_3EB0`;
+    const idIn = (chat: string): string => `true_${chat}_3EB0`;
+    const change = async (chatId: string, engineChatId: string): Promise<void> => {
+      engine.editMessage.mockResolvedValue({ id: NOW, timestamp: 1, engineChatId });
+      engine.deleteMessage.mockResolvedValue({ id: NOW, engineChatId });
+      await service.editMessage('s1', { chatId, messageId: NOW, body: 'edited' });
+      await service.deleteMessage('s1', { chatId, messageId: NOW });
+    };
+
+    // whatsapp-web.js reports the name of the chat its caller did not use.
+    it.each([
+      ['the phone number', PHONE, LID, null],
+      ['the lid', LID, PHONE, null],
+      ['the lid, which alone is reported, once it is known for the phone number', LID, LID, '628222'],
+    ])(
+      'is edited and cleared in the row from before, for a caller that names %s',
+      async (_named, chatId, other, phone) => {
+        phoneOfLid = phone;
+        await store({ waMessageId: idIn(PHONE), chatId: PHONE, to: PHONE, direction: MessageDirection.OUTGOING });
+
+        await change(chatId, other);
+
+        expect(await row(idIn(PHONE))).toMatchObject({ chatId: PHONE, type: 'revoked', body: '' });
+        // Once for the edit, once for the delete.
+        expect(persisted).toEqual(['text', 'revoked']);
+      },
+    );
+
+    // It is written under the id its caller named and under the one the engine answers.
+    it.each([
+      ['its older id', idIn(PHONE)],
+      ['its key alone', '3EB0'],
+    ])(
+      'keeps an edit made on the phone while one through the API that names %s is written',
+      async (_named, messageId) => {
+        await store({ waMessageId: NOW, chatId: LID, to: PHONE, direction: MessageDirection.OUTGOING });
+        engine.editMessage.mockImplementation(() => {
+          const read = messages.findOne.bind(messages);
+          jest.spyOn(messages, 'findOne').mockImplementationOnce(options => {
+            projector.applyMessageEditQueued('s1', {
+              messageId: NOW,
+              chatId: LID,
+              body: 'edited on the phone',
+              senderId: SELF,
+              from: SELF,
+              to: PHONE,
+              fromMe: true,
+              isGroup: false,
+              type: 'text',
+              hasMedia: false,
+              timestamp: 2,
+            });
+            return read(options);
+          });
+          return Promise.resolve({ id: NOW, timestamp: 1, engineChatId: LID });
+        });
+
+        await service.editMessage('s1', { chatId: PHONE, messageId, body: 'edited' });
+        await projector.inMessageTurn('s1', NOW, () => Promise.resolve());
+
+        expect(await row(NOW)).toMatchObject({ body: 'edited on the phone' });
+      },
+    );
+
+    it('is taken back at once from its delivery on its way when it is deleted by its older id', async () => {
+      let goOn!: () => void;
+      const hooked = new Promise<void>(resolve => (goOn = resolve));
+      hooks.register('slow', 'message:sent', () => hooked.then(() => ({ continue: true })));
+      projector.handleOwnSendEcho('s1', engine as unknown as IWhatsAppEngine, {
+        id: NOW,
+        chatId: LID,
+        from: SELF,
+        to: PHONE,
+        body: 'the original text',
+        type: 'text',
+        timestamp: 1,
+        fromMe: true,
+        isGroup: false,
+        kind: 'individual',
+      });
+      // The deletion is written behind another change of the message.
+      let written!: () => void;
+      projector.enqueueMessageMutation('s1', NOW, () => new Promise(resolve => (written = resolve)));
+      engine.deleteMessage.mockResolvedValue({ id: NOW, engineChatId: LID });
+      const queued = jest.spyOn(projector, 'recordRevoke');
+      const deleted = service.deleteMessage('s1', { chatId: PHONE, messageId: idIn(PHONE) });
+      await waitUntil(() => queued.mock.calls.length > 0);
+
+      goOn();
+      await projector.drainInboundCommits('s1', 5_000);
+      written();
+      await deleted;
+
+      expect(await row(NOW)).toMatchObject({ type: 'revoked', body: '' });
+      expect(persisted).not.toContain('text');
+    });
+
+    it('leaves the message of another contact that has the same key alone', async () => {
+      const other = '628777@c.us';
+      await store({ waMessageId: idIn(other), chatId: other, to: other, direction: MessageDirection.OUTGOING });
+
+      await change(PHONE, LID);
+
+      expect(await row(idIn(other))).toMatchObject({ type: 'text', body: 'the original text' });
+      expect(persisted).toEqual([]);
     });
   });
 

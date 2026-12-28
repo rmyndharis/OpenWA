@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, Copy, Check, RefreshCw, Pencil, Trash2, Loader2, Power, AlertTriangle } from 'lucide-react';
+import { Plus, Copy, Check, RefreshCw, Pencil, Trash2, Loader2, Power, AlertCircle, AlertTriangle } from 'lucide-react';
 import type { InstanceView, MintedInstance } from '../services/api';
 import {
   usePluginInstancesQuery,
@@ -12,6 +12,7 @@ import {
 import { isValidInstanceId, isValidInstanceSecret, parseEditScope, parseInstanceConfig } from '../utils/instanceForm';
 import { captionLength } from '../utils/bulkMedia';
 import { copyToClipboard } from '../utils/clipboard';
+import { wordRequestError } from '../utils/timeoutText';
 import { Modal } from './Modal';
 import { useToast } from '../hooks/useToast';
 import './PluginInstances.css';
@@ -140,7 +141,7 @@ export function PluginInstances({
     } catch (err) {
       const e = err as Error & { status?: number };
       if (mountedRef.current) {
-        setFormError(e.status === 409 ? t('plugins.instances.errors.duplicateId') : e.message);
+        setFormError(e.status === 409 ? t('plugins.instances.errors.duplicateId') : wordRequestError(e.message, t));
       }
     } finally {
       createPendingRef.current = false;
@@ -204,7 +205,7 @@ export function PluginInstances({
         toast.success(t('plugins.instances.toasts.updated'), instanceId);
       }
     } catch (err) {
-      if (mountedRef.current && editVisit.current === visit) setEditError((err as Error).message);
+      if (mountedRef.current && editVisit.current === visit) setEditError(wordRequestError((err as Error).message, t));
     } finally {
       editPendingRef.current = false;
       endBusy();
@@ -250,11 +251,19 @@ export function PluginInstances({
         </button>
       </div>
 
+      {/* A failed refetch keeps the list on screen, which can be out of date. */}
+      {isError && instances.length > 0 && (
+        <div className="error-banner" role="alert">
+          <AlertCircle size={20} />
+          <span className="error-banner-text">{t('plugins.instances.loadError')}</span>
+        </div>
+      )}
+
       {isLoading ? (
         <div className="pi-loading">
           <Loader2 className="animate-spin" size={24} />
         </div>
-      ) : isError ? (
+      ) : isError && instances.length === 0 ? (
         <p className="pi-error">{t('plugins.instances.loadError')}</p>
       ) : instances.length === 0 ? (
         <p className="pi-empty">{t('plugins.instances.empty')}</p>

@@ -4,6 +4,7 @@
       "title": "Conexão com o servidor perdida",
       "message": "Não foi possível acessar o servidor backend. Verifique se o servidor está em execução."
     },
+    "noAnswer": "O gateway não respondeu a tempo.",
     "requestTimeout": "O gateway não respondeu a tempo. Uma alteração pode ter sido aplicada mesmo assim: verifique antes de tentar novamente."
   },
   "common": {
@@ -66,6 +67,7 @@
     "dashboard": "Painel",
     "sessions": "Sessões",
     "chats": "Chats",
+    "autoReply": "Resposta automática",
     "numberChecker": "Verificador de números",
     "webhooks": "Webhooks",
     "apiKeys": "Chaves API",
@@ -85,7 +87,15 @@
       "callVideo": "Chamada de vídeo",
       "callVideoMissed": "Chamada de vídeo perdida",
       "omitted": "Mídia",
-      "image": "Imagem"
+      "download": "Baixar",
+      "image": "Imagem",
+      "refused": {
+        "gone": "O WhatsApp não tem mais este arquivo",
+        "tooLarge": "Este arquivo excede o limite de tamanho do gateway",
+        "setting": "Uma configuração do gateway não permite este arquivo: {{setting}}",
+        "unknown": "A sessão não tem esta mensagem, então não é possível obter o arquivo",
+        "later": "Não foi possível obter o arquivo. Toque para tentar novamente."
+      }
     },
     "noSessionsTitle": "Nenhuma sessão conectada",
     "noSessionsDesc": "Conecte primeiro uma sessão do WhatsApp no menu <1>Sessões</1> para usar o chat.",
@@ -674,6 +684,7 @@
       "contactPlaceholder": "Número ou ID do WhatsApp...",
       "textPlaceholder": "Texto a pesquisar...",
       "addValue": "Adicionar \"{{value}}\"",
+      "notAdded": "Este texto não faz parte da condição. Adicione um número ou ID do WhatsApp por vez, ou limpe o campo.",
       "yes": "Sim",
       "no": "Não",
       "fields": {
@@ -1012,8 +1023,15 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "Um número de telefone ou ID de chat por linha (máx. 100)",
     "bulkRecipientsCount": "Destinatários: {{count}}",
+    "bulkLinesLeftOut": "{{count}} linha ignorada",
+    "bulkLinesLeftOut_many": "{{count}} linhas ignoradas",
+    "bulkLinesLeftOut_other": "{{count}} linhas ignoradas",
+    "bulkTemplate": "Inserir um modelo salvo",
+    "bulkTemplateChoose": "Escolha um modelo",
     "bulkDelay": "Intervalo entre mensagens (ms)",
     "bulkDelayHint": "1000–60000 ms (padrão: 3000)",
+    "bulkRandomizeDelay": "Acrescentar de 0 a 2 segundos aleatórios a cada intervalo",
+    "bulkStopOnError": "Parar na primeira mensagem que falhar",
     "bulkMediaKind": "Enviar como",
     "bulkMediaHint": "Com um anexo, a mensagem vira a legenda dele. Um arquivo selecionado vai dentro da própria requisição, então arquivos grandes para muitos destinatários precisam de uma URL de mídia pública.",
     "bulkMediaTooLarge": "Este arquivo é grande demais para enviar diretamente a {{count}} destinatários: com essa quantidade, cada arquivo pode ter no máximo {{size}}. Use uma URL de mídia pública ou envie para menos destinatários.",
@@ -1048,12 +1066,18 @@
         "processing": "Processando",
         "completed": "Concluído",
         "cancelled": "Cancelado",
-        "failed": "Falhou"
+        "failed": "Falhou",
+        "sent": "Enviado",
+        "notSent": "Não enviado"
       },
       "progress": "Enviadas {{sent}} de {{total}} · {{failed}} falharam · {{pending}} pendentes",
+      "progressEnded": "Enviadas {{sent}} de {{total}} · {{failed}} falharam · {{notSent}} não enviadas",
       "cancel": "Cancelar lote",
       "cancelling": "Cancelando...",
-      "progressUnavailable": "O acompanhamento de progresso em tempo real requer a permissão messages:read."
+      "progressUnavailable": "O acompanhamento de progresso em tempo real requer a permissão messages:read.",
+      "results": "Resultados por destinatário",
+      "recipient": "Destinatário",
+      "copyFailedRecipients": "Copiar os destinatários que falharam"
     },
     "uncertainLabel": "Resultado incerto",
     "sendUncertain": "Resultado incerto. Verifique a conversa antes de reenviar."
@@ -1107,6 +1131,42 @@
       "copied": "Nome do modelo copiado"
     },
     "sessionSelect": "Sessão"
+  },
+  "autoReply": {
+    "title": "Resposta automática",
+    "subtitle": "Responda automaticamente às mensagens recebidas. As regras são testadas de cima para baixo, e a primeira que corresponder responde.",
+    "newRule": "Nova regra",
+    "createTitle": "Criar regra",
+    "editTitle": "Editar regra",
+    "deleteTitle": "Excluir regra",
+    "deleteConfirm": "Excluir a regra \"{{name}}\"? Esta ação não pode ser desfeita.",
+    "sessionHint": "Esta regra responde pela sessão {{name}}.",
+    "namePlaceholder": "ex.: Lista de preços",
+    "reply": "Resposta",
+    "replyPlaceholder": "Obrigado pela sua mensagem! Nossa lista de preços está em https://example.com/prices",
+    "conditions": "Condições",
+    "conditionsHint": "A regra responde quando todas as condições são atendidas. Canais, listas de transmissão e status só recebem resposta quando uma condição de tipo de chat os menciona.",
+    "everyMessage": "Sem condições, esta regra responde a todas as mensagens recebidas, inclusive em grupos.",
+    "groupsToo": "Nenhuma condição exclui os grupos, então esta regra também responde neles.",
+    "cooldown": "Período de silêncio por chat (segundos)",
+    "cooldownHint": "Por quanto tempo a regra fica em silêncio em um chat depois de responder nele. Se ficar vazio, vale {{seconds}}. Com 0, dois sistemas de resposta automática podem responder um ao outro sem pausa.",
+    "cooldownInvalid": "Digite um número inteiro de 0 a {{max}}.",
+    "empty": {
+      "title": "Nenhuma regra ainda",
+      "description": "Adicione uma regra, e esta sessão responderá às mensagens que corresponderem a ela.",
+      "noSessions": "Crie uma sessão do WhatsApp antes de adicionar regras.",
+      "loadErrorTitle": "Não foi possível carregar as regras",
+      "forbiddenTitle": "Sem acesso às regras de resposta automática",
+      "forbidden": "As regras de resposta automática exigem uma chave de API com a função de operador ou administrador."
+    },
+    "toasts": {
+      "created": "Regra criada",
+      "createFailed": "Erro ao criar a regra: {{message}}",
+      "updated": "Regra atualizada",
+      "updateFailed": "Erro ao atualizar a regra: {{message}}",
+      "deleted": "Regra excluída",
+      "deleteFailed": "Erro ao excluir a regra: {{message}}"
+    }
   },
   "numberChecker": {
     "subtitle": "Verifique de forma silenciosa se números de telefone têm contas ativas no WhatsApp, sem enviar mensagens",

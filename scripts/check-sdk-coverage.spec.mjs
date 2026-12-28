@@ -145,6 +145,31 @@ test('the key validation route is required of every SDK, the key management rout
   });
 });
 
+test('the verb of a binary read is seen in every client', () => {
+  // The bytes come back through a call of their own in each client, on a path that takes a POST as well. A scan
+  // that misses that call reports the read of every client as lost, or lets a client lose it.
+  withCopy(({ edit, run }) => {
+    edit('sdk/javascript/src/resources/messages.ts', "requestBytes({\n      method: 'GET'", "requestBytes({\n      method: 'POST'");
+    edit('sdk/python/openwa/resources/messages.py', 'request_bytes(\n            "GET"', 'request_bytes(\n            "POST"');
+    edit('sdk/php/src/Resources/MessagesResource.php', "requestBinary('GET'", "requestBinary('POST'");
+    edit(
+      'sdk/java/src/main/java/com/rmyndharis/openwa/resources/MessagesResource.java',
+      'requestBytes(\n            HttpMethod.GET',
+      'requestBytes(\n            HttpMethod.POST',
+    );
+    edit('sdk/go/messages.go', 'doRaw(ctx, "GET"', 'doRaw(ctx, "POST"');
+    const result = run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    for (const sdk of ['javascript', 'python', 'php', 'java', 'go']) {
+      assert.match(
+        result.stderr,
+        new RegExp(`GET /api/sessions/\\*/messages/\\*/\\*/media .*built by no ${sdk} method`),
+        result.stdout + result.stderr,
+      );
+    }
+  });
+});
+
 test('a builder whose last segment is a variable covers only the names its callers pass', () => {
   // Every client builds the send-media routes as `.../messages/${segment}`, and Go builds the membership-request
   // actions as `.../membership-requests/" + verb`. Such a wildcard must not stand in for every sibling route.
@@ -247,8 +272,11 @@ test('stale routes in Go and Java fail the coverage gate, including wildcards, p
 
     restore = edit(
       'sdk/go/messages.go',
-      'path := s.base(sessionID) + "/" + pathEscape(chatID) + "/" + pathEscape(messageID) + "/media"',
-      'path := s.base(sessionID) + "/" + pathEscape(chatID) + "/" + pathEscape(messageID) + "/media-stale"',
+      'data, contentType, err := s.client.doRaw(ctx, "GET", s.base(sessionID)+"/"+pathEscape(chatID)+"/"+pathEscape(messageID)+"/media", nil',
+      [
+        'path := s.base(sessionID) + "/" + pathEscape(chatID) + "/" + pathEscape(messageID) + "/media-stale"',
+        'data, contentType, err := s.client.doRaw(ctx, "GET", path, nil',
+      ].join('\n\t'),
     );
     result = run();
     assert.equal(result.status, 1, result.stdout + result.stderr);

@@ -325,8 +325,8 @@ describe('deleting and starring messages through the page', () => {
     await expect(adapter.starMessage(CHAT, 'A', true)).rejects.toBeInstanceOf(MessageNotFoundError);
 
     // The page told of a navigation once the call had started.
-    const { lifecycle } = adapter as unknown as { lifecycle: { stampedNavigations: () => number } };
-    jest.spyOn(lifecycle, 'stampedNavigations').mockImplementation(() => client.getChatById.mock.calls.length);
+    const { lifecycle } = adapter as unknown as { lifecycle: { latestReload: () => number } };
+    jest.spyOn(lifecycle, 'latestReload').mockImplementation(() => client.getChatById.mock.calls.length);
     await expect(adapter.deleteMessage(CHAT, 'A', true)).rejects.toBeInstanceOf(EnginePageReloadingError);
   });
 });

@@ -361,9 +361,9 @@ export class SessionEngineEventWiring {
         if (!owns()) return;
         host.messages.handleOwnSendEcho(id, engine, message, ticket);
       },
-      onMessageAck: (messageId, status, chatId): void => {
+      onMessageAck: (messageId, status, chatId, earlierChatId): void => {
         if (!owns()) return;
-        host.messages.handleMessageAck(id, engine, messageId, status, chatId);
+        host.messages.handleMessageAck(id, engine, messageId, status, chatId, earlierChatId);
       },
       onMessageReceipt: (event): void => {
         if (!owns()) return;

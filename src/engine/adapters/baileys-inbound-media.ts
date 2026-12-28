@@ -1,7 +1,10 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { WAMessage } from '@whiskeysockets/baileys';
-import type { InboundTicket, IncomingMessage } from '../interfaces/whatsapp-engine.interface';
+import { EngineTransportError } from '../../common/errors/engine-transport.error';
+import { MessageMediaGoneError } from '../../common/errors/message-media-gone.error';
+import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
+import type { InboundTicket, IncomingMessage, MessageMediaFile } from '../interfaces/whatsapp-engine.interface';
 import {
   buildIncomingMessageFromBaileys,
   contentTypeOf,
@@ -24,10 +27,13 @@ import { toUnixSeconds } from './baileys-history';
 import {
   capInboundMedia,
   coerceDeclaredSize,
+  downloadFailedError,
+  fileOverCapError,
   inboundMediaMaxBytes,
   inboundMediaTimeoutMs,
   isDroppedEphemeral,
   isMediaDownloadEnabled,
+  runRequestedMediaDownload,
   runUnderGlobalMediaGate,
   withInboundDownloadTimeout,
 } from './inbound-media-cap';
@@ -41,9 +47,17 @@ import type { BaileysEventsHost } from './baileys-event-types';
  */
 const MAX_UNANSWERED_REUPLOADS = 5;
 
+/**
+ * How many of those may be requests for a file, even when both are for the same one. The rest is left to the messages
+ * that arrive.
+ */
+const MAX_UNANSWERED_REQUESTED_REUPLOADS = 2;
+
 const BAILEYS_MEDIA_TYPES = new Set([
   'imageMessage',
+  'instantImageMessage',
   'videoMessage',
+  'instantVideoMessage',
   'ptvMessage',
   'audioMessage',
   'documentMessage',
@@ -84,6 +98,11 @@ function unwrapMediaContent(
 function unwrapForMediaDownload(b: Pick<typeof BaileysLib, 'normalizeMessageContent'>, msg: WAMessage): WAMessage {
   const raw = msg.message;
   if (!raw) return msg;
+  // Baileys picks the decryption key by the name of the content, and knows none for an instant photo or video. WhatsApp
+  // encrypts them as ordinary ones.
+  const { instantImageMessage, instantVideoMessage } = normalizeBaileysContent(raw, b.normalizeMessageContent) ?? {};
+  if (instantImageMessage) return { ...msg, message: { imageMessage: instantImageMessage } };
+  if (instantVideoMessage) return { ...msg, message: { videoMessage: instantVideoMessage } };
   const baileysNormalized = b.normalizeMessageContent(raw) ?? raw;
   if (!unopenedInner(baileysNormalized)) return msg;
   const unwrapped = normalizeBaileysContent(raw, b.normalizeMessageContent);
@@ -217,16 +236,18 @@ function isExpiredMediaAddress(error: unknown): boolean {
 }
 
 /** Whether a normalized content type carries a downloadable payload. */
-function isBaileysMediaType(contentType: string | undefined): boolean {
+export function isBaileysMediaType(contentType: string | undefined): boolean {
   return contentType !== undefined && BAILEYS_MEDIA_TYPES.has(contentType);
 }
 
 /** The media sub-message of normalized content: its mimetype and declared size. */
-function mediaSubMessage(normalized: NonNullable<WAMessage['message']>) {
+export function mediaSubMessage(normalized: NonNullable<WAMessage['message']>) {
   const inner = normalized.documentWithCaptionMessage?.message ?? normalized;
   return (
     inner.imageMessage ??
+    inner.instantImageMessage ??
     inner.videoMessage ??
+    inner.instantVideoMessage ??
     inner.ptvMessage ??
     inner.audioMessage ??
     inner.documentMessage ??
@@ -247,7 +268,9 @@ function dropsAsEphemeral(msg: WAMessage, ephemeralDuration: number | undefined)
  * Inbound media download, capping, re-upload gating, and neutral message mapping for BaileysEvents.
  */
 export class BaileysInboundMedia {
-  private readonly unansweredReuploads = new WeakMap<object, number>();
+  private readonly unansweredReuploads = new WeakMap<object, { all: number; requested: number }>();
+  /** The one slot of the files somebody asks for, see {@link runRequestedMediaDownload}. */
+  private readonly requestedLimiter = new ConcurrencyLimiter(1);
 
   constructor(private readonly host: BaileysEventsHost) {}
 
@@ -329,6 +352,7 @@ export class BaileysInboundMedia {
         mentionedJids: context.mentionedJids,
         isForwarded: context.isForwarded,
         forwardingScore: context.forwardingScore,
+        isAiGenerated: msg.is1PBizBotMessage,
         adReferral: context.adReferral,
         backgroundArgb: context.backgroundArgb,
         font: context.font,
@@ -346,11 +370,15 @@ export class BaileysInboundMedia {
    * `downloadMediaMessage(..., 'stream')` (not the raw `downloadContentFromMessage`) so the library's
    * re-upload hook stays wired, and retries an expired address itself when the library does not; for
    * under-cap media the concatenated buffer is byte-identical to the 'buffer' mode it replaces.
+   * `requestedMs`, for a file somebody asked for: what is left of its deadline.
    */
   private async downloadInboundMediaCapped(
     msg: WAMessage,
     maxBytes: number,
+    requestedMs?: number,
   ): Promise<Buffer | { overflowBytes: number } | null> {
+    const requested = requestedMs !== undefined;
+    const timeoutMs = requestedMs ?? inboundMediaTimeoutMs();
     // Hold the stream handle in the outer scope so the timeout can destroy it. A genuine
     // download/read error still rejects (propagating to the caller's catch as before).
     let stream: (AsyncIterable<Buffer> & { destroy?: () => void }) | undefined;
@@ -425,16 +453,26 @@ export class BaileysInboundMedia {
               throw abortReason();
             }
             let onAbort: (() => void) | undefined;
-            const unanswered = this.unansweredReuploads.get(sock) ?? 0;
-            if (unanswered >= MAX_UNANSWERED_REUPLOADS) {
+            const unanswered = this.unansweredReuploads.get(sock) ?? { all: 0, requested: 0 };
+            const full = unanswered.all >= MAX_UNANSWERED_REUPLOADS;
+            if (requested && (full || unanswered.requested >= MAX_UNANSWERED_REQUESTED_REUPLOADS)) {
+              throw new EngineTransportError(
+                `The phone has not answered earlier requests to upload a file again, so this request did not ask it ` +
+                  `for the file of message ${msg.key.id}; ask again once it is online`,
+              );
+            }
+            if (full) {
               throw new Error('Too many media re-uploads are unanswered on this connection; not asking again');
             }
-            this.unansweredReuploads.set(sock, unanswered + 1);
+            this.unansweredReuploads.set(sock, unanswered);
+            unanswered.all += 1;
+            if (requested) unanswered.requested += 1;
             const reupload = (async () => sock.updateMediaMessage(unwrapForMediaDownload(b, m)))();
             // Counted until the library gives the request up, whenever that is. Handled here, so a late rejection
             // after abort never goes unhandled.
             const answered = (): void => {
-              this.unansweredReuploads.set(sock, (this.unansweredReuploads.get(sock) ?? 1) - 1);
+              unanswered.all -= 1;
+              if (requested) unanswered.requested -= 1;
             };
             void reupload.then(answered, answered);
             const updated = await new Promise<WAMessage>((resolve, reject) => {
@@ -505,7 +543,7 @@ export class BaileysInboundMedia {
     };
     // The wait for the process-wide gate sits inside the deadline below, so a contended gate cannot
     // hold this session's inbound handler longer than MEDIA_DOWNLOAD_TIMEOUT_MS.
-    const download = runUnderGlobalMediaGate(() => {
+    const download = (requested ? runRequestedMediaDownload : runUnderGlobalMediaGate)(() => {
       const run = body();
       // The abandoned body can still reject later (the socket closing under a re-upload wait).
       run.catch(() => undefined);
@@ -515,12 +553,49 @@ export class BaileysInboundMedia {
     // A slow/trickling sender never trips the byte cap, so without a deadline it pins a concurrency
     // slot (and, on Baileys, the whole inbound handler) indefinitely. On timeout, abort the signal
     // before destroying the stream so pre-header fetches and pending re-uploads cancel immediately.
-    return withInboundDownloadTimeout(download, inboundMediaTimeoutMs(), () => {
+    return withInboundDownloadTimeout(download, timeoutMs, () => {
       timedOut = true;
       abort.abort(new Error('inbound media download timed out'));
       stream?.destroy?.();
       releaseSlot();
     });
+  }
+
+  /**
+   * The file of a message the session keeps, fetched because it was asked for, or an error that says why there is
+   * none, where {@link resolveInboundMedia} answers the omitted marker. The wait for a download slot counts toward the
+   * deadline, and a download whose turn comes after it is not started, as nobody is left to read it. `declared` is the
+   * marker of the message (see {@link mapMessage}): what the sender said of the file.
+   */
+  async downloadFile(msg: WAMessage, declared: IncomingMessage['media']): Promise<MessageMediaFile> {
+    const messageId = msg.key.id ?? '';
+    const maxBytes = inboundMediaMaxBytes();
+    if ((declared?.sizeBytes ?? 0) > maxBytes) throw fileOverCapError(messageId);
+    const timeoutMs = inboundMediaTimeoutMs();
+    const deadline = Date.now() + timeoutMs;
+    let file: Awaited<ReturnType<BaileysInboundMedia['downloadInboundMediaCapped']>>;
+    try {
+      file = await withInboundDownloadTimeout(
+        this.requestedLimiter.run(async () => {
+          const left = deadline - Date.now();
+          return left > 0 ? this.downloadInboundMediaCapped(msg, maxBytes, left) : null;
+        }),
+        timeoutMs,
+      );
+    } catch (error) {
+      // Still expired after the one request to upload it again: the phone has no copy, or a channel has no phone to ask.
+      if (isExpiredMediaAddress(error)) throw new MessageMediaGoneError(messageId);
+      // The phone was not asked, and the error says why.
+      if (error instanceof EngineTransportError) throw error;
+      this.host.logger.warn('Download of the file of a stored message failed', {
+        msgId: messageId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw downloadFailedError(messageId);
+    }
+    if (file && !Buffer.isBuffer(file)) throw fileOverCapError(messageId);
+    if (!file?.length) throw downloadFailedError(messageId);
+    return { mimetype: declared?.mimetype ?? '', filename: declared?.filename, data: file.toString('base64') };
   }
 
   /**

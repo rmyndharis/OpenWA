@@ -29,6 +29,10 @@ describe('buildMessageMetadata', () => {
     expect(buildMessageMetadata(msg({ adReferral }))).toEqual({ adReferral });
   });
 
+  it('stores that the AI agent of a business wrote the message', () => {
+    expect(buildMessageMetadata(msg({ isAiGenerated: true }))).toEqual({ isAiGenerated: true });
+  });
+
   it('stores the album a photo belongs to', () => {
     const album = { id: 'HEADER', index: 2 };
 
