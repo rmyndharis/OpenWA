@@ -3508,6 +3508,12 @@
   background-size: 240px 240px;
 }
 
+/* The posts keep to the start edge. What stands in for them is centred, as in a chat. */
+.chats-page .messages-list > .messages-loading,
+.chats-page .messages-list > .messages-empty {
+  align-self: stretch;
+}
+
 .chats-page .messages-list .message-bubble {
   max-width: 480px;
 }

@@ -230,6 +230,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard: a message with neither a text nor a file to show says in the chat what kind it is, such as `[Order]`. Its
   bubble was empty.
 - Dashboard: a quote of a message without a text, such as a photo or a voice note, reads `[Message]`. Its box was empty.
+- Dashboard: a channel without posts no longer invites to send the first message, which its pane has no field for.
 - Plugins: a message that a `message:sent` hook sends runs no `message:sent` hook itself however late the engine
   hands it over. The mark that says so expired after five minutes, which a raised `MEDIA_DOWNLOAD_TIMEOUT_MS` on a
   page that does not answer could outlast.
