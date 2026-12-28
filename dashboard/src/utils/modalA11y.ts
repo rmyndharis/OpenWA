@@ -137,6 +137,28 @@ export function bindModalA11y(
     if (modalStack.length === 0) doc.body.style.overflow = lockedOverflow;
     // Restore focus to the trigger — unless it left the document while the dialog was open
     // (e.g. the row that opened it was deleted), in which case focus() would throw/no-op.
-    if (previouslyFocused && doc.contains(previouslyFocused)) previouslyFocused.focus();
+    if (!previouslyFocused || !doc.contains(previouslyFocused)) return;
+    previouslyFocused.focus();
+    keepFocusNear(doc, previouslyFocused);
   };
+}
+
+/**
+ * The trigger of a dialog that deletes a row is a button of that row, which leaves the page once the list is read again
+ * and drops the focus on the document. The control nearest to it takes the focus then, unless something else has it.
+ */
+function keepFocusNear(doc: Document, trigger: HTMLElement): void {
+  const page = trigger.closest?.('main');
+  if (!page) return;
+  const controls = visibleFocusables(page);
+  const at = controls.indexOf(trigger);
+  const nearest = [...controls.slice(at + 1), ...controls.slice(0, at).reverse()];
+  const observer = new MutationObserver(() => {
+    if (doc.activeElement === trigger) return;
+    observer.disconnect();
+    if (trigger.isConnected || doc.activeElement !== doc.body) return;
+    // The row is gone from under a pointer as well, and the page stays where it is for it.
+    nearest.find(control => control.isConnected)?.focus({ preventScroll: true });
+  });
+  observer.observe(page, { childList: true, subtree: true });
 }
