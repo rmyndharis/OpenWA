@@ -39,13 +39,19 @@ const Infrastructure = lazy(() => import('./pages/Infrastructure').then(m => ({ 
 const Plugins = lazy(() => import('./pages/Plugins'));
 const AutoReplyPage = lazy(() => import('./pages/AutoReply').then(m => ({ default: m.AutoReplyPage })));
 
+// 'always': the gateway is often on this machine or on the local network, which a browser that calls itself offline still
+// reaches. By default a request made then is neither sent nor refused: a form spins, and its change goes out unseen once
+// the browser is online again. A list is read again at that moment, which 'always' leaves out unless it is asked for.
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 30_000,
       retry: 1,
       refetchOnWindowFocus: true,
+      refetchOnReconnect: true,
+      networkMode: 'always',
     },
+    mutations: { networkMode: 'always' },
   },
 });
 
