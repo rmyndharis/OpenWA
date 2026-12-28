@@ -102,3 +102,21 @@ test('posts refused for another reason once the page is back are asked for once 
   await rtl.waitFor(() => assert.equal((result.current.error as { status?: number } | null)?.status, 503));
   assert.equal(reads, asked + 2);
 });
+
+// A read that brings the same posts draws nothing, so the next one starts from the same render.
+test('every later read of the posts has a second try of its own', async () => {
+  const posts = () => json([{ id: 'P1', body: 'news', timestamp: 1 }]);
+  answer = posts;
+  const { result } = open();
+  await rtl.waitFor(() => assert.deepEqual(result.current.posts, ['P1']));
+  for (const read of ['the first', 'the second']) {
+    const asked = reads;
+    answer = () => {
+      answer = posts;
+      return json({ message: 'down' }, 503);
+    };
+    await rtl.act(() => client.invalidateQueries());
+    assert.equal(reads, asked + 2, `${read} was not tried again`);
+    assert.equal(result.current.error, null);
+  }
+});
