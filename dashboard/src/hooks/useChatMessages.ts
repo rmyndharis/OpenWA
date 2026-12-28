@@ -1,5 +1,6 @@
 import {
   focusManager,
+  infiniteQueryOptions,
   useInfiniteQuery,
   useQueryClient,
   type InfiniteData,
@@ -142,29 +143,9 @@ export function refreshFailed(query: Pick<UseInfiniteQueryResult, 'isRefetchErro
   return query.isRefetchError && !query.isFetchNextPageError;
 }
 
-/**
- * Fetch a chat's messages a page at a time, newest page first, cached at staleTime: Infinity;
- * realtime updates flow through useChatMessagesActions, not refetches.
- *
- * Engine history comes with the first page only — it is a one-shot backfill of a thread the gateway
- * never captured, with no cursor to page through. Fetched without media to keep the cache small; the
- * DB copy wins in mergeChatMessages, so recent media still renders.
- *
- * Base64 media payloads are bounded twice: `mergeOrAppend` caps each page's `db` as messages land
- * in it (so a media-heavy page 0 can't grow the cache unbounded), and `select` caps the flattened,
- * correctly-ordered thread again for what actually renders — the two bounds cover the cache and the
- * viewport respectively, and neither alone would cover both.
- *
- * `historySupported` is false for an engine that answers 501 to the history read (Baileys): the request is
- * never sent, so every chat opened there does not log a failed call in the browser console.
- */
-export function useChatMessages(
-  sessionId: string,
-  chatId: string | null,
-  historySupported = true,
-): UseInfiniteQueryResult<ChatMessageView[], Error> {
-  const queryClient = useQueryClient();
-  const query = useInfiniteQuery<MessagePage, Error, ChatMessageView[], MessagesQueryKey, number>({
+/** How a chat's messages are read (see useChatMessages). */
+function messagesQuery(queryClient: QueryClient, sessionId: string, chatId: string | null, historySupported: boolean) {
+  return infiniteQueryOptions<MessagePage, Error, ChatMessageView[], MessagesQueryKey, number>({
     queryKey: messagesQueryKey(sessionId, chatId ?? ''),
     initialPageParam: 0,
     queryFn: async ({ pageParam }) => {
@@ -202,6 +183,31 @@ export function useChatMessages(
     staleTime: Infinity,
     gcTime: 5 * 60 * 1000,
   });
+}
+
+/**
+ * Fetch a chat's messages a page at a time, newest page first, cached at staleTime: Infinity;
+ * realtime updates flow through useChatMessagesActions, not refetches.
+ *
+ * Engine history comes with the first page only — it is a one-shot backfill of a thread the gateway
+ * never captured, with no cursor to page through. Fetched without media to keep the cache small; the
+ * DB copy wins in mergeChatMessages, so recent media still renders.
+ *
+ * Base64 media payloads are bounded twice: `mergeOrAppend` caps each page's `db` as messages land
+ * in it (so a media-heavy page 0 can't grow the cache unbounded), and `select` caps the flattened,
+ * correctly-ordered thread again for what actually renders — the two bounds cover the cache and the
+ * viewport respectively, and neither alone would cover both.
+ *
+ * `historySupported` is false for an engine that answers 501 to the history read (Baileys): the request is
+ * never sent, so every chat opened there does not log a failed call in the browser console.
+ */
+export function useChatMessages(
+  sessionId: string,
+  chatId: string | null,
+  historySupported = true,
+): UseInfiniteQueryResult<ChatMessageView[], Error> {
+  const queryClient = useQueryClient();
+  const query = useInfiniteQuery(messagesQuery(queryClient, sessionId, chatId, historySupported));
 
   // What the open thread was read too early for is asked for on its own, while what was read shows. Reading the thread
   // again would bring it too, with every loaded page and up to 8 MiB of inline media in each.
@@ -241,6 +247,29 @@ export function useChatMessages(
   }, [queryClient, fetchStatus, sessionId, chatId]);
 
   return query;
+}
+
+/**
+ * Goes on with an open thread under another id of the chat: what it shows stays while the messages of that id are read,
+ * and a refused send, which no read brings, stays after it.
+ */
+export function moveThreadCache(
+  queryClient: QueryClient,
+  sessionId: string,
+  from: string,
+  to: string,
+  historySupported: boolean,
+): void {
+  const held = queryClient.getQueryData<MessagesData>(messagesQueryKey(sessionId, from));
+  if (!held) return;
+  const key = messagesQueryKey(sessionId, to);
+  queryClient.setQueryData<MessagesData>(key, held);
+  void queryClient
+    .fetchInfiniteQuery({ ...messagesQuery(queryClient, sessionId, to, historySupported), staleTime: 0 })
+    .catch(() => undefined);
+  for (const row of held.pages[0]?.db ?? []) {
+    if (row.id.startsWith('temp_') && row.status === 'failed') upsertCachedMessage(queryClient, key, row);
+  }
 }
 
 /**

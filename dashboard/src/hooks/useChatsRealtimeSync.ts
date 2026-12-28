@@ -106,7 +106,7 @@ interface UseChatsRealtimeSyncParams {
   markChatRead: (chatId: string) => void;
   onMessageAppended: (direction: 'incoming' | 'outgoing') => void;
   /** The open chat, opened by its number, is kept under the contact's `lid`. */
-  onChatMoved: (sessionId: string, chatId: string, lid: string) => void;
+  onChatMoved: (sessionId: string, chatId: string, lid: string) => Promise<void>;
   openAlertRef: RefObject<(sessionId: string, chatId: string, messageId: string) => void>;
 }
 
@@ -381,8 +381,8 @@ export function useChatsRealtimeSync({
           .fetchQuery(resolvedPhoneQuery(selectedSessionId, newMsg.chatId))
           .catch(() => null)
           .then(answer => {
-            if (answer?.replace(/\D/g, '') !== phone) return;
-            onChatMoved(selectedSessionId, activeChat.id, newMsg.chatId);
+            if (answer?.replace(/\D/g, '') !== phone) return undefined;
+            return onChatMoved(selectedSessionId, activeChat.id, newMsg.chatId);
           });
       }
 

@@ -237,6 +237,8 @@ export function useChatScrollPosition(
    * from where the jump left them, and the row stays in view until they scroll.
    */
   showRow: (row: Element) => void;
+  /** The open chat goes on as `chatId`: the reader is to be found there where they are now. */
+  keepPlaceAs: (chatId: string) => void;
 } {
   const containerRef = useRef<HTMLDivElement | null>(null);
   // Each chat's saved offset, with the rows the reader was on (see savedSpotTop).
@@ -348,6 +350,13 @@ export function useChatScrollPosition(
       scrollMap.current.delete(chatId);
     } else scrollMap.current.set(chatId, place ?? readingAnchor(el));
   }, []);
+
+  const keepPlaceAs = useCallback(
+    (chatId: string) => {
+      if (containerRef.current && loadedRef.current) rememberPosition(chatId, containerRef.current);
+    },
+    [rememberPosition],
+  );
 
   // Whether the thread can still get longer from the message of a saved spot down, which is what brings a spot past its
   // end within reach: rows are due, or an image has no height yet (an archived one is not drawn before it is fetched).
@@ -798,5 +807,5 @@ export function useChatScrollPosition(
     [onOlderMessagesRequested, rememberPosition],
   );
 
-  return { containerRef, onMessageAppended, onMediaLoad, measureMedia, onOlderMessagesRequested, showRow };
+  return { containerRef, onMessageAppended, onMediaLoad, measureMedia, onOlderMessagesRequested, showRow, keepPlaceAs };
 }

@@ -504,6 +504,30 @@ test('a chat left mid-thread comes back where the reader left it', async () => {
   }
 });
 
+test('a chat that goes on under another id keeps the reader where they are, at its end or further back', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const g: Geometry = { height: 4600, top: 0 };
+  const restore = installGeometry(g);
+  try {
+    const { rerender } = render(createElement(Probe, { chatId: 'A' }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 3000);
+    hook().keepPlaceAs('B');
+    rerender(createElement(Probe, { chatId: 'B' }));
+    assert.equal(el.scrollTop, 3000, 'the reader was taken to the newest message');
+
+    // At the end of the thread they stay there, whatever place an earlier visit left in the other one.
+    readerScrollsTo(el, g.height - CLIENT_HEIGHT);
+    hook().keepPlaceAs('A');
+    rerender(createElement(Probe, { chatId: 'A' }));
+    assert.equal(el.scrollTop, g.height - CLIENT_HEIGHT, 'the reader was taken away from the newest message');
+  } finally {
+    restore();
+  }
+});
+
 // ── Which scroll events are the reader's ─────────────────────────────────────
 // A browser reports at most one scroll event per frame, however many writes the frame held, and reports the
 // clamp a content swap causes as one too. None of that is the reader moving the thread.

@@ -127,8 +127,6 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
   const retryKeysRef = useRef(new Map<string, PendingRetryKey>());
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
   const draftKeyRef = useRef<string | null>(null);
-  // Where a thread went on under another id (see moveThread), until it is opened again under the first.
-  const movedKeysRef = useRef(new Map<string, string>());
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
   // By the same key, what a template left in the field of a thread (see ChatComposer).
   const [insertedDrafts, setInsertedDrafts] = useState<Record<string, string>>({});
@@ -146,7 +144,6 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
     const key = readKey(selectedSessionId, openChatId);
     if (previous === key) return;
     draftKeyRef.current = key;
-    movedKeysRef.current.delete(key);
     if (previous !== null) {
       const prevText = draftsRef.current.get(previous) ?? '';
       setChatDrafts(drafts => withDraft(drafts, previous, prevText));
@@ -163,13 +160,11 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
     return drafts;
   }, [chatDrafts, selectedSessionId]);
 
-  // The open chat goes on under another id of the same contact: what was typed and staged in it goes along, and so does
-  // the text of a send still out.
+  // The open chat goes on under another id of the same contact, with what was typed and staged in it.
   const moveThread = useCallback(
     (from: string, to: string) => {
       const left = readKey(selectedSessionId, from);
       const key = readKey(selectedSessionId, to);
-      movedKeysRef.current.set(left, key);
       lastRoomIdRef.current = to;
       const text = draftsRef.current.get(left);
       if (!text) return;
@@ -177,6 +172,7 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
       draftsRef.current.delete(left);
       draftsRef.current.set(key, text);
       if (retry) retryKeysRef.current.set(key, retry);
+      setChatDrafts(drafts => withDraft(drafts, key, text));
       setInsertedDrafts(inserted => (left in inserted ? { ...inserted, [key]: inserted[left] } : inserted));
     },
     [selectedSessionId],
@@ -186,8 +182,7 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
   // there since: its failed bubble lasts only until the thread is read again, and then the text was nowhere.
   const restoreRefusedDraft = useCallback(
     (sessionId: string, chatId: string, text: string, idempotencyKey?: string, quotedMessageId?: string) => {
-      const sentFrom = readKey(sessionId, chatId);
-      const key = movedKeysRef.current.get(sentFrom) ?? sentFrom;
+      const key = readKey(sessionId, chatId);
       if (composerHandleRef.current?.restoreDraftIfEmpty(key, text, idempotencyKey, quotedMessageId)) return;
       if (!draftsRef.current.get(key)) {
         draftsRef.current.set(key, text);

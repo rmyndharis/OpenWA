@@ -15,6 +15,7 @@ import {
   useHistoryPending,
   loadMoreOfThread,
   messagesQueryKey,
+  moveThreadCache,
   refreshFailed,
 } from '../hooks/useChatMessages';
 import { useChatScrollPosition } from '../hooks/useChatScrollPosition';
@@ -171,6 +172,7 @@ export function Chats() {
     measureMedia,
     onOlderMessagesRequested,
     showRow,
+    keepPlaceAs,
   } = useChatScrollPosition(
     activeChat ? `${selectedSessionId}:${activeChat.id}` : null,
     hasRenderableMessages,
@@ -215,18 +217,24 @@ export function Chats() {
     messagesError: threadQuery.isError,
   });
 
-  // The open chat goes on under the lid WhatsApp keeps it by, with its draft, its panel and its search.
-  const { moveThread } = draftsAndMedia;
+  // The open chat goes on under the lid WhatsApp keeps it by, as it is on screen: with its messages and the place in
+  // them, its draft, its panel and its search. A send still out ends first, in the thread it was made in.
+  const [movedChat, setMovedChat] = useState<{ from: string; to: string } | null>(null);
+  const { moveThread, composerHandleRef } = draftsAndMedia;
   const { selectedSessionRef, activeChatIdRef } = sessionList;
   const handleChatMoved = useCallback(
-    (sessionId: string, chatId: string, lid: string) => {
+    async (sessionId: string, chatId: string, lid: string) => {
+      await composerHandleRef.current?.sendUnderWay();
       if (selectedSessionRef.current !== sessionId || activeChatIdRef.current !== chatId) return;
+      moveThreadCache(queryClient, sessionId, chatId, lid, engineType !== 'baileys');
+      keepPlaceAs(`${sessionId}:${lid}`);
       moveThread(chatId, lid);
+      setMovedChat({ from: chatId, to: lid });
       setActiveChat(open => open && { ...open, id: lid });
       setContactInfoFor(open => open && readKey(sessionId, lid));
       setRoomSearchChatId(lid);
     },
-    [moveThread, selectedSessionRef, activeChatIdRef],
+    [queryClient, engineType, composerHandleRef, keepPlaceAs, moveThread, selectedSessionRef, activeChatIdRef],
   );
 
   // 7. WebSocket realtime sync, message alerts, and reconnect recovery
@@ -528,6 +536,7 @@ export function Chats() {
                 <ChatComposer
                   selectedSessionId={selectedSessionId}
                   activeChat={activeChat}
+                  roomId={movedChat?.to === activeChat.id ? movedChat.from : activeChat.id}
                   replyingTo={draftsAndMedia.replyingTo}
                   setReplyingTo={draftsAndMedia.setReplyingTo}
                   onMessageAppended={onMessageAppended}

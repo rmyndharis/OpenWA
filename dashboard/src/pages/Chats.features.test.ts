@@ -1036,38 +1036,69 @@ test('a chat opened by its number goes on under the privacy id its contact answe
   );
 });
 
-test('a send refused after the room went on under the privacy id gives its text back there', async () => {
+test('the room goes on under the privacy id as it is for whoever types and reads in it', async () => {
   const { screen, fireEvent, waitFor, within } = rtl;
-  const refuse = hold('send');
+  aliceThread = [threadRow(1)];
   const { container } = renderPage();
   await screen.findByText('Alice');
   await startChatWithTypedNumber();
-  await waitFor(() => assert.ok(container.querySelector('.room-header'), 'the chat did not open'));
-  const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
-  fireEvent.change(field(), { target: { value: 'are you there' } });
-  fireEvent.keyDown(field(), { key: 'Enter' });
-  assert.equal(field().value, '', 'the send did not start');
-  fireEvent.click(screen.getByRole('button', { name: 'Search in chat' }));
+  const room = () => container.querySelector('.room-messages') as HTMLElement;
+  await waitFor(() => assert.match(room()?.textContent ?? '', new RegExp(String(threadRow(1).body))));
+  fireEvent.click(screen.getByRole('button', { name: 'Pick emoji' }));
+  const field = container.querySelector('.message-text-input') as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: 'half a sentence' } });
+  field.focus();
+  field.setSelectionRange(5, 6);
 
+  const read = hold('thread');
   listExtra = true;
   lidPhones[LID_CHAT.id] = '15550009999';
   receiveFrom(LID_CHAT.id);
-  await within(container.querySelector('.room-messages') as HTMLElement).findByText(`from ${LID_CHAT.id}`);
-  refuse();
-  await waitFor(() => assert.equal(field().value, 'are you there', 'the refused text was lost'));
-  assert.ok(container.querySelector('.room-search'), 'the search closed');
-
-  // The chat gone from the list, its number opens a thread of its own again, which keeps what it is refused.
-  listExtra = false;
-  receiveFrom(extraLidChat(3).id);
-  await waitFor(() => assert.ok(!container.querySelector('.chats-list')?.textContent?.includes('Lia')));
-  await startChatWithTypedNumber();
-  await waitFor(() => assert.equal(field().value, ''));
-  fireEvent.change(field(), { target: { value: 'once more' } });
-  fireEvent.keyDown(field(), { key: 'Enter' });
-  await waitFor(() => assert.equal(field().value, ''));
-  await waitFor(() => assert.equal(field().value, 'once more', 'the text went to the other thread'));
+  await waitFor(() =>
+    assert.equal(
+      container.querySelector('.chats-list .chat-item-card.active')?.getAttribute('data-chat-id'),
+      LID_CHAT.id,
+    ),
+  );
+  assert.match(room().textContent ?? '', new RegExp(String(threadRow(1).body)), 'the thread gave way to its read');
+  assert.equal(container.querySelector('.message-text-input'), field);
+  assert.equal(document.activeElement, field, 'the field lost the focus');
+  assert.deepEqual([field.value, field.selectionStart, field.selectionEnd], ['half a sentence', 5, 6]);
+  assert.ok(container.querySelector('.chats-emoji-picker'), 'the emoji panel closed');
+  read();
+  await within(room()).findByText(`from ${LID_CHAT.id}`);
 });
+
+for (const typed of ['', 'or not']) {
+  test(`a send still out when the contact answers ends in its room first, with ${typed ? 'something' : 'nothing'} typed since`, async () => {
+    const { screen, fireEvent, waitFor } = rtl;
+    const refuse = hold('send');
+    const { container } = renderPage();
+    await screen.findByText('Alice');
+    await startChatWithTypedNumber();
+    await waitFor(() => assert.ok(container.querySelector('.room-header'), 'the chat did not open'));
+    const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
+    const room = () => container.querySelector('.room-messages')?.textContent ?? '';
+    fireEvent.change(field(), { target: { value: 'are you there' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    assert.equal(field().value, '', 'the send did not start');
+    if (typed) fireEvent.change(field(), { target: { value: typed } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search in chat' }));
+
+    listExtra = true;
+    lidPhones[LID_CHAT.id] = '15550009999';
+    receiveFrom(LID_CHAT.id);
+    await waitFor(() => assert.ok(phoneRequests().some(path => path.includes(encodeURIComponent(LID_CHAT.id)))));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.match(room(), /are you there/, 'the message being sent left the room');
+
+    refuse();
+    await waitFor(() => assert.match(room(), new RegExp(`from ${LID_CHAT.id}`)));
+    assert.match(room(), /are you there/, 'the refused message left the room');
+    assert.equal(field().value, typed || 'are you there');
+    assert.ok(container.querySelector('.room-search'), 'the search closed');
+  });
+}
 
 test('a saved contact with no conversation in the list opens its own chat, also when a lookup fails', async () => {
   const { screen, waitFor, within } = rtl;
