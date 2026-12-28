@@ -669,6 +669,11 @@
   color: var(--warning-text);
 }
 
+/* The gateway's own words add to that; in red they would call the row failed. */
+.message-tester .batch-row-uncertain ~ .batch-row-error {
+  color: inherit;
+}
+
 .message-tester .batch-cancel-btn {
   padding: 0.25rem 0.75rem;
   font-size: 0.75rem;

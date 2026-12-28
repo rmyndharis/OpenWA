@@ -57,7 +57,7 @@ interface Result {
   chatId: string;
   status: 'sent' | 'failed';
   sentAt?: string;
-  error?: { code: string; message: string };
+  error?: { code: string; message: string; outcomeUnknown?: true };
 }
 
 const sentTo = (chatId: string, sentAt = '2026-12-27T08:15:30.000Z'): Result => ({ chatId, status: 'sent', sentAt });
@@ -65,6 +65,12 @@ const failedFor = (chatId: string, error: string): Result => ({
   chatId,
   status: 'failed',
   error: { code: 'SEND_FAILED', message: error },
+});
+/** A send that failed without an answer, so the message may have gone out. */
+const unclearFor = (chatId: string, error: string): Result => ({
+  chatId,
+  status: 'failed',
+  error: { code: 'SEND_FAILED', message: error, outcomeUnknown: true },
 });
 
 /**
@@ -375,6 +381,7 @@ async function sendBatch(t: TestContext, gateway: ReturnType<typeof stubGateway>
 }
 
 const [ANN, BEN, CAT, DAN] = [1, 2, 3, 4].map(n => `1555000000${n}@c.us`);
+const UNCERTAIN = 'Outcome uncertain. Check the chat before resending.';
 const cancelButtons = () => rtl.screen.queryAllByRole('button', { name: 'Cancel Batch' });
 /** Whether Send can be pressed, and what the page says beneath it. */
 const sendState = () => [
@@ -476,10 +483,10 @@ for (const [when, stops, result] of [
     const { poll } = await sendBatch(t, gateway, [ANN, BEN, CAT]);
     await poll();
     assert.deepEqual(rows().slice(1), [
-      [BEN, 'Outcome uncertain. Check the chat before resending.'],
+      [BEN, UNCERTAIN],
       [CAT, 'Not sent'],
     ]);
-    assert.match(progressLine() ?? '', /^Sent \d of 3 · \d failed · 1 not sent$/);
+    assert.match(progressLine() ?? '', /^Sent \d of 3 · \d failed · 1 not sent · Outcome Uncertain \(1\)$/);
   });
 }
 
@@ -503,8 +510,8 @@ for (const by of ['this page', 'another client']) {
       await poll();
     }
     const statuses = () => rows().map(([, status]) => status?.replace(/^Sent.+/, 'Sent'));
-    assert.deepEqual(statuses(), ['Sent', 'Cancelled', 'Cancelled']);
-    assert.equal(progressLine(), 'Sent 1 of 3 · 0 failed · 2 not sent');
+    assert.deepEqual(statuses(), ['Sent', UNCERTAIN, 'Cancelled']);
+    assert.equal(progressLine(), 'Sent 1 of 3 · 0 failed · 1 not sent · Outcome Uncertain (1)');
 
     await poll();
     if (by === 'this page') await poll();
@@ -527,18 +534,18 @@ test('a message that ended after the last read is not called cancelled', async t
   const { poll } = await sendBatch(t, gateway, [ANN, BEN, CAT]);
   await poll();
   rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Cancel Batch' }));
-  await rtl.waitFor(() => assert.equal(progressLine(), 'Sent 2 of 3 · 0 failed · 1 not sent'));
+  await rtl.waitFor(() => assert.equal(progressLine(), 'Sent 2 of 3 · 0 failed · 0 not sent · Outcome Uncertain (1)'));
   const time = timeOf('2026-12-27T08:15:30.000Z');
   assert.deepEqual(rows(), [
     [ANN, `Sent${time}`],
-    [CAT, 'Cancelled'],
+    [CAT, UNCERTAIN],
   ]);
 
   await poll();
   assert.deepEqual(rows(), [
     [ANN, `Sent${time}`],
     [BEN, `Sent${time}`],
-    [CAT, 'Cancelled'],
+    [CAT, UNCERTAIN],
   ]);
 });
 
@@ -558,6 +565,7 @@ test('a result that is not counted yet is listed once', async t => {
     [BEN, `Sent${time}`],
     [CAT, 'Pending'],
   ]);
+  assert.equal(progressLine(), 'Sent 2 of 3 · 0 failed · 1 pending');
 
   // Cut off between storing the last result and counting it: nobody is left to be in doubt about.
   await poll();
@@ -568,18 +576,51 @@ test('a result that is not counted yet is listed once', async t => {
   ]);
 });
 
-test('recipients the gateway joined into one are not lined up with its results', async t => {
-  // The second is the first on one of its devices: the gateway sends to them once and counts two, not three.
-  const device = ANN.replace('@', ':2@');
-  const gateway = stubGateway({ batch: [batch('cancelled', 2, [sentTo(ANN)])] });
+// Nor is one of them called uncertain by a count that no row explains.
+for (const status of ['cancelled', 'failed']) {
+  test(`recipients the gateway joined into one are not lined up with the results of a ${status} batch`, async t => {
+    // The second is the first on one of its devices: the gateway sends to them once and counts two, not three.
+    const device = ANN.replace('@', ':2@');
+    const gateway = stubGateway({ batch: [batch(status, 2, [sentTo(ANN)])] });
+    await renderBulk();
+    const { poll } = await sendBatch(t, gateway, [ANN, device, CAT]);
+    await poll();
+    assert.deepEqual(
+      rows().map(([chatId]) => chatId),
+      [ANN],
+    );
+    assert.equal(progressLine(), 'Sent 1 of 2 · 0 failed · 1 not sent');
+  });
+}
+
+test('a send that got no clear answer is listed and counted apart from a failed one', async t => {
+  const gateway = stubGateway({
+    batch: [
+      batch('completed', 3, [failedFor(ANN, 'Not on WhatsApp'), unclearFor(BEN, 'Connection lost'), sentTo(CAT)]),
+    ],
+  });
   await renderBulk();
-  const { poll } = await sendBatch(t, gateway, [ANN, device, CAT]);
+  const { poll } = await sendBatch(t, gateway, [ANN, BEN, CAT]);
+  await poll();
+  assert.deepEqual(rows(), [
+    [ANN, 'FailedNot on WhatsApp'],
+    [BEN, `${UNCERTAIN}Connection lost`],
+    [CAT, `Sent${timeOf('2026-12-27T08:15:30.000Z')}`],
+  ]);
+  assert.equal(progressLine(), 'Sent 1 of 3 · 1 failed · 0 not sent · Outcome Uncertain (1)');
+});
+
+test('a batch that stopped at such a send leaves that recipient alone uncertain', async t => {
+  const gateway = stubGateway({ batch: [batch('failed', 3, [unclearFor(ANN, 'Connection lost')])] });
+  await renderBulk();
+  toggle('Stop at the first failed message');
+  const { poll } = await sendBatch(t, gateway, [ANN, BEN, CAT]);
   await poll();
   assert.deepEqual(
-    rows().map(([chatId]) => chatId),
-    [ANN],
+    rows().map(([, status]) => status),
+    [`${UNCERTAIN}Connection lost`, 'Not sent', 'Not sent'],
   );
-  assert.equal(progressLine(), 'Sent 1 of 2 · 0 failed · 1 not sent');
+  assert.equal(progressLine(), 'Sent 0 of 3 · 0 failed · 2 not sent · Outcome Uncertain (1)');
 });
 
 test('a key that may not read messages is shown no rows, and its cancel starts no reads', async t => {
@@ -593,7 +634,7 @@ test('a key that may not read messages is shown no rows, and its cancel starts n
   assert.deepEqual(batchReads(gateway.requests), []);
 });
 
-test('the failed recipients can be copied, one per line, for the recipients box', async t => {
+test('the failed recipients can be copied for the recipients box, and an uncertain one is left out', async t => {
   const copied: string[] = [];
   let refuse = false;
   Object.defineProperty(window.navigator, 'clipboard', {
@@ -610,7 +651,7 @@ test('the failed recipients can be copied, one per line, for the recipients box'
   const gateway = stubGateway({
     batch: [
       batch('processing', 4, [sentTo(ANN)]),
-      batch('completed', 4, [sentTo(ANN), failedFor(BEN, 'x'), sentTo(CAT), failedFor(DAN, 'y')]),
+      batch('completed', 4, [sentTo(ANN), failedFor(BEN, 'x'), unclearFor(CAT, 'y'), failedFor(DAN, 'z')]),
     ],
   });
   await renderBulk();

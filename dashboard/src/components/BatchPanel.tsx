@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy } from 'lucide-react';
 import { messageApi, type BatchMessageResult, type BatchStatus, type BatchStatusResponse } from '../services/api';
@@ -12,10 +12,24 @@ const TERMINAL_BATCH_STATUSES: readonly BatchStatus[] = ['completed', 'cancelled
 const READS_AFTER_CANCEL = 100;
 
 // A row of the results table: what the gateway reports for a recipient, 'notSent' for one a stopped batch left out, or
-// 'uncertain' for the one a batch was at when it was cut off.
+// 'uncertain' for one whose message may have gone out all the same.
 type BatchRow = Omit<BatchMessageResult, 'status'> & {
   status: BatchMessageResult['status'] | 'notSent' | 'uncertain';
 };
+
+/** The batch as last answered, and how many recipients had been tried when it turned out to be cancelled. */
+type ShownBatch = BatchStatusResponse & { triedAtCancel?: number };
+
+// A result is stored before it is counted, while a cancel answers the newest counts without results: the further of the
+// two says how many recipients were tried.
+const triedIn = ({ results, progress }: BatchStatusResponse): number =>
+  Math.max(results.length, progress.sent + progress.failed);
+
+function withAnswer(batch: ShownBatch, answer: Partial<BatchStatusResponse>): ShownBatch {
+  const next = { ...batch, ...answer };
+  const justCancelled = next.status === 'cancelled' && batch.status !== 'cancelled';
+  return justCancelled ? { ...next, triedAtCancel: triedIn(next) } : next;
+}
 
 /** A batch as it was sent, since the form may be edited while it runs. */
 export interface SentBatch {
@@ -44,7 +58,7 @@ export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelP
   const { t } = useTranslation();
   const labelId = useId();
   const { batchId, sessionId, recipients, stopOnError } = batch;
-  const [status, setStatus] = useState<BatchStatusResponse>({
+  const [status, takeAnswer] = useReducer(withAnswer, {
     batchId,
     status: 'pending',
     progress: { total: batch.total, sent: 0, failed: 0, pending: batch.total, cancelled: 0 },
@@ -58,7 +72,7 @@ export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelP
 
   const show = useCallback(
     (answer: Partial<BatchStatusResponse> & { status: BatchStatus }) => {
-      setStatus(prev => ({ ...prev, ...answer }));
+      takeAnswer(answer);
       if (TERMINAL_BATCH_STATUSES.includes(answer.status)) onState(batchId, 'ended');
     },
     [batchId, onState],
@@ -123,26 +137,37 @@ export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelP
     progress.total > 0
       ? Math.round(((progress.sent + progress.failed + progress.cancelled) / progress.total) * 100)
       : 0;
-  // A batch that failed with recipients left, and not at the error it was to stop at, was cut off (by a restart, say).
-  // The gateway cannot tell whether the message it was at by then went out.
-  const cutOff = status.status === 'failed' && progress.pending > 0 && !(stopOnError && progress.failed > 0);
-  const rows: BatchRow[] = [];
-  if (results.length > 0 || ended) {
-    rows.push(...results);
-    // The gateway reports whom it has tried, in the order of the batch, so the rest of the list still waits or, once
-    // the batch has ended, gets nothing. A batch it made shorter (one chat written in two ways is sent to once) does
-    // not line up with the list, so its rest is only counted. A result is stored before it is counted, while a cancel
-    // answers the newest counts without results: the further of the two says how many were tried.
-    if (progress.total === recipients.length) {
-      const rest = !ended ? 'pending' : status.status === 'cancelled' ? 'cancelled' : 'notSent';
-      const tried = Math.max(results.length, progress.sent + progress.failed);
-      rows.push(
-        ...recipients
-          .slice(tried)
-          .map((chatId, i) => ({ chatId, status: cutOff && i === 0 ? 'uncertain' : rest }) as const),
-      );
-    }
+  const tried = triedIn(status);
+  // A batch that failed with recipients left, and not at the error it was to stop at, was cut off (by a restart, say),
+  // and the gateway cannot tell whether the message it was at by then went out. Nor can the answer to a cancel: the
+  // first result that a later read adds is the one of that message, and nobody is left in doubt after it.
+  const inDoubt =
+    status.status === 'cancelled'
+      ? tried === status.triedAtCancel
+      : status.status === 'failed' && progress.pending > 0 && !(stopOnError && progress.failed > 0);
+  const rows: BatchRow[] = results.map(result =>
+    result.error?.outcomeUnknown ? { ...result, status: 'uncertain' } : result,
+  );
+  // The gateway reports whom it has tried, in the order of the batch, so the rest of the list still waits or, once the
+  // batch has ended, gets nothing. A batch it made shorter (one chat written in two ways is sent to once) does not line
+  // up with the list, so its rest is only counted.
+  if (progress.total === recipients.length && (results.length > 0 || ended)) {
+    const rest = !ended ? 'pending' : status.status === 'cancelled' ? 'cancelled' : 'notSent';
+    rows.push(
+      ...recipients
+        .slice(tried)
+        .map((chatId, i) => ({ chatId, status: inDoubt && i === 0 ? 'uncertain' : rest }) as const),
+    );
   }
+  const count = (wanted: BatchRow['status']) => rows.filter(row => row.status === wanted).length;
+  const sent = Math.max(progress.sent, count('sent'));
+  // The gateway counts a send without a clear outcome as failed.
+  const failed = Math.max(
+    progress.failed - results.filter(result => result.error?.outcomeUnknown).length,
+    count('failed'),
+  );
+  const uncertain = count('uncertain');
+  const left = progress.total - sent - failed - uncertain;
   const failedRecipients = rows.filter(row => row.status === 'failed').map(row => row.chatId);
   const copyFailedRecipients = async () => {
     setCopyOutcome((await copyToClipboard(failedRecipients.join('\n'))) ? 'copied' : 'failed');
@@ -170,12 +195,13 @@ export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelP
           </div>
           <div className="batch-progress-line">
             {t(ended ? 'messageTester.batch.progressEnded' : 'messageTester.batch.progress', {
-              sent: progress.sent,
-              failed: progress.failed,
-              pending: progress.pending,
-              notSent: progress.pending + progress.cancelled - (cutOff ? 1 : 0),
+              sent,
+              failed,
+              pending: left,
+              notSent: left,
               total: progress.total,
             })}
+            {uncertain > 0 && ` · ${t('messageTester.uncertainLabel')} (${uncertain})`}
           </div>
           {rows.length > 0 && (
             <div className="batch-results" tabIndex={0} role="region" aria-label={t('messageTester.batch.results')}>
