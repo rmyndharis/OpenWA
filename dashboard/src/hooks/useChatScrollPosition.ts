@@ -428,6 +428,8 @@ export function useChatScrollPosition(
     writeScrollTop(cur, top);
     // On the way to a saved spot, that is what is remembered.
     if (pendingRestoreRef.current || prevChatIdRef.current === null) return;
+    // Rows that have landed are still to be corrected for: until then this is no place to read anything from.
+    if (held && held.at !== held.row.above) return;
     // What gave way below them can have left them at the bottom.
     pinnedRef.current ||= isNearBottom(cur.scrollTop, scrollHeight, clientHeight);
     rememberPosition(prevChatIdRef.current, cur);

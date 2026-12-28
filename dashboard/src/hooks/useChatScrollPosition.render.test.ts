@@ -1817,6 +1817,67 @@ test('a reader who scrolls back from a found message as a download above it brea
   }
 });
 
+// A refresh takes the oldest rows away and brings new ones at the end. With less brought than taken, the browser has moved
+// the reader to the new end by then: not a place to read from it whether they are at the bottom.
+for (const above of [116, 600]) {
+  for (const change of [20, 300, -20]) {
+    test(`a refresh in the frame in which an image above changes by ${change} px keeps a reader ${above} px above the end`, () => {
+      const { render, screen, fireEvent, cleanup } = rtl;
+      cleanup();
+      const rowsOfA = (img: number): Row[] =>
+        textRows('a', 60).map((r, i) => (i < 3 ? { ...r, h: 300 } : i === 10 ? { ...r, img } : r));
+      const t: Thread = { rows: rowsOfA(50), top: 0 };
+      const restore = installRows(t);
+      const browser = installObserver(t);
+      try {
+        const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+        const el = screen.getByTestId('thread');
+        browser.draw();
+        fireEvent.scroll(el);
+        const at = rowsMax(t) - above;
+        readerScrollsTo(el, at);
+        rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+        t.rows = [...rowsOfA(50 + change).slice(3), ...textRows('n', 3, 37)];
+        rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+        browser.draw();
+        assert.equal(el.scrollTop, at - 900 + change);
+      } finally {
+        restore();
+        browser.restore();
+      }
+    });
+  }
+}
+
+// With their message and all that followed it deleted there is nothing to put them back on: they are at the end.
+test('a reader whose messages are gone as a refresh lands is followed at the bottom, also when an image above gets lower', () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const rowsOfA = (img: number): Row[] => textRows('a', 60).map((r, i) => (i === 10 ? { ...r, img } : r));
+  const t: Thread = { rows: rowsOfA(200), top: 0 };
+  const restore = installRows(t);
+  const browser = installObserver(t);
+  try {
+    const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    browser.draw();
+    fireEvent.scroll(el);
+    readerScrollsTo(el, rowsMax(t) - 600);
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+    t.rows = rowsOfA(20).slice(0, 40);
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+    browser.draw();
+    fireEvent.scroll(el);
+    assert.equal(el.scrollTop, rowsMax(t));
+    t.client = CLIENT_HEIGHT - 60;
+    fireEvent.scroll(el);
+    assert.equal(el.scrollTop, rowsMax(t), 'the newest message is under the composer');
+  } finally {
+    restore();
+    browser.restore();
+  }
+});
+
 // What the observer is left to handle is that one scroll. The next is theirs, and so is one no observer tells of after it:
 // an image is not watched once it is loaded, and an old browser has none.
 for (const what of ['breaks off', 'gets lower that was loaded a moment before', 'breaks off, without an observer']) {
