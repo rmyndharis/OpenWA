@@ -180,8 +180,9 @@ function readingAnchor(container: HTMLElement): ScrollAnchor {
   anchorRows(container).forEach((row, above) => {
     const box = row.getBoundingClientRect();
     const place = { key: row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE), wa: waIdOf(row), top: box.top - top, above };
-    if (box.bottom <= top) passed = [place];
-    else rows.push(place);
+    if (box.bottom > top) rows.push(place);
+    // One that is not laid out is nowhere, so not above them either.
+    else if (box.height > 0) passed = [place];
   });
   return { scrollTop: container.scrollTop, rows: [...rows, ...passed] };
 }
