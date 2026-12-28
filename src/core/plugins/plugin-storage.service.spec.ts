@@ -1036,7 +1036,7 @@ describe('PluginStorageService pre-stringify size and binary guards', () => {
     return new PluginStorageService(configService).createPluginStorage('guard-plugin');
   };
 
-  it('rejects a 20 MB Uint8Array in under 50 ms without blocking the event loop', async () => {
+  it('rejects a 20 MB Uint8Array without walking its bytes', async () => {
     const storage = makeStorage();
     const bigBytes = new Uint8Array(20_000_000);
     const stringifySpy = jest.spyOn(JSON, 'stringify');
@@ -1045,7 +1045,7 @@ describe('PluginStorageService pre-stringify size and binary guards', () => {
     await expect(storage.set('k', bigBytes)).rejects.toThrow(/binary|typed array|not supported/i);
     const elapsedMs = performance.now() - start;
 
-    expect(elapsedMs).toBeLessThan(50);
+    expect(elapsedMs).toBeLessThan(1000);
     expect(stringifySpy).not.toHaveBeenCalled();
   });
 

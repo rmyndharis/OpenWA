@@ -7,11 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.1] - 2026-12-28
+
 ### Added
 
-- Chat list: `lastMessageFromMe` tells whether the account sent the message a chat is previewed with, on any of its
-  devices, so finding the chats that wait for an answer no longer takes a history request per chat. It is absent when
-  that is not known. Thanks @fariskaya.
+- Chat list: `lastMessageFromMe` tells whether the account sent the message a chat is previewed with, so finding the
+  chats that wait for an answer no longer takes a history request per chat. It is absent for a chat with no previewed
+  message, and on whatsapp-web.js when the direction cannot be read. Thanks @fariskaya.
+- Messages: `isAiGenerated` marks a message that WhatsApp labels "AI", written by the AI agent of a WhatsApp Business
+  account. Webhooks, the WebSocket feed, the chat history and the `metadata` of the stored message carry it.
+  Thanks @Genereux-akotenou for the report.
+- Messages: `POST /api/sessions/:sessionId/messages/:chatId/:messageId/media` fetches the file of an older message from
+  WhatsApp and stores it with the message, and the download button of the Dashboard uses it. Thanks @deependhulla for
+  the report.
+- Messages: a failed result of a bulk send carries `error.outcomeUnknown: true` when its message may have gone out all
+  the same, as after a timeout, so a retry of the failed ones can leave it out.
+- Dashboard: an Auto Reply page lists the automation rules of a session, and creates, edits, pauses and deletes them.
+  Thanks @Sandeepsharmawagle.
+- Dashboard: a button in the chat composer lists the saved templates with a search, and inserts the one picked at the
+  caret. Thanks @Sandeepsharmawagle.
+- Dashboard: the bulk mode of Message Tester shows what became of every recipient, inserts a saved template, and offers
+  a random delay and a stop at the first failure. Thanks @Sandeepsharmawagle.
 
 ### Fixed
 
@@ -163,9 +179,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.
 - Sessions: with `AUTO_START_SESSIONS=true`, a session whose engine launch fails at boot is tried again on its reconnect
-  backoff, and reads `initializing` with the reason in `lastError` meanwhile. The launch was tried once, so on a host
-  that came up before its network the session stayed `failed` or `disconnected` until someone started it. Thanks
-  @fariskaya.
+  backoff, and reads `initializing` with the reason in `lastError` meanwhile. It was tried once more at most, two seconds
+  later, so on a host that came up before its network the session stayed `failed` or `disconnected` until someone
+  started it. Thanks @fariskaya.
 - Dashboard: a session card shows why a launch keeps failing while the session is `initializing`, on a session never
   linked too, and an open page picks the reason up within 30 seconds. It was shown only once the session was `failed`.
 - whatsapp-web.js: on SQLite, a message is delivered without its sender's contact fields or the message it quotes
@@ -280,12 +296,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard: a quote of a message without a text, such as a photo or a voice note, reads `[Message]`. Its box was empty.
 - Dashboard: a channel without posts no longer invites to send the first message, which its pane has no field for.
 - Dashboard: in forced colours the chat list and an open chat show their scrollbar. It was painted in the page colour.
-- Plugins: a message that a `message:sent` hook sends runs no `message:sent` hook itself however late the engine
-  hands it over. The mark that says so expired after five minutes, which a raised `MEDIA_DOWNLOAD_TIMEOUT_MS` on a
-  page that does not answer could outlast.
-- Development: `npm run check:sdk-coverage`, `npm run check:chart` and the script specs give the same verdicts on a
-  Windows checkout with CRLF line endings, where the SDK coverage check reported query parameters that are sent as
-  missing. Thanks @Sandeepsharmawagle.
+- Plugins: the mark that keeps a `message:sent` hook from running for a message the hook itself sent no longer
+  expires after five minutes, which a raised `MEDIA_DOWNLOAD_TIMEOUT_MS` on a page that does not answer could
+  outlast.
+- Development: on a checkout with CRLF line endings, `npm run check:sdk-coverage` no longer reports query parameters
+  that are sent as missing, and `npm run check:chart` finds the setups `values.yaml` documents. Thanks
+  @Sandeepsharmawagle.
+- Dashboard: in Chrome, deleting a session, a webhook, a template or an API key that worked is no longer reported as
+  failed.
+- Dashboard: a number typed into a webhook filter and not added holds the save back, where it was left out of the
+  filter without a word, and a list of ids is no longer taken as one id.
+- Dashboard: a list is read again after a change the gateway did not answer in time, sessions, plugins, chats and groups
+  included, so a second press no longer stores a webhook twice.
+- Dashboard: charts, statuses, channels, contacts and plugins stay on screen when a later read of them fails, under a
+  line that says so. They gave way to an error.
+- Dashboard: the Dashboard page and the templates say when a later read of them fails. With the gateway gone the page
+  went on showing `Connected`.
+- Dashboard: requests go out while the browser calls itself offline, since the gateway can be on the same machine or
+  network.
+- Dashboard: after a delete the keyboard focus stays near the deleted row.
+- Dashboard: Message Tester holds Send while the same bulk send runs. It was free as soon as the gateway had taken the
+  batch, and another press sent the whole list once more.
+- Dashboard: a running bulk send keeps its progress and its Cancel button when another send is made or a file is
+  refused.
+- Dashboard: a send in Message Tester that got no answer is retried under the same key or batch ID, unless what it sends
+  changed. A new one was used after any edit or once its session had been gone for a moment, and could reach the
+  recipient twice.
+- Dashboard: a bulk send that Message Tester repeats after a `429` keeps its batch ID. The browser can have made that
+  request twice, and another press sent the whole list once more.
+- Dashboard: a forward from a named chat goes out once in Message Tester when its answer got lost. With another group
+  picked before the next press it went out again.
+- Dashboard: a bulk send whose first answer got lost is followed in Message Tester. It was shown as failed, and another
+  press sent the whole list once more.
+- Dashboard: Message Tester keeps the chosen session while it is disconnected and holds Send. It switched to the next
+  ready account without a word.
+- Dashboard: the menu of a message no longer covers the download mark of a document or the volume of a voice note.
+- Dashboard: the emojis of a message open once the pointer stays on the smiley. They opened under a pointer that passed
+  over it, and its click sent a reaction.
+- Messages: `completedAt` of a cancelled bulk batch is set once the message that was being sent has its result. It was
+  set with the cancel, while that result could still come.
+- Dashboard: why a session was not created stays above the list when the gateway's answer leaves that open. It was gone
+  with its toast after a few seconds.
+- Dashboard: after a proxy save that got no answer, the session's proxy dialog reads what the gateway stored before it
+  takes another save, so a proxy switched on without an address is refused there instead of closing with nothing saved.
+- Dashboard: a plugin's session override cleared without an answer from the gateway no longer leaves the cleared values
+  in the form, where the next `Save override` stored them again.
+- Dashboard: uninstalling a plugin asks in a dialog of the page, as the other deletions do, and the keyboard focus moves
+  to the next plugin once the card is gone.
+- Dashboard: where a request got no answer, pages, dialogs and warnings say in the chosen language that the server cannot
+  be reached. They showed the browser's own `Failed to fetch`, or `HTTP 502`.
+- Dashboard: a webhook stored with an address that has no `http://` or `https://` can be switched off and edited without
+  correcting the address first.
 
 ### Security
 
@@ -304,6 +365,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a part of the chat history is refused once it unpacks to more than 256 MB. It was unpacked without a
   limit, so a small one could fill the gateway's memory and take every session down (GHSA-9xf3-r85r-v86j,
   GHSA-mxpf-29q3-gxf6).
+- Update `music-metadata` to 13.7.0, closing five moderate advisories (GHSA-3qqr-2q49-cv3f, GHSA-p977-rhcm-w8mg,
+  GHSA-6fmh-662p-w6f5, GHSA-x53g-p3f6-2cwc, GHSA-5pwx-m48f-hw27). A crafted audio file could fill the memory of the
+  process that reads its duration.
+- Dashboard: update `i18next` to 27.2.17, closing two moderate advisories (GHSA-w4q2-6pcp-m7vr, GHSA-5xg9-f724-hv46).
+
+### Documentation
+
+- Troubleshooting (`docs/12`): how to reach WhatsApp from the container on a network that carries only IPv6. Thanks
+  @Decipher369.
+
+### Dependencies
+
+- Update `@aws-sdk/client-s3` to 3.1197.0, the Bull Board packages to 9.15.1, the NestJS packages to 11.2.15 and
+  `bullmq` to 6.9.1 in the gateway.
+- Update `@tanstack/react-table` to 9.3.8, `lucide-react` to 1.96.0 and `react-i18next` to 18.0.5 in the dashboard.
+- Update `vite` to 8.4.6 and `@vitejs/plugin-react` to 6.4.0 in the dashboard, `typescript-eslint` to 8.77.0 and
+  `globals` to 17.15.1 in both, `phpstan` to 2.4.1 in the PHP SDK and `maven-source-plugin` to 3.5.0 in the Java SDK.
+  These are used for development and builds only.
 
 ## [0.42.0] - 2026-12-25
 

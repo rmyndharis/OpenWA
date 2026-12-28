@@ -2257,6 +2257,13 @@ describe('deployment docs describe what the entrypoint, probes and backup script
     expect(read('scripts/check-chart-behaviour.mjs')).not.toMatch(/sessions to restore/);
   });
 
+  // A checkout with CRLF endings has them in values.yaml too, and the setups documented there are found by their lines.
+  it('reads the setups values.yaml documents on a checkout with CRLF endings', () => {
+    const reads = read('scripts/check-chart-behaviour.mjs').match(/readFileSync\(`[^`]*values\.yaml`.*/g) ?? [];
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.filter(line => !line.includes(String.raw`.replace(/\r\n/g, '\n')`))).toEqual([]);
+  });
+
   // The chart's liveness budget lives in statefulset.yaml; a copied figure goes stale.
   it('does not restate the chart liveness budget in session comments', () => {
     for (const file of ['src/modules/session/session.service.ts', 'src/modules/session/session.service.spec.ts']) {
