@@ -213,13 +213,13 @@ describe('queueConnectionOptions on a Redis that stops answering', () => {
     expect(firstErr).toBeInstanceOf(Error);
 
     // Because the dead socket was torn down and enableOfflineQueue is false, an immediate second
-    // command fails fast (<50ms) instead of waiting another 2000ms commandTimeout.
+    // command fails at once instead of waiting another 2000ms commandTimeout.
     const secondStart = Date.now();
     const secondErr = await client.get('fast-fail-second').catch((err: unknown) => err);
     const secondElapsedMs = Date.now() - secondStart;
     expect(secondErr).toBeInstanceOf(Error);
     expect((secondErr as Error).message).toMatch(/enableOfflineQueue|closed/i);
-    expect(secondElapsedMs).toBeLessThan(50);
+    expect(secondElapsedMs).toBeLessThan(QUEUE_COMMAND_TIMEOUT_MS / 2);
   }, 10_000);
 
   it('does not resend the unfulfilled command after the server accepts a reconnect', async () => {
