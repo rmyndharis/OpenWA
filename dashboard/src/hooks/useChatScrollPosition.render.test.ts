@@ -222,7 +222,7 @@ test('an older page holds the reader by their message, not by every pixel the th
     return createElement(
       'div',
       { ref: containerRef, 'data-testid': 'thread' },
-      ids.map(id => createElement('div', { key: id, 'data-id': id, 'data-scroll-anchor': '' })),
+      ids.map(id => createElement('div', { key: id, 'data-id': id, 'data-scroll-anchor': id })),
     );
   }
 
@@ -302,7 +302,7 @@ for (const scenario of [
       return createElement(
         'div',
         { ref: containerRef, 'data-testid': 'thread' },
-        ids.map(id => createElement('div', { key: id, 'data-id': id, 'data-scroll-anchor': '' })),
+        ids.map(id => createElement('div', { key: id, 'data-id': id, 'data-scroll-anchor': id })),
       );
     }
     try {
@@ -1406,28 +1406,33 @@ test('an image in a page that landed while the reader was away decodes after the
   }
 });
 
-// A saved spot whose first row is gone from the thread (the chat's history was fetched again from its newest page) has
-// nothing to be moved by: the offset is written as it was saved.
-test('a chat whose first row is gone when the reader comes back reopens at the saved offset', async () => {
-  const { render, screen, fireEvent, cleanup } = rtl;
-  cleanup();
-  const t: Thread = { rows: textRows('a', 46), top: 0 };
-  const restore = installRows(t);
-  try {
-    const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
-    const el = screen.getByTestId('thread');
-    fireEvent.scroll(el);
-    readerScrollsTo(el, 2000);
-    t.rows = textRows('b', 30);
-    rerender(createElement(RowsProbe, { chatId: 'B', rows: t.rows }));
-    fireEvent.scroll(el);
-    t.rows = textRows('a', 46).slice(10);
-    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
-    assert.equal(el.scrollTop, 2000);
-  } finally {
-    restore();
-  }
-});
+// The chat's history was fetched again from its newest page while the reader was away, and its first rows are gone. A
+// spot whose own row is gone has nothing to be moved by: the offset is written as it was saved.
+for (const [where, gone, top] of [
+  ['on the message they left', 10, 1000],
+  ['at the saved offset when that message is gone too', 25, 1700],
+] as const) {
+  test(`a chat whose first rows are gone when the reader comes back reopens ${where}`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const t: Thread = { rows: textRows('a', 46), top: 0 };
+    const restore = installRows(t);
+    try {
+      const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      fireEvent.scroll(el);
+      readerScrollsTo(el, 2000);
+      t.rows = textRows('b', 30);
+      rerender(createElement(RowsProbe, { chatId: 'B', rows: t.rows }));
+      fireEvent.scroll(el);
+      t.rows = textRows('a', 46).slice(gone);
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      assert.equal(el.scrollTop, top);
+    } finally {
+      restore();
+    }
+  });
+}
 
 // While a page is out, an image that decodes above the reader is left to the landing, which holds them by the message
 // they were on: a commit in between (a message far below) must not take that measure again from the moved message.
@@ -1821,6 +1826,82 @@ test('a refresh that takes rows from the top of the thread holds the reader on t
   }
 });
 
+// The rows of the gap land below the reader and take as many from the top, the ones they were reading among them. Where
+// the next page is asked for again right after, the refresh ends with more to come.
+for (const more of [false, true]) {
+  test(`a refresh that takes away the row of the reader does not move them by what it adds below${more ? ', with more to come' : ''}`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const t: Thread = { rows: textRows('a', 46).map(r => ({ ...r, wa: `W${r.id}` })), top: 0 };
+    const restore = installRows(t);
+    try {
+      const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      fireEvent.scroll(el);
+      readerScrollsTo(el, 50);
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+      const kept = t.rows.slice(3);
+      t.rows = [...kept, ...textRows('n', 2), { id: 'photo', h: 100, img: 300 }];
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: more }));
+      assert.equal(el.scrollTop, 50);
+
+      t.rows = [...textRows('p', 10), ...t.rows];
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+      assert.equal(el.scrollTop, more ? 50 + 1000 : 50, 'the page after it moved the reader');
+    } finally {
+      restore();
+    }
+  });
+}
+
+// A bubble that is being sent or was not sent has no WhatsApp id, and is drawn anew once it has one: the row below it
+// says where the reader is.
+test('a refresh that draws a bubble without a WhatsApp id anew holds the reader by the row below it', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46).map(r => ({ ...r, wa: `W${r.id}` })), top: 0 };
+  t.rows[20] = { id: 'temp', h: 100 };
+  const restore = installRows(t);
+  try {
+    const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 2050); // on that bubble
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+    t.rows = [...t.rows.slice(5).map(r => (r.id === 'temp' ? { ...r, id: 'sent', wa: 'WS' } : r)), ...textRows('n', 8)];
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+    assert.equal(el.scrollTop, 2050 - 500);
+  } finally {
+    restore();
+  }
+});
+
+// The picture of such a bubble, in view, moves what is below it and not the reader.
+test('a picture that decodes in a bubble without a WhatsApp id is not counted as older rows that land', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46).map(r => ({ ...r, wa: `W${r.id}` })), top: 0 };
+  t.rows[20] = { id: 'temp', h: 100, img: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 2050);
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+    t.rows[20] = { ...t.rows[20], img: 300 };
+    hook().onMediaLoad({ currentTarget: container.querySelector('img[data-img="temp"]') });
+    await nextFrame();
+    assert.equal(el.scrollTop, 2050);
+    t.rows = [...textRows('p', 10), ...t.rows];
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+    assert.equal(el.scrollTop, 2050 + 1000);
+  } finally {
+    restore();
+  }
+});
+
 // What a refresh takes away above the reader leaves the thread shorter, and by the time the landing is looked at the
 // browser has put a reader near the bottom at the new one: that is neither where they went nor a part of the move.
 for (const shorter of [
@@ -2010,6 +2091,143 @@ test('a refresh that draws an image above a saved spot anew leaves the reader on
     await decode(3);
     assert.equal(el.scrollTop, 2000);
   } finally {
+    restore();
+  }
+});
+
+/** Leaves chat A where the reader is, and shows it again with `rows` and older ones still to come. */
+function comeBack(t: Thread, rerender: (ui: ReturnType<typeof createElement>) => void, rows: Row[]): void {
+  const el = rtl.screen.getByTestId('thread');
+  t.rows = textRows('b', 30);
+  rerender(createElement(RowsProbe, { chatId: 'B', rows: t.rows }));
+  rtl.fireEvent.scroll(el);
+  t.rows = rows;
+  rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+  rtl.fireEvent.scroll(el);
+}
+
+// The chat is shown again with its images not decoded, and the refresh lands before they are: what the gap brought takes
+// rows from the top, images among them. With the images at the end, the thread is too short at first to go to that message.
+for (const [what, images, at, left] of [
+  ['', ['a2', 'a5', 'a12', 'a15'], 3050, 'a18'],
+  [' that the thread was too short to show', ['a43', 'a44', 'a45'], 4350, 'a43'],
+] as const) {
+  test(`a refresh that lands before the images of a reopened chat leaves the reader on the message they left${what}`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const draw = (rows: Row[], img: number, ids: readonly string[] = images) =>
+      rows.map(r => (ids.includes(r.id) ? { ...r, img } : r));
+    const t: Thread = {
+      rows: draw(
+        textRows('a', 46).map(r => ({ ...r, wa: `W${r.id}` })),
+        300,
+      ),
+      top: 0,
+    };
+    const restore = installRows(t);
+    try {
+      const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      fireEvent.scroll(el);
+      readerScrollsTo(el, at);
+      const place = () => container.querySelector(`[data-id="${left}"]`)?.getBoundingClientRect().top;
+      assert.equal(place(), -50);
+      comeBack(t, rerender, draw(t.rows, 0));
+      assert.equal(place() === -50, !what);
+      t.rows = [...t.rows.slice(10), ...textRows('n', 10)];
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+      fireEvent.scroll(el);
+      assert.equal(place(), -50);
+      for (const id of images.filter(image => t.rows.some(r => r.id === image))) {
+        t.rows = draw(t.rows, 300, [id]);
+        hook().onMediaLoad({ currentTarget: container.querySelector(`img[data-img="${id}"]`) });
+        await nextFrame();
+        fireEvent.scroll(el);
+        assert.equal(place(), -50);
+      }
+    } finally {
+      restore();
+    }
+  });
+}
+
+// The message they left is in the history, which is refused for now: an older page lands first.
+test('older rows that land without the message of a saved spot hold the reader on what they see', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: [...textRows('h', 10), ...textRows('a', 46)], top: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 550); // on h5
+    comeBack(t, rerender, textRows('a', 46));
+    assert.equal(el.scrollTop, 550);
+    t.rows = [...textRows('p', 10), ...t.rows];
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+    assert.equal(el.scrollTop, 550 + 1000);
+  } finally {
+    restore();
+  }
+});
+
+test('a saved spot whose message goes after an older page landed stays where it was, not a page above', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46), top: 0 };
+  t.rows[40] = { id: 'a40', h: 100, img: 300 };
+  const restore = installRows(t);
+  try {
+    const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 1000);
+    comeBack(
+      t,
+      rerender,
+      t.rows.map(r => (r.id === 'a40' ? { ...r, img: 0 } : r)),
+    );
+    t.rows = [...textRows('p', 10), ...t.rows];
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+    fireEvent.scroll(el);
+    assert.equal(el.scrollTop, 2000);
+
+    t.rows = t.rows.filter(r => r.id !== 'a10');
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    t.rows = t.rows.map(r => (r.id === 'a40' ? { ...r, img: 300 } : r)); // below them
+    hook().onMediaLoad({ currentTarget: container.querySelector('img[data-img="a40"]') });
+    await nextFrame();
+    assert.equal(el.scrollTop, 2000);
+  } finally {
+    restore();
+  }
+});
+
+// A search hit is shown in the commit that puts its chat back on the saved spot, and rows can land before the browser
+// reports that jump.
+test('older rows that land right after the page went to a row hold the reader there, not on their saved spot', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46), top: 0 };
+  const restore = installRows(t);
+  const scrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+  try {
+    const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 1000);
+    comeBack(t, rerender, t.rows);
+    Element.prototype.scrollIntoView = () => {
+      t.top = 3000;
+    };
+    hook().showRow(container.querySelector('[data-id="a31"]') as Element);
+    t.rows = [...textRows('p', 10), ...t.rows];
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+    assert.equal(el.scrollTop, 3000 + 1000);
+  } finally {
+    if (scrollIntoView) Object.defineProperty(Element.prototype, 'scrollIntoView', scrollIntoView);
+    else Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
     restore();
   }
 });

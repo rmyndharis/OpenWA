@@ -9,7 +9,10 @@ import assert from 'node:assert/strict';
 import { createElement, type ReactNode } from 'react';
 import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type {
+  clearThread as clearFn,
   loadMoreOfThread as loadMoreFn,
+  readThreadsAgain as readAgainFn,
+  updateCachedMessages as updateFn,
   upsertCachedMessage as upsertFn,
   useChatMessages as useChatMessagesFn,
 } from './useChatMessages.ts';
@@ -17,13 +20,17 @@ import type {
 type RTL = typeof import('@testing-library/react');
 let rtl: RTL;
 let useChatMessages: typeof useChatMessagesFn;
+let clearThread: typeof clearFn;
 let loadMoreOfThread: typeof loadMoreFn;
+let readThreadsAgain: typeof readAgainFn;
+let updateCachedMessages: typeof updateFn;
 let upsertCachedMessage: typeof upsertFn;
 const clients: QueryClient[] = [];
-const stored: Array<{ offset: number; limit: number; media: boolean }> = [];
+const stored: Array<{ chat: string; offset: number; limit: number; media: boolean }> = [];
 let storedStatus = 200;
-/** The stored read with this offset is never answered. */
+/** The stored reads with this offset are answered by hand, with the rows of when they were asked for, or never. */
 let unanswered: number | undefined;
+const late: Array<() => void> = [];
 let historyReads = 0;
 /** The newest stored messages, newest first, for a test that needs its own, and how many older ones there are. */
 let newest: Array<ReturnType<typeof outgoing>> = [];
@@ -98,17 +105,22 @@ before(async () => {
     if (url.pathname.endsWith('/messages')) {
       const offset = Number(url.searchParams.get('offset') ?? '0');
       const limit = Number(url.searchParams.get('limit'));
-      stored.push({ offset, limit, media: url.searchParams.get('inlineMedia') !== 'false' });
-      if (offset === unanswered) return new Promise(() => undefined);
-      if (storedStatus !== 200) return Promise.resolve(json({ message: 'refused' }, storedStatus));
+      const chat = url.searchParams.get('chatId') ?? '';
+      stored.push({ chat, offset, limit, media: url.searchParams.get('inlineMedia') !== 'false' });
       // Newest first and at most 100 rows, as the gateway answers. The first page is full, so an older one exists.
       const rows = [...newest, ...Array.from({ length: older }, (_, i) => row(i))];
-      return Promise.resolve(json({ messages: rows.slice(offset, offset + Math.min(limit, 100)), total: rows.length }));
+      const answer =
+        storedStatus === 200
+          ? json({ messages: rows.slice(offset, offset + Math.min(limit, 100)), total: rows.length })
+          : json({ message: 'refused' }, storedStatus);
+      if (offset === unanswered) return new Promise(resolve => late.push(() => resolve(answer)));
+      return Promise.resolve(answer);
     }
     return Promise.resolve(json({ message: 'unstubbed ' + url.pathname }, 404));
   }) as typeof fetch;
   rtl = await import('@testing-library/react');
-  ({ useChatMessages, loadMoreOfThread, upsertCachedMessage } = await import('./useChatMessages.ts'));
+  ({ useChatMessages, clearThread, loadMoreOfThread, readThreadsAgain, updateCachedMessages, upsertCachedMessage } =
+    await import('./useChatMessages.ts'));
 });
 
 afterEach(async () => {
@@ -120,6 +132,7 @@ afterEach(async () => {
   stored.length = 0;
   storedStatus = 200;
   unanswered = undefined;
+  late.length = 0;
   historyReads = 0;
   history = () => json([]);
   newest = [];
@@ -227,6 +240,38 @@ for (const [what, status, left, reads] of [
   });
 }
 
+// The page view that asked for it was left on another chat, or on none, and what it asks for now is that chat's.
+for (const [where, leftFor] of [
+  ['on another chat', 'c2@c.us'],
+  ['with its chat closed', null],
+] as const) {
+  test(`an older page asked for from a page view left ${where} is not asked for again from there`, async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 60_000 } } });
+    clients.push(client);
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const view = rtl.renderHook(({ chat }: { chat: string | null }) => useChatMessages('s1', chat), {
+      wrapper,
+      initialProps: { chat: KEY[2] as string | null },
+    });
+    await rtl.waitFor(() => assert.ok(view.result.current.data));
+    unanswered = 100;
+    void loadMoreOfThread(client, KEY, view.result.current);
+    view.rerender({ chat: leftFor });
+    await moment();
+    view.unmount();
+    const { result } = rtl.renderHook(() => useChatMessages('s1', KEY[2]), { wrapper });
+    assert.equal(result.current.data?.length, 100);
+
+    stored.length = 0;
+    await rtl.act(() => client.invalidateQueries({ queryKey: KEY }));
+    await moment();
+    assert.deepEqual(
+      stored.map(read => [read.chat, read.offset]),
+      [[KEY[2], 0]],
+    );
+  });
+}
+
 test('an older page asked for again while such a refresh is out is read once', async () => {
   const { client, result } = await open();
   stored.length = 0;
@@ -245,6 +290,106 @@ test('an older page asked for again while such a refresh is out is read once', a
   assert.deepEqual(
     stored.map(read => read.offset),
     [100, 0, 100, 0, 100],
+  );
+});
+
+// Any read that lands ends the mark of its thread, one sent before the messages of the gap included.
+const gap = () => ({ ...outgoing(Date.now()), status: 'sent' as const, waMessageId: 'GAP' });
+
+for (const [what, failed] of [
+  ['an older page', false],
+  ['the retry of an older page that failed', true],
+] as const) {
+  for (const back of [false, true]) {
+    test(`a thread due for a new read while ${what} is out is ${back ? 'read again as the reader is back' : 'due for it still'} once that lands`, async () => {
+      const { client, result, unmount } = await open();
+      if (failed) {
+        storedStatus = 503;
+        await rtl.act(() => loadMoreOfThread(client, KEY, result.current));
+        await rtl.waitFor(() => assert.equal(result.current.isFetchNextPageError, true));
+        storedStatus = 200;
+      }
+      unanswered = 100;
+      void loadMoreOfThread(client, KEY, result.current);
+      await rtl.waitFor(() => assert.equal(late.length, 1));
+      unmount();
+      newest = [gap()]; // what the thread missed
+      await readThreadsAgain(client, ['messages', 's1']);
+      unanswered = undefined;
+      const wrapper = ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children);
+      const again = back ? rtl.renderHook(() => useChatMessages('s1', KEY[2]), { wrapper }) : undefined;
+      assert.equal(again?.result.current.data?.length, back ? 100 : undefined);
+
+      await rtl.act(async () => {
+        late[0]();
+        await moment();
+      });
+      assert.equal(client.getQueryData<{ pages: unknown[] }>(KEY)?.pages.length, 2, 'the older page is not there');
+      assert.equal(client.getQueryState(KEY)?.isInvalidated, !back);
+      if (again) assert.deepEqual(onItsWay(again.result.current.data), [['GAP', 'sent']]);
+    });
+  }
+}
+
+for (const left of [false, true]) {
+  test(`a chat ${left ? 'left before it loaded' : 'still loading'} when its session is read again does not miss what came meanwhile`, async () => {
+    unanswered = 0;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 60_000 } } });
+    clients.push(client);
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const { result, unmount } = rtl.renderHook(() => useChatMessages('s1', KEY[2]), { wrapper });
+    assert.equal(result.current.data, undefined);
+    await rtl.waitFor(() => assert.equal(late.length, 1));
+    if (left) unmount();
+    newest = [gap()];
+    unanswered = undefined;
+    void readThreadsAgain(client, ['messages', 's1']);
+    await rtl.act(async () => {
+      late[0]();
+      await moment();
+    });
+    if (left) assert.equal(client.getQueryState(KEY)?.isInvalidated, true);
+    else assert.deepEqual(onItsWay(result.current.data), [['GAP', 'sent']]);
+  });
+}
+
+test('a refresh still out for a chat that was left does not end the mark of the next', async () => {
+  const { client, unmount } = await open();
+  unanswered = 0;
+  void readThreadsAgain(client, ['messages', 's1']);
+  await rtl.waitFor(() => assert.equal(late.length, 1));
+  unmount();
+  await readThreadsAgain(client, ['messages', 's1']);
+  late[0]();
+  await moment();
+  assert.equal(client.getQueryState(KEY)?.isInvalidated, true);
+});
+
+test('an open thread that is read again is read once, also while its refresh or an older page is out', async () => {
+  const { client, result } = await open();
+  stored.length = 0;
+  await rtl.act(() => readThreadsAgain(client, ['messages', 's1']));
+  await moment();
+  assert.deepEqual(
+    stored.map(read => read.offset),
+    [0],
+  );
+
+  stored.length = 0;
+  unanswered = 100;
+  await rtl.act(async () => {
+    const page = loadMoreOfThread(client, KEY, result.current);
+    await rtl.waitFor(() => assert.equal(stored.length, 1));
+    unanswered = undefined;
+    void readThreadsAgain(client, ['messages', 's1']);
+    void readThreadsAgain(client, ['messages', 's1']);
+    await page;
+  });
+  await moment();
+  assert.deepEqual(
+    stored.map(read => read.offset),
+    [100, 0, 0, 100],
   );
 });
 
@@ -289,10 +434,6 @@ test('a history refused while WhatsApp Web reloads its page is asked for again o
   await rtl.waitFor(() => assert.ok(historyReads > 2));
   assert.equal(result.current.data?.length, 100);
 
-  history = () => json({ message: 'busy' }, 503);
-  const busyFrom = historyReads;
-  await rtl.waitFor(() => assert.ok(historyReads > busyFrom + 2, 'a busy gateway is taken for the last word'));
-
   history = () => json([inHistory('H1', 'before the gateway')]);
   await rtl.waitFor(() => assert.equal(result.current.data?.length, 101));
   assert.equal(result.current.data?.[0].body, 'before the gateway');
@@ -302,19 +443,32 @@ test('a history refused while WhatsApp Web reloads its page is asked for again o
   assert.equal(stored.length, 1, 'the stored messages were read again with it');
 });
 
-test('a history refused for another reason once the page is back is not asked for again', async () => {
-  history = () => json([inHistory('H1', 'before the gateway')]);
-  const { client, result } = await open();
-  history = reloading;
-  await rtl.act(() => client.invalidateQueries({ queryKey: KEY }));
-  await rtl.waitFor(() => assert.ok(historyReads > 2));
-  history = () => json({ message: 'not ready' }, 409);
-  await moment();
-  const reads = historyReads;
-  await moment();
-  assert.equal(historyReads, reads);
-  assert.equal(result.current.data?.[0].body, 'before the gateway', 'the history the thread had is gone');
-});
+// An open tab would spend most of what the gateway allows a client in an hour on a question that is refused each time.
+for (const [what, refuse] of [
+  ['with the session not ready', () => json({ message: 'not ready' }, 409)],
+  ['by a gateway that timed out', () => json({ message: 'timeout' }, 408)],
+  ['by a gateway that was asked too often', () => json({ message: 'too many' }, 429)],
+  ['by a gateway that is down', () => json({ message: 'down' }, 503)],
+  ['without an answer', () => Promise.reject(new TypeError('Failed to fetch'))],
+] as const) {
+  test(`a history refused ${what} once the page is back is not asked for again until the thread is read`, async () => {
+    history = () => json([inHistory('H1', 'before the gateway')]);
+    const { client, result } = await open();
+    history = reloading;
+    await rtl.act(() => client.invalidateQueries({ queryKey: KEY }));
+    await rtl.waitFor(() => assert.ok(historyReads > 2));
+    history = refuse;
+    await moment();
+    const reads = historyReads;
+    await moment();
+    assert.equal(historyReads, reads);
+    assert.equal(result.current.data?.[0].body, 'before the gateway', 'the history the thread had is gone');
+
+    history = () => json([inHistory('H1', 'before the gateway'), inHistory('H2', 'and after')]);
+    await rtl.act(() => client.invalidateQueries({ queryKey: KEY }));
+    await rtl.waitFor(() => assert.equal(result.current.data?.length, 102));
+  });
+}
 
 test('a history refused for a session that is not connected is not asked for again', async () => {
   history = () => json({ message: 'not ready' }, 409);
@@ -464,14 +618,91 @@ test('every message read while it was being sent is asked about, whatever came b
 });
 
 for (const chat of ['a long chat', 'a chat with no other message']) {
-  test(`in ${chat}, a message whose own copy from WhatsApp took its place is shown once`, async () => {
-    older = chat === 'a long chat' ? 250 : 0;
-    newest = [outgoing(Date.now())];
+  for (const told of [true, false]) {
+    test(`in ${chat}, a message whose own copy from WhatsApp took its place is shown once${told ? '' : ', though no event told this thread of it'}`, async () => {
+      older = chat === 'a long chat' ? 250 : 0;
+      newest = [outgoing(Date.now())];
+      const { client, result } = await open(false);
+      const echo = { ...newest[0], id: 'echo', waMessageId: 'WA1', status: 'sent' as const };
+      // On whatsapp-web.js the event can name the chat by its other id, which is another thread here.
+      const thread = told ? KEY : (['messages', 's1', '1@lid'] as const);
+      client.setQueryData(['messages', 's1', '1@lid'], {
+        pages: [{ db: [], history: [], fetched: 0 }],
+        pageParams: [0],
+      });
+      rtl.act(() => upsertCachedMessage(client, thread, { ...echo, id: 'WA1' }));
+      newest = [echo];
+      await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
+      assert.equal(result.current.data?.length, Math.min(older, 99) + 1);
+    });
+  }
+}
+
+test('the messages a thread has are not written over or shown twice by those read to ask about one being sent', async () => {
+  const now = Date.now();
+  const other = (n: number, body: string) => ({
+    ...outgoing(now - n),
+    id: `other_${n}`,
+    waMessageId: `OTHER${n}`,
+    status: 'sent' as const,
+    body,
+  });
+  const known = other(2, 'as it was sent');
+  newest = [outgoing(now), known];
+  const { client, result } = await open(false);
+  // The composer shows what the reader sends under an id of its own, and keeps it for what was not sent.
+  const own = (['failed', 'pending'] as const).map((status, n) => ({
+    ...outgoing(now + 1 + n),
+    body: 'mine',
+    status,
+  }));
+  rtl.act(() => {
+    updateCachedMessages(client, KEY, list => list.map(m => (m.id === known.id ? { ...m, body: 'edited' } : m)));
+    own.forEach(m => upsertCachedMessage(client, KEY, { ...m, id: `temp_${m.status}` }));
+  });
+  const echo = { ...newest[0], id: 'echo', waMessageId: 'WA1', status: 'sent' as const };
+  newest = [...own.map(m => ({ ...m, id: `stored_${m.status}` })).reverse(), echo, other(1, 'missed'), known];
+  await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
+  assert.deepEqual(
+    result.current.data?.slice(-5).map(m => [m.body, m.status]),
+    [
+      ['edited', 'sent'],
+      ['missed', 'sent'],
+      ['on its way', 'sent'],
+      ['mine', 'failed'],
+      ['mine', 'pending'],
+    ],
+  );
+  const page = client.getQueryData<{ pages: Array<{ db: Array<{ body: string }> }> }>(KEY)?.pages[0].db;
+  assert.deepEqual(
+    page?.slice(-2).map(m => m.body),
+    ['missed', 'on its way'],
+    'not added oldest first',
+  );
+});
+
+for (const [what, id] of [
+  ['under its own id', 'stored'],
+  ['as the copy WhatsApp reported', 'echo'],
+] as const) {
+  test(`a message found ${what} does not come back into a chat that was cleared while it was asked about`, async () => {
+    const send = outgoing(Date.now());
+    const before = { ...send, id: 'before', waMessageId: 'WA0', status: 'sent' as const };
+    older = 0;
+    newest = [send, before];
     const { client, result } = await open(false);
-    const echo = { ...newest[0], id: 'echo', waMessageId: 'WA1', status: 'sent' as const };
-    rtl.act(() => upsertCachedMessage(client, KEY, { ...echo, id: 'WA1' }));
-    newest = [echo];
-    await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
+    unanswered = 0;
+    newest = [{ ...send, id, waMessageId: 'WA1', status: 'sent' }, before];
+    await rtl.waitFor(() => assert.equal(late.length, 1));
+    unanswered = undefined;
+    newest = [];
+    await rtl.act(() => clearThread(client, KEY));
+    await rtl.waitFor(() => assert.deepEqual(result.current.data, []));
+    await rtl.act(async () => {
+      late[0]();
+      await moment();
+    });
+    assert.deepEqual(result.current.data, []);
   });
 }
 

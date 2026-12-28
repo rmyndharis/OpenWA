@@ -9,6 +9,7 @@ import {
 import type { QueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo } from 'react';
 import {
+  byMessageId,
   mergeChatMessages,
   mergeOrAppend,
   mapEngineHistoryMessage,
@@ -58,10 +59,10 @@ function mayPass(reason: unknown): boolean {
 }
 
 /** When what a thread was read too early for is asked for again: as the gateway suggests for a page that reloads. */
-const ASK_AGAIN_MS = 5_000;
+export const ASK_AGAIN_MS = 5_000;
 
 /** Whether WhatsApp Web is reloading its page, which it does under a session that still reads ready. */
-function pageReloading(reason: unknown): boolean {
+export function pageReloading(reason: unknown): boolean {
   return (reason as { code?: unknown } | null)?.code === 'ENGINE_PAGE_RELOADING';
 }
 
@@ -89,14 +90,44 @@ export async function loadMoreOfThread(
   const state = queryClient.getQueryState(key);
   const refreshing = state?.isInvalidated && state.fetchStatus !== 'idle';
   await query.fetchNextPage();
-  // A refresh that starts meanwhile cancels the page in turn, and is what has landed then.
+  // A refresh that starts meanwhile cancels the page in turn, and is what has landed then. Only a view that still shows
+  // this thread asks again: left for another chat, it would ask for that chat's pages, and never see one land here.
   const after = queryClient.getQueryState(key);
   const cancelled = after?.status === 'success' && after.fetchStatus === 'idle' && !after.fetchMeta?.fetchMore;
-  if (cancelled && queryClient.getQueryCache().find({ queryKey: key })?.isActive()) {
+  const views = queryClient.getQueryCache().find({ queryKey: key })?.observers ?? [];
+  if (cancelled && views.some(view => 'fetchNextPage' in view && view.fetchNextPage === query.fetchNextPage)) {
     await loadMoreOfThread(queryClient, key, query);
   } else if (refreshing) {
     await queryClient.invalidateQueries({ queryKey: key });
   }
+}
+
+/**
+ * Have cached threads read again, for what they missed: the one on screen now, the others when they are next opened. The
+ * library takes any landing for that read, one of a read sent before it included, so a thread whose read is still out is
+ * due again once that landed. One that the new read replaces never does.
+ */
+export async function readThreadsAgain(queryClient: QueryClient, queryKey: readonly unknown[]): Promise<void> {
+  for (const thread of queryClient.getQueryCache().findAll({ queryKey })) {
+    void thread.promise?.then(
+      () => queryClient.invalidateQueries({ queryKey: thread.queryKey, exact: true }),
+      () => undefined,
+    );
+  }
+  await queryClient.invalidateQueries({ queryKey });
+}
+
+/**
+ * Empty a thread whose messages were deleted, and have it read again: a refresh whose history is refused keeps the one
+ * the thread has. What is still being read was asked for while they were there.
+ */
+export async function clearThread(queryClient: QueryClient, key: MessagesQueryKey): Promise<void> {
+  void queryClient.cancelQueries({ queryKey: key });
+  queryClient.setQueryData<MessagesData>(
+    key,
+    old => old && { pages: [{ db: [], history: [], fetched: 0 }], pageParams: [0] },
+  );
+  await queryClient.invalidateQueries({ queryKey: key });
 }
 
 /** Whether the strip's retry is a refresh: the thread has pages, and the failure was not an older page's. */
@@ -357,14 +388,18 @@ export function upsertCachedMessage(
   );
 }
 
-/** Ask again for the history WhatsApp Web refused while it reloaded its page, until it answers or refuses for good. */
+/**
+ * Ask again for the history WhatsApp Web refused while it reloads its page, for as long as that is the refusal. Any other
+ * failure ends it until the thread is read again: a gateway that is down or asked too often is not helped by a question
+ * every few seconds.
+ */
 async function askHistoryAgain(queryClient: QueryClient, key: MessagesQueryKey): Promise<void> {
   if (!queryClient.getQueryData<MessagesData>(key)?.pages[0]?.historyPending) return;
   let history: ChatMessageView[] | undefined;
   try {
     history = (await sessionApi.getChatHistory(key[1], key[2], 100, false)).map(mapEngineHistoryMessage);
   } catch (error) {
-    if (pageReloading(error) || mayPass(error)) return;
+    if (pageReloading(error)) return;
   }
   writeMessagesCache(queryClient, key, data => ({
     ...data,
@@ -384,13 +419,22 @@ async function askAboutSends(queryClient: QueryClient, key: MessagesQueryKey): P
   const { messages } = await sessionApi.getChatMessages(key[1], key[2], limit, 0, false);
   const readBackTo = messages.length < limit ? 0 : Date.parse(messages[limit - 1].createdAt);
   for (const send of sends) {
+    // One that left the thread while the answer was out went with the others when the chat was cleared.
+    const thread = queryClient.getQueryData<MessagesData>(key)?.pages.flatMap(page => page.db) ?? [];
+    if (!thread.some(m => m.id === send.id)) continue;
     const stored = messages.find(m => m.id === send.id);
     if (stored && !beingSent(stored)) {
       // Merged into the row it was read with, which holds the media this answer leaves out.
       const [settled] = mergeOrAppend([{ ...send, waMessageId: stored.waMessageId }], stored);
       upsertCachedMessage(queryClient, key, settled, { dropId: send.id });
     } else if (!stored && readBackTo < Date.parse(send.createdAt)) {
-      // WhatsApp's own copy was stored first and took the row's place; the thread has that one from its event.
+      // WhatsApp's own copy was stored first and took the row's place. The event of that one can have named the chat by
+      // its other id, so what the thread lacks comes from the answer. What it has may be newer than that, and a row
+      // without a WhatsApp id may be one it shows under an id of its own.
+      for (const message of [...messages].reverse()) {
+        const id = message.waMessageId;
+        if (id && !thread.some(byMessageId(id))) upsertCachedMessage(queryClient, key, message);
+      }
       updateCachedMessages(queryClient, key, list => removeMessageById(list, send.id));
     }
   }

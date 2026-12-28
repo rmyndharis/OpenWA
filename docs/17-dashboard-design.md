@@ -506,11 +506,12 @@ history and drops the duplicates between the two, so its length is not an offset
 agree with. Reaching the top requests the next page. Both rules are pure functions with tests:
 `utils/messagePages.ts` for the cursor, `shouldFetchOlderMessages` in `utils/scrollDecision.ts` for
 when to ask. Older messages that land above the reader leave the reading position where it is,
-whether they come with such a page, with a refresh or with a history that was late.
+whether they come with such a page, with a refresh or with a history that was late. The position is
+that of a message, so a chat opened again shows the one its reader left.
 
 What the thread was read too early for is asked for on its own every five seconds, without reading
 its pages again: the history that WhatsApp Web refuses while it reloads its page, and the outcome of
-a message that was still being sent.
+a message that was still being sent. A channel asks for its posts as often while the page reloads.
 
 Pages live under `dashboard/src/pages/`, each as a `*.tsx` + `*.css` pair (e.g. `Sessions.tsx` +
 `Sessions.css`). Pages are lazy-loaded in `App.tsx` via `React.lazy` + `Suspense`.
