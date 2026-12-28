@@ -461,13 +461,15 @@ export class MessageAckRevokeProjector {
     const isOwned = (): boolean => nodeOwnsSession(this.ownership, id);
     const apply = (): void => {
       const { announcedRevokes } = this.mutationProjector;
-      const key = `${id}:${message.chatId}:${revokedWaMessageId}`;
-      announcedRevokes.add(key);
-      void this.recordRevoke(id, revokedWaMessageId, source, true, isOwned).finally(() => announcedRevokes.delete(key));
+      const named: MutationSource = { kind: 'revoke', chatId: message.chatId, callerChatId: earlierChatId };
+      const announced = { sessionId: id, messageId: revokedWaMessageId, source: named };
+      announcedRevokes.add(announced);
+      const ids = [revokedWaMessageId];
       // The row of a message from before its chat moved to the lid can be under the id that names the number.
-      if (earlierChatId) {
-        void this.recordRevoke(id, messageIdInChat(revokedWaMessageId, earlierChatId), source, true, isOwned);
-      }
+      if (earlierChatId) ids.push(messageIdInChat(revokedWaMessageId, earlierChatId));
+      void Promise.all(ids.map(messageId => this.recordRevoke(id, messageId, source, true, isOwned))).finally(() =>
+        announcedRevokes.delete(announced),
+      );
 
       // Notify consumers regardless of whether the row existed: webhook (message.revoked
       // is a declared event) + the real-time dashboard stream.

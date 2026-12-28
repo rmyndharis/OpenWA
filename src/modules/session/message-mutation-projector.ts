@@ -11,6 +11,7 @@ import { updateMessageMetadata } from '../message/message-metadata';
 import {
   type MutationSource,
   type StoredMessageRef,
+  mutationTargetsForeignRowPersisted,
   storedMessageIds,
   storedSpellings,
 } from './message-mutation-guard';
@@ -19,6 +20,7 @@ import type { LidRowVetoes } from '../../engine/identity/lid-mapping-store.servi
 import { earlierChatOf, isChannelJid, messageIdWithoutChat, parseWaId } from '../../engine/identity/wa-id';
 import { judgeStoredRow, outboxPayloadPredicate, revokeSourceFor } from './message-row-judgement';
 import type { ChangeSlots, EditSlot, OwnRow } from './message-change-park';
+import { refOfSource } from './message-projector-types';
 import type { SessionOwnershipService } from './session-ownership.service';
 
 /** A judging read that worked and found no row under the id. */
@@ -157,8 +159,8 @@ async function claimedRow(
  * container could wire.
  */
 export class MessageMutationProjector {
-  /** The messages whose deletion is announced ahead of its write, by session, chat and id (see applyMessageEdit). */
-  readonly announcedRevokes = new Set<string>();
+  /** The deletions announced ahead of their write, each with the chat it names (see applyMessageEdit). */
+  readonly announcedRevokes = new Set<{ sessionId: string; messageId: string; source: MutationSource }>();
 
   constructor(
     private readonly messageRepository: Repository<Message>,
@@ -529,7 +531,13 @@ export class MessageMutationProjector {
       await this.park(id, message.messageId, { edit: slot }, err);
     }
     // A deletion is announced at once, while this edit waited or was written: its text would bring the message back.
-    revoked ||= this.announcedRevokes.has(`${id}:${message.chatId}:${message.messageId}`);
+    // The two can name the message by another id each (see storedMessageIds), or its chat in another form.
+    for (const { sessionId, messageId, source: by } of this.announcedRevokes) {
+      if (sessionId !== id || messageIdWithoutChat(messageId) !== messageIdWithoutChat(message.messageId)) continue;
+      revoked ||=
+        (await this.idsOf(messageId, by)).includes(message.messageId) &&
+        !(await mutationTargetsForeignRowPersisted(refOfSource(source), by, this.resolveLid));
+    }
     if (revoked || (isLive && !isLive())) return;
 
     const editedPayload = message as unknown as Record<string, unknown>;

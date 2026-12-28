@@ -203,6 +203,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the phone number misses them while the gateway does not know that the lid belongs to it.
 - A webhook delivery still waiting to go out no longer takes the text of an edit kept from a database outage over a
   newer edit or a deletion of the message that lands at the same moment.
+- A message deleted while an edit of it was still being written no longer gets a `message.edited` after its
+  `message.revoked`. It brought the deleted text back.
 - Dashboard: a chat opened after a reconnect loads the messages it missed also when a new one, or older ones asked for
   before, came in first. Either counted as that load, and a new one took the retry of a failed load from an open chat.
 - Dashboard: a chat that loads what it missed during a reconnect while its reader scrolls back for older messages gets
