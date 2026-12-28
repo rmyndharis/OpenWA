@@ -22,15 +22,21 @@ before(async () => {
   ({ Modal } = await import('./Modal.tsx'));
 });
 
-afterEach(() => rtl.cleanup());
+afterEach(() => {
+  rtl.cleanup();
+  mounted = false;
+});
 
 /** What the list is once it has been read again. */
 let readAgain: (rows: string[]) => void;
 /** Whether the page holds its row buttons back, as some do while a request runs. */
 let hold: (busy: boolean) => void;
+/** Whether the page keeps the dialog mounted and only opens and closes it. */
+let mounted = false;
 function Page() {
   const [rows, setRows] = useState(['a', 'b', 'c']);
   const [linked, setLinked] = useState(['a', 'b', 'c']);
+  const [waiting, setWaiting] = useState(['a', 'b', 'c']);
   const [target, setTarget] = useState<{ row: string; act: string } | null>(null);
   const [secret, setSecret] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -49,6 +55,7 @@ function Page() {
     });
   const confirm = () => {
     if (target?.act === 'Unlink') setLinked(current => current.filter(row => row !== target.row));
+    if (target?.act === 'Scan') setWaiting(current => current.filter(row => row !== target.row));
     if (target?.act === 'Renew') setSecret(true);
     setTarget(null);
   };
@@ -63,6 +70,7 @@ function Page() {
         h(
           'li',
           { key: row },
+          waiting.includes(row) && h('div', { key: 'code' }, h('p', null, 'Waits for a scan'), action(row, 'Scan')),
           action(row, 'Test', () => {}),
           action(row, 'Renew'),
           linked.includes(row) && action(row, 'Unlink'),
@@ -70,9 +78,9 @@ function Page() {
         ),
       ),
     ),
-    target &&
+    (target || mounted) &&
       h(Modal, {
-        open: true,
+        open: target !== null,
         onClose: () => setTarget(null),
         title: 'Sure?',
         children: h('button', { onClick: confirm }, 'Confirm'),
@@ -139,8 +147,16 @@ test('a button that is held back until after its dialog has closed is waited for
   await holds(true);
   await rtl.act(async () => rtl.fireEvent.click(button('Confirm')));
   assert.equal(focused(), 'the document');
+  const held = button('Delete b');
+  const given: unknown[] = [];
+  held.focus = options => {
+    given.push(options);
+    HTMLElement.prototype.focus.call(held, options);
+  };
   await holds(false);
   assert.equal(focused(), 'Delete b');
+  // The page can have been scrolled since the dialog closed, and is not taken back to the button.
+  assert.deepEqual(given, [{ preventScroll: true }]);
   await reads(['a', 'c']);
   assert.equal(focused(), 'Delete c');
 
@@ -162,19 +178,26 @@ test('a button that is held back until after its dialog has closed is waited for
   assert.equal(focused(), 'Search');
 });
 
-test('a row that is gone before its dialog closes leaves the focus near it as well', async () => {
-  rtl.render(h(Page));
-  open('Delete b');
-  await reads(['a', 'c']);
-  await rtl.act(async () => rtl.fireEvent.click(button('Confirm')));
-  assert.equal(focused(), 'Delete c');
-});
+for (const kept of [false, true]) {
+  test(`a row that is gone before its ${kept ? 'mounted ' : ''}dialog closes leaves the focus near it as well`, async () => {
+    mounted = kept;
+    rtl.render(h(Page));
+    open('Delete b');
+    await reads(['a', 'c']);
+    await rtl.act(async () => rtl.fireEvent.click(button('Confirm')));
+    assert.equal(focused(), 'Delete c');
+  });
+}
 
 test('a button that leaves its row hands the focus to the next one in it, not to another row', async () => {
   rtl.render(h(Page));
   open('Unlink b');
   await rtl.act(async () => rtl.fireEvent.click(button('Confirm')));
   assert.equal(focused(), 'Delete b');
+  // As does one that leaves with the block it is in.
+  open('Scan b');
+  await rtl.act(async () => rtl.fireEvent.click(button('Confirm')));
+  assert.equal(focused(), 'Test b');
 });
 
 test('a dialog that follows on the first does not lose the button both came from', async () => {

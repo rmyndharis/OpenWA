@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { createElement as h, type ComponentType } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { lastSocket } from '../test-helpers/socket-io-double.ts';
+import { DENIED_PERMISSIONS_STORAGE_KEY } from '../utils/authLifecycle.ts';
 
 let rtl: typeof import('@testing-library/react');
 let RoleProvider: (typeof import('../components/RoleProvider.tsx'))['RoleProvider'];
@@ -34,7 +36,7 @@ const seed = () => ({
     ...times,
   })),
 });
-let rows: Record<string, { id: string; isActive?: boolean }[]> = seed();
+let rows: Record<string, { id: string; isActive?: boolean; status?: string }[]> = seed();
 /** The requests the gateway refuses, by method and path. */
 let refused = /^$/;
 
@@ -85,6 +87,8 @@ afterEach(() => {
   queryClient?.clear();
   rows = seed();
   refused = /^$/;
+  window.sessionStorage.removeItem('openwa_api_key_id');
+  window.sessionStorage.removeItem(DENIED_PERMISSIONS_STORAGE_KEY);
 });
 
 const pages: Record<string, () => Promise<ComponentType>> = {
@@ -141,6 +145,26 @@ for (const page of Object.keys(pages)) {
   });
 }
 
+test('Sessions: one that is linked through its code leaves the focus on its card, not on Show QR of the next', async () => {
+  window.sessionStorage.setItem('openwa_api_key_id', 'own');
+  rows.sessions = rows.sessions.map(row => ({ ...row, status: 'qr_ready', engineLoaded: true }));
+  await show('Sessions', 'Show QR');
+  rtl.act(() => buttons('Show QR')[0].focus());
+  rtl.fireEvent.click(buttons('Show QR')[0]);
+  const dialog = await rtl.screen.findByRole('dialog');
+  rows.sessions = rows.sessions.map(row => (row.id === 'one' ? { ...row, status: 'ready' } : row));
+  await rtl.act(async () =>
+    lastSocket()!.receive('message', {
+      type: 'event',
+      timestamp: at,
+      payload: { event: 'session.status', sessionId: 'one', data: { status: 'ready' } },
+    }),
+  );
+  await rtl.waitFor(() => assert.equal(dialog.isConnected, false));
+  assert.equal(buttons('Show QR').length, 2);
+  await rtl.waitFor(() => assert.equal(focused('View'), 'View of row 1 of 3'));
+});
+
 test('Templates: Delete beside the open template leaves the focus on the form it was in', async () => {
   await show('Templates');
   rtl.fireEvent.click(rtl.screen.getByRole('button', { name: /^two/ }));
@@ -187,5 +211,22 @@ test('API Keys: the buttons keep the focus while the sessions the keys are limit
   assert.equal(focused(), 'Delete of row 2 of 3');
   await answerDialog(buttons('Delete')[1], 'Delete');
   await rtl.waitFor(() => assert.equal(buttons('Delete').length, 2));
+  await rtl.waitFor(() => assert.equal(focused(), 'Delete of row 2 of 2'));
+});
+
+test('API Keys: the buttons keep the focus while the key that is signed in changes with every read', async () => {
+  // With a capability blocked it is held to its own limits, which are read from its row.
+  window.sessionStorage.setItem('openwa_api_key_id', 'one');
+  window.sessionStorage.setItem(DENIED_PERMISSIONS_STORAGE_KEY, '["sessions:pair"]');
+  let reads = 0;
+  rows['api-keys'] = rows['api-keys'].map(row => ({ ...row, deniedPermissions: ['sessions:pair'] }));
+  Object.defineProperty(rows['api-keys'][0], 'lastUsedAt', {
+    enumerable: true,
+    get: () => new Date(++reads * 86_400_000).toISOString(),
+  });
+  await show('API Keys');
+  await answerDialog(buttons('Delete')[1], 'Delete');
+  await rtl.waitFor(() => assert.equal(buttons('Delete').length, 2));
+  assert.equal(reads, 2);
   await rtl.waitFor(() => assert.equal(focused(), 'Delete of row 2 of 2'));
 });

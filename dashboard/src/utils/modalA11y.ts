@@ -150,6 +150,8 @@ export function bindModalA11y(
 interface Surroundings {
   /** The dialog the control is in, or else the page: the focus stays inside it. */
   area: HTMLElement;
+  /** What the control is in, from the inside out, up to that area. */
+  ancestors: HTMLElement[];
   /** The other controls there, from the next one on, then the ones before it from the nearest. */
   nearest: HTMLElement[];
 }
@@ -160,7 +162,9 @@ function surroundingsOf(control: HTMLElement | null): Surroundings | null {
   if (!control || !area) return null;
   const controls = visibleFocusables(area);
   const at = controls.indexOf(control);
-  return { area, nearest: [...controls.slice(at + 1), ...controls.slice(0, at).reverse()] };
+  const ancestors: HTMLElement[] = [];
+  for (let up = control.parentElement; up && area.contains(up); up = up.parentElement) ancestors.push(up);
+  return { area, ancestors, nearest: [...controls.slice(at + 1), ...controls.slice(0, at).reverse()] };
 }
 
 /**
@@ -168,7 +172,7 @@ function surroundingsOf(control: HTMLElement | null): Surroundings | null {
  * and drops the focus on the document. Unless something else has it by then, the focus goes to the same button of the
  * next row, or of the one before: that one asks first as well, where the nearest control can act at once.
  */
-function keepFocusNear(doc: Document, trigger: HTMLElement, { area, nearest }: Surroundings): void {
+function keepFocusNear(doc: Document, trigger: HTMLElement, { area, ancestors, nearest }: Surroundings): void {
   let returned = doc.activeElement === trigger;
   const check = () => {
     const active = doc.activeElement;
@@ -181,8 +185,9 @@ function keepFocusNear(doc: Document, trigger: HTMLElement, { area, nearest }: S
     if (dialog && !dialog.contains(area)) return;
     const lost = active === null || active === doc.body;
     if (lost && trigger.isConnected && !returned) {
-      // A page that disables the button while its request runs enables it a moment after the dialog has closed.
-      trigger.focus();
+      // A page that disables the button while its request runs enables it a moment after the dialog has closed. It can
+      // have been scrolled by then, and stays where it is.
+      trigger.focus({ preventScroll: true });
       returned = doc.activeElement === trigger;
       return;
     }
@@ -195,8 +200,11 @@ function keepFocusNear(doc: Document, trigger: HTMLElement, { area, nearest }: S
         control.title === trigger.title &&
         control.textContent === trigger.textContent,
     );
-    // Without a parent the button alone was taken away, and its row is still there.
-    for (const control of trigger.parentElement ? [...same, ...nearest] : nearest) {
+    // The row is gone once what is left around the button holds that of another row. Else it was the button alone that
+    // was taken away, or the block it is in, and the focus stays in the row.
+    const left = ancestors.find(element => element.isConnected);
+    const rowGone = same.some(control => left?.contains(control));
+    for (const control of rowGone ? [...same, ...nearest] : nearest) {
       // The row is gone from under a pointer as well, and the page stays where it is for it.
       control.focus({ preventScroll: true });
       if (doc.activeElement === control) return;
