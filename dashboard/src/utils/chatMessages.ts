@@ -83,17 +83,18 @@ function withoutStoredTwins(history: ChatMessageView[], db: ChatMessageView[]): 
 // an own 1:1 one. A person's chat, and an author, can be named by phone number in one id and by lid in
 // another id of the same message; the direction and the stanza are what the two share. Undefined for an id
 // in any other form, a stanza that holds an underscore included: its last part would pass for a fourth one.
-const SERIALIZED_MESSAGE_ID = /^(true|false)_[^_@]+@[^_@]+_([^_]+)(?:_(?:out|[^_@]+@[^_@]+))?$/;
+const SERIALIZED_MESSAGE_ID = /^(true|false)_[^_@]+@([^_@]+)_([^_]+)(?:_(?:out|[^_@]+@[^_@]+))?$/;
 const stanzaKey = (m: ChatMessageView): string | undefined => {
   const parts = SERIALIZED_MESSAGE_ID.exec(msgKey(m));
-  return parts ? `${parts[1]}_${parts[2]}` : undefined;
+  return parts ? `${parts[1]}_${parts[3]}` : undefined;
 };
 
-// A deleted message's history entry that names the chat, or the author, in the other id form than its
-// stored row (measured live: the party that deleted the message addressed the chat by phone number, the
-// stored row has the lid) is put under the stored row's id, so the two merge as any pair with one id does:
-// the stored row is kept, and is shown deleted even if the delete never reached it. A stored row the page
-// lists under its own id is accounted for, and nothing else is taken for it.
+// A history entry that names a person's chat in the other id form than its stored row is put under the stored row's
+// id, so the two merge as any pair with one id does: WhatsApp Web renamed the chat in the ids of older messages when it
+// moved the chat to the contact's lid, and a stored row keeps the id it was stored under. A deleted message's entry is
+// put there when the author differs that way too (measured live: the party that deleted the message addressed the chat
+// by phone number, the stored row has the lid), so the row is shown deleted even if the delete never reached it. A
+// stored row the page lists under its own id is accounted for, and nothing else is taken for it.
 function underStoredKeys(history: ChatMessageView[], db: ChatMessageView[]): ChatMessageView[] {
   const storedKeys = new Set(db.map(msgKey));
   const listedKeys = new Set(history.map(msgKey));
@@ -106,7 +107,7 @@ function underStoredKeys(history: ChatMessageView[], db: ChatMessageView[]): Cha
   const moved = new Map<string, string>();
   for (const h of history) {
     const key = msgKey(h);
-    if (h.type !== 'revoked' || storedKeys.has(key)) continue;
+    if ((h.type !== 'revoked' && !PERSON_CHAT.test(h.chatId)) || storedKeys.has(key)) continue;
     const stanza = stanzaKey(h);
     const storedKey = stanza && storedByStanza.get(stanza);
     if (storedKey) moved.set(key, storedKey);
@@ -664,11 +665,20 @@ export function removeMessageById(list: ChatMessageView[], id: string): ChatMess
   return list.filter(m => m.id !== id);
 }
 
-/** Does this row carry the given WhatsApp identity, under either of the two ids it can be keyed by? */
-export const byMessageId =
-  (messageId: string) =>
-  (m: ChatMessageView): boolean =>
-    m.id === messageId || m.waMessageId === messageId;
+/**
+ * Does this row carry the given WhatsApp identity, under either of the two ids it can be keyed by? An event names a
+ * message by the id it has now, so in a person's chat a row stored under the other form of that id is meant too (see
+ * underStoredKeys).
+ */
+export const byMessageId = (messageId: string): ((m: ChatMessageView) => boolean) => {
+  const named = SERIALIZED_MESSAGE_ID.exec(messageId);
+  const otherForm = named && { 'c.us': 'lid', lid: 'c.us' }[named[2]];
+  return m => {
+    if (m.id === messageId || m.waMessageId === messageId) return true;
+    const own = otherForm && m.waMessageId ? SERIALIZED_MESSAGE_ID.exec(m.waMessageId) : null;
+    return own !== null && own[1] === named?.[1] && own[2] === otherForm && own[3] === named[3];
+  };
+};
 
 /**
  * Patch every row a WhatsApp identity names, leaving the array untouched when none match.

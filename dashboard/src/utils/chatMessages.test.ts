@@ -213,6 +213,7 @@ import {
   updateMessageById,
   removeMessageById,
   findRevokedIndex,
+  patchMatchingMessage,
   applyMessageEdit,
   senderKey,
   isRenderableMessage,
@@ -1327,9 +1328,16 @@ test('mergeChatMessages: a deleted message listed under another form of the chat
     ],
   );
 
-  // The same stanza sent the other way is another message, and so is an entry that is not deleted.
+  // The same stanza sent the other way is another message, and so is one in a group that is not deleted: its author may
+  // be somebody else.
   assert.equal(drawn([stored], [entry('true_628@c.us_3EB0FE6B', { fromMe: true })]).length, 2);
-  assert.equal(drawn([stored], [entry('false_628@c.us_3EB0FE6B', { type: 'text', body: 'hi' })]).length, 2);
+  assert.equal(
+    drawn(
+      [db({ ...stored, chatId: 'g@g.us', waMessageId: 'false_g@g.us_3EB0FE6B_148@lid', type: 'text', body: 'one' })],
+      [entry('false_g@g.us_3EB0FE6B_628@c.us', { chatId: 'g@g.us', type: 'text', body: 'two' })],
+    ).length,
+    2,
+  );
   // Only a full whatsapp-web.js id has a stanza to go by: not a bare key, not an id of some other make with
   // underscores in it, not one whose first part is no direction, and not a stanza that holds an underscore.
   for (const [storedId, entryId] of [
@@ -1350,6 +1358,39 @@ test('mergeChatMessages: a deleted message listed under another form of the chat
     'false_148@lid_3EB0FE6B',
     'false_148@lid_OTHER',
   ]);
+});
+
+test('mergeChatMessages: a message from before WhatsApp moved the chat to the lid is drawn once', () => {
+  // The row was stored while the chat was known by phone number, and WhatsApp Web renamed the chat in the id since.
+  const stored = db({
+    id: 'row-number',
+    waMessageId: 'true_628@c.us_3EB0FE6C',
+    chatId: '628@c.us',
+    type: 'text',
+    direction: 'outgoing',
+    status: 'read',
+    timestamp: 1780000000,
+    body: 'hello',
+  });
+  const entry = mapEngineHistoryMessage(
+    hist({ id: 'true_148@lid_3EB0FE6C', chatId: '148@lid', fromMe: true, timestamp: 1780000000, body: 'hello' }),
+  );
+  const view = (rows: ChatMessageView[], history: ChatMessageView[]) =>
+    mergeChatMessages(rows, history).map(m => [m.waMessageId, m.status, m.metadata?.reactions]);
+
+  assert.deepEqual(view([stored], [entry]), [['true_628@c.us_3EB0FE6C', 'read', undefined]]);
+
+  // A live change names the message by the id it has now, and reaches the row that is shown.
+  const reacted = patchMatchingMessage([stored], 'true_148@lid_3EB0FE6C', m => ({
+    ...m,
+    metadata: { ...m.metadata, reactions: { '148@lid': '+1' } },
+  }));
+  assert.deepEqual(view(reacted, [entry]), [['true_628@c.us_3EB0FE6C', 'read', { '148@lid': '+1' }]]);
+  assert.equal(findRevokedIndex([stored], { id: 'NOTIF', revokedId: 'true_148@lid_3EB0FE6C' }), 0);
+  // The other copies of a message to several people share its stanza: each names its chat in the same form.
+  for (const other of ['true_629@c.us_3EB0FE6C', 'false_148@lid_3EB0FE6C', 'true_148@lid_OTHER', '3EB0FE6C']) {
+    assert.equal(patchMatchingMessage([stored], other, m => ({ ...m, status: 'failed' }))[0], stored, other);
+  }
 });
 
 test('mergeChatMessages: a match by sender and time needs a known time, and an entry listed twice takes one row', () => {
