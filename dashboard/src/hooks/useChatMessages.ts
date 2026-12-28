@@ -117,6 +117,19 @@ export async function readThreadsAgain(queryClient: QueryClient, queryKey: reado
   await queryClient.invalidateQueries({ queryKey });
 }
 
+/**
+ * Empty a thread whose messages were deleted, and have it read again: a refresh whose history is refused keeps the one
+ * the thread has. What is still being read was asked for while they were there.
+ */
+export async function clearThread(queryClient: QueryClient, key: MessagesQueryKey): Promise<void> {
+  void queryClient.cancelQueries({ queryKey: key });
+  queryClient.setQueryData<MessagesData>(
+    key,
+    old => old && { pages: [{ db: [], history: [], fetched: 0 }], pageParams: [0] },
+  );
+  await queryClient.invalidateQueries({ queryKey: key });
+}
+
 /** Whether the strip's retry is a refresh: the thread has pages, and the failure was not an older page's. */
 export function refreshFailed(query: Pick<UseInfiniteQueryResult, 'isRefetchError' | 'isFetchNextPageError'>): boolean {
   return query.isRefetchError && !query.isFetchNextPageError;

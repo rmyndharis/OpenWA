@@ -108,7 +108,7 @@ before(async () => {
   });
   // The five seconds between two asks for the history pass at once.
   globalThis.setInterval = ((run: () => void, ms?: number) => every(run, ms === 5_000 ? 5 : ms)) as typeof setInterval;
-  globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const path = url.replace(/^https?:\/\/[^/]+/, '');
     if (path === '/api/sessions') return Promise.resolve(json([SESSION]));
@@ -133,6 +133,10 @@ before(async () => {
         : Promise.resolve(page);
     }
     if (path.endsWith('/chats/read')) return Promise.resolve(json({ success: true }));
+    if (init?.method === 'DELETE' && /\/chats\/[^/]+\/messages$/.test(path)) {
+      storedCount = 0;
+      return Promise.resolve(json({ success: true }));
+    }
     return Promise.resolve(json({ message: `unstubbed ${path}` }, 404));
   }) as typeof fetch;
   window.sessionStorage.setItem('openwa_engine_type', 'whatsapp-web.js');
@@ -156,6 +160,7 @@ afterEach(async () => {
   queries.clear();
   client = undefined;
   held = false;
+  refusal = null;
   storedCount = 10;
   olderPages = null;
 });
@@ -316,5 +321,36 @@ for (const [what, missed] of [
     land();
     await waitFor(() => assert.equal(cache.isFetching({ queryKey: ['messages'] }), 0));
     await pickAlice(182);
+  });
+}
+
+// A refresh keeps the history a thread has when WhatsApp Web refuses it, and what was asked for before the clear can
+// still land.
+for (const [what, left] of [
+  ['', false],
+  [' that was left with an older page on its way', true],
+] as const) {
+  test(`a cleared chat${what} is empty, although its history is refused right after`, async () => {
+    const { screen, fireEvent, waitFor, within } = rtl;
+    storedCount = 150;
+    olderPages = [];
+    const { cache, thread } = await openAlice(130);
+    if (left) {
+      thread.scrollTop = 0;
+      fireEvent.scroll(thread);
+      await waitFor(() => assert.equal(olderPages?.length, 1));
+      fireEvent.click(document.querySelector('.room-back') as HTMLElement);
+    }
+    refusal = { code: 'ENGINE_PAGE_RELOADING' };
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Alice' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear chat' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Clear chat' }));
+    await waitFor(() => assert.ok(!screen.queryByRole('dialog')));
+    olderPages.forEach(land => land());
+    if (left) {
+      await waitFor(() => assert.equal(cache.isFetching({ queryKey: ['messages'] }), 0));
+      await pickAlice(0);
+    }
+    await waitFor(() => assert.equal(rowCount(document.querySelector('.room-messages') as Element), 0));
   });
 }
