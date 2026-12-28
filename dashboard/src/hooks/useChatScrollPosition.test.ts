@@ -112,8 +112,12 @@ test('the above/below question is asked against the pre-decode layout', () => {
   assert.equal(correctionForMediaGrowth(0, 100, 150, CONTAINER_TOP), 100);
 });
 
-test('a shrink or an unchanged box yields no delta', () => {
-  assert.equal(correctionForMediaGrowth(300, 300, 50, CONTAINER_TOP), null);
+test('an unchanged box yields no delta', () => {
+  assert.equal(correctionForMediaGrowth(300, 300, -50, CONTAINER_TOP), null);
+});
+
+test('an element that got lower yields that as the delta where it was above the reader, and none where it was in view', () => {
+  assert.equal(correctionForMediaGrowth(300, 120, -100, CONTAINER_TOP), -180);
   assert.equal(correctionForMediaGrowth(300, 120, 50, CONTAINER_TOP), null);
 });
 

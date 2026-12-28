@@ -417,20 +417,24 @@ async function askHistoryAgain(queryClient: QueryClient, key: MessagesQueryKey):
   }));
 }
 
-/** Ask what became of the messages the thread was read with while they were being sent. */
+/**
+ * Ask what became of the messages the thread was read with while they were being sent, and for the files of those it shows
+ * without since.
+ */
 async function askAboutSends(queryClient: QueryClient, key: MessagesQueryKey): Promise<void> {
   const newest = queryClient.getQueryData<MessagesData>(key)?.pages[0]?.db ?? [];
-  const sends = newest.filter(beingSent);
+  const sends = newest.filter(m => beingSent(m) || m.awaitsFile);
   if (sends.length === 0) return;
   // The rows from the first of them on, and a few that no event told of. More than a page is never answered.
   const limit = Math.min(newest.length - newest.indexOf(sends[0]) + 10, MESSAGE_PAGE_SIZE);
   const read = (inlineMedia: boolean) => sessionApi.getChatMessages(key[1], key[2], limit, 0, inlineMedia);
   const inThread = () => queryClient.getQueryData<MessagesData>(key)?.pages.flatMap(page => page.db) ?? [];
   let { messages } = await read(false);
+  // The answer says nothing of one under more messages than it holds.
+  const reached = (send: ChatMessageView) =>
+    messages.length < limit || Date.parse(messages[limit - 1].createdAt) < Date.parse(send.createdAt);
   // WhatsApp's own copy was stored first and took the row's place.
-  const replaced = (send: ChatMessageView) =>
-    !messages.some(m => m.id === send.id) &&
-    (messages.length < limit || Date.parse(messages[limit - 1].createdAt) < Date.parse(send.createdAt));
+  const replaced = (send: ChatMessageView) => !messages.some(m => m.id === send.id) && reached(send);
   // The event of that copy can have named the chat by its other id, or come without the file, so what the thread lacks
   // comes from the answer. What it has may be newer than that, and a row without a WhatsApp id may be one it shows under
   // an id of its own.
@@ -445,29 +449,37 @@ async function askAboutSends(queryClient: QueryClient, key: MessagesQueryKey): P
       return [{ ...known, mediaPath: m.mediaPath, metadata: { ...known.metadata, media } }];
     });
   // The row that goes can hold the picture it was sent with, so a file the thread lacks is not left out. Where that read
-  // is refused, the next turn asks again. In the last one the message is shown as sent all the same, with the button that
-  // loads its file.
-  if (sends.some(replaced) && lacking(inThread()).some(m => m.metadata?.media?.omitted)) {
-    ({ messages } = await read(true).catch((refusal: unknown) => {
-      const nextTurn = Date.now() + ASK_AGAIN_MS;
-      if (sends.every(send => nextTurn - Date.parse(send.createdAt) < SEND_UNDER_WAY_MS)) throw refusal;
+  // is refused, the message is shown as sent all the same, with the button that loads its file, and the next turn asks
+  // for it again, unless its two minutes are over.
+  let refused = false;
+  const noFile = (m: ChatMessageView) => Boolean(m.metadata?.media?.omitted);
+  if (sends.some(send => send.awaitsFile || replaced(send)) && lacking(inThread()).some(noFile)) {
+    ({ messages } = await read(true).catch(() => {
+      refused = true;
       return { messages };
     }));
   }
+  const again = (m: ChatMessageView) =>
+    refused && noFile(m) && Date.now() + ASK_AGAIN_MS - Date.parse(m.createdAt) < SEND_UNDER_WAY_MS;
   for (const send of sends) {
     // One that left the thread while an answer was out went with the others when the chat was cleared.
     const thread = inThread();
     if (!thread.some(m => m.id === send.id)) continue;
     const stored = messages.find(m => m.id === send.id);
-    if (stored && !beingSent(stored)) {
+    if (send.awaitsFile || replaced(send)) {
+      const { id, awaitsFile } = send;
+      updateCachedMessages(queryClient, key, list =>
+        awaitsFile ? updateMessageById(list, id, { awaitsFile: false }) : removeMessageById(list, id),
+      );
+      for (const message of reached(send) ? lacking(thread).reverse() : []) {
+        upsertCachedMessage(queryClient, key, { ...message, awaitsFile: again(message) });
+      }
+    } else if (stored && !beingSent(stored)) {
       // Merged into the row it was read with, which holds the media this answer leaves out. What the thread learned of it
       // since, from an event or a refresh, is newer than the answer and is merged over that.
       const since = stored.waMessageId ? thread.filter(byMessageId(stored.waMessageId)) : [];
       const [settled] = [stored, ...since].reduce(mergeOrAppend, [{ ...send, waMessageId: stored.waMessageId }]);
       upsertCachedMessage(queryClient, key, { ...settled, id: send.id }, { dropId: send.id });
-    } else if (replaced(send)) {
-      for (const message of lacking(thread).reverse()) upsertCachedMessage(queryClient, key, message);
-      updateCachedMessages(queryClient, key, list => removeMessageById(list, send.id));
     }
   }
 }
