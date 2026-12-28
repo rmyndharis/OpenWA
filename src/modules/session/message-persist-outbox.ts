@@ -954,7 +954,7 @@ export class MessagePersistOutbox {
     if (outcome.landed !== 'dup' || !this.isOwnedLive(id, engine)) return outcome;
     const taken = await this.takeOverRequestedRow(id, dbMessage, claim, outcome.retried, takeHeldChanges, prepared);
     // An edit the row took before the message came is announced with it, as one made on its way is.
-    if (taken?.landed === 'yes' && dbMessage.metadata?.edited) {
+    if (taken && dbMessage.metadata?.edited) {
       entry.edited = true;
       entry.editedBody ??= dbMessage.body;
     }
@@ -1015,7 +1015,8 @@ export class MessagePersistOutbox {
    *
    * The API send of the message can merge what it stored onto the row meanwhile: `requested` is false from then on, and
    * that stays too. `retry`: the message comes as the database refused it, and the text of an edited row stays, as an
-   * edit the message came with is kept beside it and written after it.
+   * edit the message came with is kept beside it and written after it. `delivered` has the text that stays also when the
+   * write fails, as it is announced all the same.
    */
   private async writeOntoRow(
     sessionId: string,
@@ -1025,22 +1026,25 @@ export class MessagePersistOutbox {
     retry: boolean,
     prepared: readonly PreparedWebhookDelivery[] = [],
   ): Promise<PreparedWebhookDelivery[] | undefined> {
-    const { chatId, chatName, author, from, to, body, type, engineRef } = delivered;
+    const { chatId, chatName, author, from, to, type, engineRef } = delivered;
     const { connection } = this.messageRepository.manager;
     const writes = captureSessionWrites(connection, sessionId);
     try {
       return await writes.write(async () => {
         // Ahead of the transaction, which reads the row, with a file maybe, on the main thread.
         await warmFind(this.messageRepository, { where: { id: rowId } });
+        const stored = await this.messageRepository.findOneBy({ id: rowId });
+        if (stored?.metadata?.edited && (retry || !delivered.metadata?.edited)) {
+          delivered.body = stored.body;
+          delivered.metadata = { ...delivered.metadata, edited: true };
+        }
         if (!(await awaitNoOpenTransaction(connection))) {
           throw new Error('Timed out waiting for the message database transaction');
         }
         let openedDeliveries: PreparedWebhookDelivery[] = [];
         const row = await connection.transaction(async manager => {
           const repository = manager.getRepository(Message);
-          let editedSince = false;
           const metadata = await updateMessageMetadata(repository, { id: rowId }, current => {
-            editedSince = Boolean(current.edited) && (retry || !delivered.metadata?.edited);
             const { reactions, edited } = current;
             const media = current.media as { data?: string; archived?: boolean } | undefined;
             // A hook may have taken the rest out of the message.
@@ -1056,10 +1060,10 @@ export class MessagePersistOutbox {
               chatName,
               author,
               from,
+              body: delivered.body,
               type,
               direction: delivered.direction,
               ...(requested() ? { chatId, to, engineRef } : {}),
-              ...(editedSince ? {} : { body }),
             },
           );
           const taken = await repository.findOneByOrFail({ id: rowId });

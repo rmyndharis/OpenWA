@@ -1028,6 +1028,25 @@ describe('fetching the file of one message', () => {
       expect(announced(to)).toEqual(['message.received']);
     });
 
+    it('is announced with the edit its row took, though the database refuses it that row', async () => {
+      const to = mediaFetch(ds);
+      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+      redact(to);
+      await to.fetch();
+      await edit(to, 'a new caption');
+      // The delivery waits once ahead of its hooks, then ahead of the write.
+      jest.spyOn(sharedConnection, 'awaitNoOpenTransaction').mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      await arrive(to, delivered());
+
+      expect(to.dispatch.mock.calls).toEqual([
+        [SESSION, 'message.edited', expect.objectContaining({ body: 'a new caption' })],
+        [SESSION, 'message.received', expect.objectContaining({ body: 'a new caption', edited: true })],
+      ]);
+      expect(await to.row()).toMatchObject({ chatName: null });
+      await to.projector.retryParkedChanges();
+      expect(await to.row()).toMatchObject({ body: 'a new caption', chatName: 'Ana', metadata: { edited: true } });
+    });
+
     it.each<[string, (to: MediaFetch, message: IncomingMessage) => Promise<unknown>]>([
       ['a repeat of it', (to, message) => arrive(to, message)],
       ['a request, and is of another member', to => to.fetch(ID, '120363001@g.us')],
