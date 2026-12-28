@@ -5,6 +5,7 @@ import { DataSource, type Repository } from 'typeorm';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { MessageMediaGoneError } from '../../common/errors/message-media-gone.error';
 import { closeSessionWrites } from '../../common/utils/session-write-scope';
+import * as sharedConnection from '../../common/utils/shared-connection';
 import type { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import { LoggerService } from '../../common/services/logger.service';
 import {
@@ -777,7 +778,7 @@ describe('fetching the file of one message', () => {
 
     it.each([
       ['before its echo comes', false],
-      ['while its echo is written onto the row', true],
+      ['while its echo waits to be written onto it', true],
     ])('keeps what an API send stored of itself, merged onto the row %s', async (_when, raced) => {
       process.env.SIMULATE_TYPING = 'false';
       const to = mediaFetch(ds);
@@ -815,11 +816,9 @@ describe('fetching the file of one message', () => {
         await sent;
       };
       if (raced) {
-        const update = to.messages.update.bind(to.messages);
-        jest.spyOn(to.messages, 'update').mockImplementationOnce(async (...args) => {
-          await finish();
-          return update(...args);
-        });
+        // The delivery waits once ahead of its hooks, then ahead of the write.
+        const wait = jest.spyOn(sharedConnection, 'awaitNoOpenTransaction').mockResolvedValueOnce(true);
+        wait.mockImplementationOnce(() => finish().then(() => true));
       } else await finish();
       await arrive(to, delivered({ ...ends, quotedMessage: undefined }));
 

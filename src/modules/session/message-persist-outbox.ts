@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
-import { EntityManager, Not, QueryDeepPartialEntity, Repository } from 'typeorm';
+import { EntityManager, QueryDeepPartialEntity, Repository } from 'typeorm';
 import { Message, MessageDirection, MessageStatus, type MessageEngineRef } from '../message/entities/message.entity';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { EventsGateway } from '../events/events.gateway';
@@ -11,6 +11,7 @@ import { SessionLidResolver } from './session-lid-resolver.service';
 import { ChatMediaArchiveService } from '../chat-media/chat-media-archive.service';
 import { AutomationRulesService } from '../automation/automation-rules.service';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
+import { warmFind } from '../../database/off-thread-reads';
 import { awaitNoOpenTransaction } from '../../common/utils/shared-connection';
 import { captureSessionWrites } from '../../common/utils/session-write-scope';
 import { isTransientDbError, isUniqueViolation } from '../../common/utils/db-errors';
@@ -949,7 +950,7 @@ export class MessagePersistOutbox {
     const outcome = await this.insertWithRetry(id, engine, dbMessage, direction, prepared, takeHeldChanges);
     if (outcome.landed === 'yes') this.storedOnRequest.get(id)?.delete(dbMessage.waMessageId);
     if (outcome.landed !== 'dup' || !this.isOwnedLive(id, engine)) return outcome;
-    const taken = await this.takeOverRequestedRow(id, dbMessage, claim, outcome.retried, takeHeldChanges);
+    const taken = await this.takeOverRequestedRow(id, dbMessage, claim, outcome.retried, takeHeldChanges, prepared);
     return taken ?? outcome;
   }
 
@@ -968,6 +969,7 @@ export class MessagePersistOutbox {
     claim: MutationSource,
     retried = false,
     takeHeldChanges?: () => Promise<void>,
+    prepared?: readonly PreparedWebhookDelivery[],
   ): Promise<InsertOutcome | undefined> {
     const { waMessageId } = delivered;
     const requested = (): string | undefined => this.storedOnRequest.get(id)?.get(waMessageId);
@@ -987,13 +989,14 @@ export class MessagePersistOutbox {
         // Named by a lid in one and by a number in the other, it may be the message: announced, never written over.
         const named = reason === 'author' ? [row?.author, claim.author] : [row?.chatId, claim.chatId];
         if (reason && !(await unpaired(named[0], named[1], resolveLid))) return undefined;
-        const written =
+        const isRequested = (): boolean => requested() !== undefined;
+        const openedDeliveries =
           !reason && rowId && delivered.type !== 'revoked'
-            ? await this.writeOntoRow(id, rowId, delivered, () => requested() !== undefined, !takeHeldChanges)
-            : false;
+            ? await this.writeOntoRow(id, rowId, delivered, isRequested, !takeHeldChanges, prepared)
+            : undefined;
         this.storedOnRequest.get(id)?.delete(waMessageId);
-        return written
-          ? { landed: 'yes', rowOnly: true, requested: true }
+        return openedDeliveries
+          ? { landed: 'yes', openedDeliveries, requested: true }
           : { landed: 'dup', retried, requested: true };
       } catch (error) {
         return { landed: 'failed', error };
@@ -1002,8 +1005,10 @@ export class MessagePersistOutbox {
   }
 
   /**
-   * The write of {@link takeOverRequestedRow}. False when the row is gone or deleted, else `delivered` is the row. The
-   * API send of the message can merge what it stored onto the row meanwhile: `requested` is false from then on, and
+   * The write of {@link takeOverRequestedRow}, in one transaction with the outbox rows of `prepared`, as an insert
+   * commits them. Undefined when the row is gone or deleted, else the deliveries it opened, and `delivered` is the row.
+   *
+   * The API send of the message can merge what it stored onto the row meanwhile: `requested` is false from then on, and
    * that stays too. `retry`: the message comes as the database refused it, and the text of an edited row stays, as an
    * edit the message came with is kept beside it and written after it.
    */
@@ -1013,40 +1018,53 @@ export class MessagePersistOutbox {
     delivered: Message,
     requested: () => boolean,
     retry: boolean,
-  ): Promise<boolean> {
+    prepared: readonly PreparedWebhookDelivery[] = [],
+  ): Promise<PreparedWebhookDelivery[] | undefined> {
     const { chatId, chatName, author, from, to, body, type, engineRef } = delivered;
-    const repository = this.messageRepository;
-    const writes = captureSessionWrites(repository.manager?.connection ?? repository, sessionId);
+    const { connection } = this.messageRepository.manager;
+    const writes = captureSessionWrites(connection, sessionId);
     try {
       return await writes.write(async () => {
-        let editedSince = false;
-        const metadata = await updateMessageMetadata(repository, { id: rowId }, current => {
-          editedSince = Boolean(current.edited) && (retry || !delivered.metadata?.edited);
-          const { reactions, edited } = current;
-          const media = current.media as { data?: string; archived?: boolean } | undefined;
-          // A hook may have taken the rest out of the message.
-          const kept = requested()
-            ? { ...(media?.data || media?.archived ? { media } : {}), reactions, edited }
-            : current;
-          return mergeSentMetadata(kept, delivered.metadata ?? {});
+        // Ahead of the transaction, which reads the row, with a file maybe, on the main thread.
+        await warmFind(this.messageRepository, { where: { id: rowId } });
+        if (!(await awaitNoOpenTransaction(connection))) {
+          throw new Error('Timed out waiting for the message database transaction');
+        }
+        let openedDeliveries: PreparedWebhookDelivery[] = [];
+        const row = await connection.transaction(async manager => {
+          const repository = manager.getRepository(Message);
+          let editedSince = false;
+          const metadata = await updateMessageMetadata(repository, { id: rowId }, current => {
+            editedSince = Boolean(current.edited) && (retry || !delivered.metadata?.edited);
+            const { reactions, edited } = current;
+            const media = current.media as { data?: string; archived?: boolean } | undefined;
+            // A hook may have taken the rest out of the message.
+            const kept = requested()
+              ? { ...(media?.data || media?.archived ? { media } : {}), reactions, edited }
+              : current;
+            return mergeSentMetadata(kept, delivered.metadata ?? {});
+          });
+          if (!metadata) return null;
+          await repository.update(
+            { id: rowId },
+            {
+              chatName,
+              author,
+              from,
+              type,
+              direction: delivered.direction,
+              ...(requested() ? { chatId, to, engineRef } : {}),
+              ...(editedSince ? {} : { body }),
+            },
+          );
+          if (prepared.length > 0) {
+            openedDeliveries = (await this.webhookService.openPreparedDeliveries(prepared, manager)) ?? [];
+          }
+          return repository.findOneByOrFail({ id: rowId });
         });
-        if (!metadata) return false;
-        const { affected } = await repository.update(
-          { id: rowId, type: Not('revoked') },
-          {
-            chatName,
-            author,
-            from,
-            type,
-            direction: delivered.direction,
-            ...(requested() ? { chatId, to, engineRef } : {}),
-            ...(editedSince ? {} : { body }),
-          },
-        );
-        const row = affected ? await repository.findOne({ where: { id: rowId } }) : null;
         // A read of the row carries no engine ref.
         if (row) Object.assign(delivered, row, { engineRef });
-        return row !== null;
+        return row ? openedDeliveries : undefined;
       });
     } finally {
       writes.close();

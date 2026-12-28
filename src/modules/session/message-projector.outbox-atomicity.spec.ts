@@ -3836,4 +3836,59 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
       expect(persisted.filter(row => row.waMessageId === msg.id && row.type === 'revoked')).toHaveLength(1);
     });
   });
+
+  describe.each([
+    ['received', 'message.received', {}],
+    ['sent from the phone', 'message.sent', { fromMe: true, from: '628222@c.us', to: '628111@c.us' }],
+  ])('a message %s whose row a request for its file wrote before it came', (_which, event, ends) => {
+    const id = 'WA-REQUESTED-1';
+    const stored = () => ds.getRepository(Message).findOneByOrFail({ sessionId, waMessageId: id });
+    const posted = (): string[] =>
+      mockFetch.mock.calls.map(([, init]: [string, { body: string }]) => {
+        const { event: sent, data } = JSON.parse(init.body) as { event: string; data: { body: string } };
+        return `${sent}: ${data.body}`;
+      });
+    const requestedThenDelivered = async (): Promise<void> => {
+      await seedWebhook([event]);
+      await projector.storeOnRequest(sessionId, engine, incomingMsg({ id, body: 'as looked up', ...ends }));
+      const delivered = incomingMsg({ id, body: 'as delivered', ...ends });
+      if (delivered.fromMe) projector.handleOwnSendEcho(sessionId, engine, delivered);
+      else projector.handleInboundMessage(sessionId, engine, delivered);
+      await projector.drainInboundCommits(sessionId, 5_000);
+    };
+
+    it('is left to the sweep when the session stops right after the row took it', async () => {
+      const runner = ds.createQueryRunner();
+      const query = runner.query.bind(runner) as (...args: unknown[]) => Promise<unknown>;
+      jest.spyOn(runner, 'query').mockImplementation(async (...args: unknown[]) => {
+        const result = await query(...args);
+        if (/^UPDATE "messages" SET .*"body"/.test(String(args[0]))) engines.delete(sessionId);
+        return result as never;
+      });
+
+      await requestedThenDelivered();
+      expect(await stored()).toMatchObject({ body: 'as delivered' });
+      expect(posted()).toEqual([]);
+
+      const settings = { intervalMs: 60_000, graceMs: 0, batchSize: 50, maxAttempts: 5 };
+      await reconciler.sweep(settings, new Date(Date.now() + 1000));
+      expect(posted()).toEqual([`${event}: as delivered`]);
+    });
+
+    it('goes out live when its outbox rows cannot be written with the row, which takes it later', async () => {
+      const persisted = collectPersisted();
+      const openBatch = failOutboxInTransaction(() => new Error('simulated outbox failure'));
+
+      await requestedThenDelivered();
+      await waitFor(outboxRowDispatched);
+      expect(inTransaction(openBatch)).toHaveLength(1);
+      expect(posted()).toEqual([`${event}: as delivered`]);
+      expect(await stored()).toMatchObject({ body: 'as looked up' });
+
+      await projector.retryParkedChanges();
+      expect(await stored()).toMatchObject({ body: 'as delivered' });
+      expect(persisted).toEqual([expect.objectContaining({ body: 'as delivered' })]);
+      expect(posted()).toHaveLength(1);
+    });
+  });
 });
