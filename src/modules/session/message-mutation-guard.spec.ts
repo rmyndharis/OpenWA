@@ -160,7 +160,10 @@ describe('mutationTargetsForeignRow', () => {
     expect(
       mutationTargetsForeignRow(moved, { kind: 'revoke', chatId: '628777@c.us', callerChatId: '628999@c.us' }),
     ).toBe('chat');
-    expect(mutationTargetsForeignRow(moved, { kind: 'edit', chatId: '628777@c.us', filedAs: filedChat })).toBe('chat');
+    for (const filedAs of [filedChat, { chatId: direct, fromMe: false }]) {
+      const change = { kind: 'edit' as const, chatId: '628777@c.us', fromMe: false, filedAs };
+      expect(mutationTargetsForeignRow(moved, change)).toBe('chat');
+    }
     // A row without one may take a delivery as a hook filed it.
     const legacy = { chatId: '628999@c.us', direction: OUT };
     expect(mutationTargetsForeignRow(legacy, { kind: 'edit', chatId: direct, filedAs: filedChat })).toBeNull();

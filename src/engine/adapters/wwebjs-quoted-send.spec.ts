@@ -259,6 +259,17 @@ describe('WwebjsMessaging — a quote rides along with every content kind', () =
       expect(client.sendMessage).toHaveBeenCalledTimes(1);
     });
 
+    // Any other failure can come after the message went out.
+    it('is sent once when the page fails on something else', async () => {
+      const { messaging, client } = moved();
+      client.sendMessage.mockRejectedValue(new Error('Evaluation failed: Error: something else broke'));
+
+      await expect(messaging.sendTextMessage(CHAT, 'hi', undefined, { quotedMessageId: QUOTED })).rejects.toThrow(
+        'something else broke',
+      );
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
     it.each([
       ['an id that names the lid', CHAT, `true_${LID}_3EB0GONE`],
       ['a bare id', CHAT, '3EB0ABCD'],

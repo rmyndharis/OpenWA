@@ -7,7 +7,7 @@ const LID = '111222333@lid';
 const OTHER = '628999@c.us';
 const OTHER_LID = '444555666@lid';
 const CHANNEL = '120363000000000002@newsletter';
-const OUTGOING = MessageDirection.OUTGOING;
+const { INCOMING, OUTGOING } = MessageDirection;
 
 /** An edit of the message `id`, as the engine reports it in `chatId`. */
 const edit = (id: string, chatId: string) => ({ kind: 'edit', chatId, fromMe: id.startsWith('true_') }) as const;
@@ -48,9 +48,17 @@ describe('a stored row judged by the chat its whatsapp-web.js id names', () => {
     ['a lid, on a message to a number it was not filed by', { ...listCopy, to: OTHER }, `true_${LID}_KEY`, LID],
     [
       'a lid, on a received message a hook filed with the account',
-      { chatId: ME, direction: MessageDirection.INCOMING, from: PHONE, to: ME },
+      { chatId: ME, direction: INCOMING, from: PHONE, to: ME },
       `false_${LID}_KEY`,
       LID,
+    ],
+    // With the chat the engine reported kept, an end a hook rewrote with the id counts no more than the id.
+    ['a chat a hook wrote in the id and `to`', { ...moved(listCopy), to: OTHER }, `true_${OTHER}_KEY`, OTHER],
+    [
+      'a channel a hook wrote in the id and `from` of a received message',
+      { chatId: OTHER, direction: INCOMING, from: CHANNEL, to: ME, engineRef: { chatId: PHONE, direction: INCOMING } },
+      `false_${CHANNEL}_KEY`,
+      CHANNEL,
     ],
     // `from` names the chat of a channel post alone. On any other own message it is the account.
     ['the chat of the account with itself, on a message to a contact', listCopy, `true_${ME}_KEY`, ME],

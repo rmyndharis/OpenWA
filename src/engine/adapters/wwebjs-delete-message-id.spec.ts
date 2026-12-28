@@ -84,6 +84,13 @@ describe('whatsapp-web.js deleteMessage resolves the id the deleted message is k
     expect(del).toHaveBeenCalledWith(true);
   });
 
+  it('finds a message that still has the id it is asked for by in a chat that goes by the lid', async () => {
+    const { messaging, del } = messagingWith({ _serialized: FULL, id: KEY, remote: '99887766@lid' });
+
+    await expect(messaging.deleteMessage(CHAT, FULL, true)).resolves.toMatchObject({ id: FULL });
+    expect(del).toHaveBeenCalledWith(true);
+  });
+
   /**
    * The copies of one broadcast list message can share a key, so the id of one contact's copy, asked for in the chat of
    * another, must not find the copy there. A message from before the move has the number of its contact at its end. For
