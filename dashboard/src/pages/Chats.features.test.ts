@@ -398,6 +398,8 @@ function installFetchStub(): void {
     if (method === 'GET' && /\/messages\/[^/]+\/history/.test(path)) return Promise.resolve(jsonResponse([]));
     if (method === 'POST' && path === `${base}/chats/read`)
       return gated('read', () => jsonResponse({ success: !declineReads }));
+    if (method === 'POST' && path === `${base}/messages/send-text`)
+      return gated('send', () => jsonResponse({ statusCode: 400, message: 'Refused' }, 400));
     if (method === 'POST' && path === `${base}/groups`) {
       return gated('createGroup', () => jsonResponse({ id: GROUP_ID, name: (body as { name: string }).name }, 201));
     }
@@ -971,6 +973,99 @@ test('a saved contact whose conversation the list holds under a privacy id opens
     },
   });
   await within(container.querySelector('.room-messages') as HTMLElement).findByText('reply under the lid');
+});
+
+/** A message in the chat `chatId`, which the gateway has stored as the only one of the thread. */
+function receiveFrom(chatId: string): void {
+  aliceThread = [{ ...threadRow(1), chatId, from: chatId, waMessageId: `wamid.${chatId}`, body: `from ${chatId}` }];
+  receiveEvent('message.received', {
+    id: `wamid.${chatId}`,
+    chatId,
+    from: chatId,
+    to: 'me',
+    body: `from ${chatId}`,
+    type: 'text',
+    fromMe: false,
+    timestamp: 1_700_002_000,
+  });
+}
+
+// WhatsApp keeps a chat started with a number under the contact's privacy id, which the answer is the first to name.
+test('a chat opened by its number goes on under the privacy id its contact answers from', async () => {
+  const { screen, fireEvent, waitFor, within } = rtl;
+  const { container } = renderPage();
+  await screen.findByText('Alice');
+  await startChatWithTypedNumber();
+  await waitFor(() => assert.ok(container.querySelector('.room-header'), 'the chat did not open'));
+  const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
+  fireEvent.change(field(), { target: { value: 'half a sentence' } });
+  fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement, {
+    target: { files: [new window.File(['%PDF'], 'offer.pdf', { type: 'application/pdf' })] },
+  });
+  const staged = () => container.querySelector('.attachment-preview-banner')?.textContent ?? '';
+  await waitFor(() => assert.match(staged(), /offer\.pdf/));
+  fireEvent.click(
+    within(container.querySelector('.room-header') as HTMLElement).getByRole('button', { name: 'Contact info' }),
+  );
+
+  // Another contact leaves the room alone.
+  const other = extraLidChat(3).id;
+  lidPhones[other] = '15550007777';
+  receiveFrom(other);
+  await waitFor(() => assert.ok(phoneRequests().some(path => path.includes(encodeURIComponent(other)))));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.ok(
+    !container.querySelector('.room-messages')?.textContent?.includes(other),
+    'the room went on as another chat',
+  );
+
+  listExtra = true;
+  lidPhones[LID_CHAT.id] = '15550009999';
+  receiveFrom(LID_CHAT.id);
+  await within(container.querySelector('.room-messages') as HTMLElement).findByText(`from ${LID_CHAT.id}`);
+  assert.equal(field().value, 'half a sentence', 'the text being typed was lost');
+  assert.match(staged(), /offer\.pdf/, 'the file was dropped');
+  assert.ok(within(container.querySelector('.room-header') as HTMLElement).getByText('+1 555 000 9999'));
+  assert.ok(container.querySelector('.contact-info-panel'), 'the panel closed');
+  await waitFor(() =>
+    assert.equal(
+      container.querySelector('.chats-list .chat-item-card.active')?.getAttribute('data-chat-id'),
+      LID_CHAT.id,
+    ),
+  );
+});
+
+test('a send refused after the room went on under the privacy id gives its text back there', async () => {
+  const { screen, fireEvent, waitFor, within } = rtl;
+  const refuse = hold('send');
+  const { container } = renderPage();
+  await screen.findByText('Alice');
+  await startChatWithTypedNumber();
+  await waitFor(() => assert.ok(container.querySelector('.room-header'), 'the chat did not open'));
+  const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
+  fireEvent.change(field(), { target: { value: 'are you there' } });
+  fireEvent.keyDown(field(), { key: 'Enter' });
+  assert.equal(field().value, '', 'the send did not start');
+  fireEvent.click(screen.getByRole('button', { name: 'Search in chat' }));
+
+  listExtra = true;
+  lidPhones[LID_CHAT.id] = '15550009999';
+  receiveFrom(LID_CHAT.id);
+  await within(container.querySelector('.room-messages') as HTMLElement).findByText(`from ${LID_CHAT.id}`);
+  refuse();
+  await waitFor(() => assert.equal(field().value, 'are you there', 'the refused text was lost'));
+  assert.ok(container.querySelector('.room-search'), 'the search closed');
+
+  // The chat gone from the list, its number opens a thread of its own again, which keeps what it is refused.
+  listExtra = false;
+  receiveFrom(extraLidChat(3).id);
+  await waitFor(() => assert.ok(!container.querySelector('.chats-list')?.textContent?.includes('Lia')));
+  await startChatWithTypedNumber();
+  await waitFor(() => assert.equal(field().value, ''));
+  fireEvent.change(field(), { target: { value: 'once more' } });
+  fireEvent.keyDown(field(), { key: 'Enter' });
+  await waitFor(() => assert.equal(field().value, ''));
+  await waitFor(() => assert.equal(field().value, 'once more', 'the text went to the other thread'));
 });
 
 test('a saved contact with no conversation in the list opens its own chat, also when a lookup fails', async () => {

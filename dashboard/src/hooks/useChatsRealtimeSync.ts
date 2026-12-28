@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { sessionApi, asMessageType, type Session, type Chat, type ChatKind } from '../services/api';
 import { nextReconnectState } from '../utils/reconnectState';
+import { contactKey } from '../utils/chatFilters';
 import { applyIncomingToChatList } from '../utils/chatList';
 import {
   applyMessageEdit,
@@ -20,6 +21,7 @@ import {
 } from '../utils/chatMessages';
 import { useWebSocket, type ChatUpdateEvent } from './useWebSocket';
 import { useMessageAlerts } from './useMessageAlerts';
+import { resolvedPhoneQuery } from './useResolvedPhone';
 import { alertContent, shouldAlert, waitAtMost } from '../utils/messageAlerts';
 import {
   createSessionFeedState,
@@ -99,9 +101,12 @@ interface UseChatsRealtimeSyncParams {
   sessionList: ChatsSessionList;
   activeChat: Chat | null;
   canMarkRead: boolean;
+  canReadContacts: boolean;
   alertsAvailable: boolean;
   markChatRead: (chatId: string) => void;
   onMessageAppended: (direction: 'incoming' | 'outgoing') => void;
+  /** The open chat, opened by its number, is kept under the contact's `lid`. */
+  onChatMoved: (sessionId: string, chatId: string, lid: string) => void;
   openAlertRef: RefObject<(sessionId: string, chatId: string, messageId: string) => void>;
 }
 
@@ -109,9 +114,11 @@ export function useChatsRealtimeSync({
   sessionList,
   activeChat,
   canMarkRead,
+  canReadContacts,
   alertsAvailable,
   markChatRead,
   onMessageAppended,
+  onChatMoved,
   openAlertRef,
 }: UseChatsRealtimeSyncParams) {
   const {
@@ -360,6 +367,25 @@ export function useChatsRealtimeSync({
         if (addsRow) onMessageAppended('incoming');
       }
 
+      // WhatsApp keeps a chat opened by its number under the contact's lid, where the answer arrives: the room goes on
+      // there, or it would show neither this message nor the next ones.
+      const phone = activeChat ? contactKey(activeChat.id) : '';
+      if (
+        activeChat &&
+        phone !== activeChat.id &&
+        canReadContacts &&
+        !newMsg.fromMe &&
+        newMsg.chatId.endsWith('@lid')
+      ) {
+        void queryClient
+          .fetchQuery(resolvedPhoneQuery(selectedSessionId, newMsg.chatId))
+          .catch(() => null)
+          .then(answer => {
+            if (answer?.replace(/\D/g, '') !== phone) return;
+            onChatMoved(selectedSessionId, activeChat.id, newMsg.chatId);
+          });
+      }
+
       // Update sidebar chat list. Whether the chat is missing is decided against the list on screen,
       // never inside the updater: React double-invokes updaters under StrictMode, and it may defer
       // one to the next render, so a flag set in there was still false when read here and a chat the
@@ -383,10 +409,12 @@ export function useChatsRealtimeSync({
       mayWalkFor,
       activeChat,
       canMarkRead,
+      canReadContacts,
       reloadChatsInBackground,
       markChatRead,
       appendMessage,
       onMessageAppended,
+      onChatMoved,
       queryClient,
       t,
       announceMessage,

@@ -215,15 +215,31 @@ export function Chats() {
     messagesError: threadQuery.isError,
   });
 
+  // The open chat goes on under the lid WhatsApp keeps it by, with its draft, its panel and its search.
+  const { moveThread } = draftsAndMedia;
+  const { selectedSessionRef, activeChatIdRef } = sessionList;
+  const handleChatMoved = useCallback(
+    (sessionId: string, chatId: string, lid: string) => {
+      if (selectedSessionRef.current !== sessionId || activeChatIdRef.current !== chatId) return;
+      moveThread(chatId, lid);
+      setActiveChat(open => open && { ...open, id: lid });
+      setContactInfoFor(open => open && readKey(sessionId, lid));
+      setRoomSearchChatId(lid);
+    },
+    [moveThread, selectedSessionRef, activeChatIdRef],
+  );
+
   // 7. WebSocket realtime sync, message alerts, and reconnect recovery
   const openAlertRef = useRef<(sessionId: string, chatId: string, messageId: string) => void>(() => undefined);
   const realtime = useChatsRealtimeSync({
     sessionList,
     activeChat,
     canMarkRead,
+    canReadContacts,
     alertsAvailable,
     markChatRead: markRead.markChatRead,
     onMessageAppended,
+    onChatMoved: handleChatMoved,
     openAlertRef,
   });
 
