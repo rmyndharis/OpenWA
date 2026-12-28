@@ -1603,6 +1603,298 @@ test('an image that grows in view while a page is out does not count in how far 
   }
 });
 
+// A browser tells of an element that changed size in the frame in which it did, before that is drawn. jsdom has no
+// ResizeObserver; `draw` below hands the reports of one frame over, the last watched first: an older page, whose images
+// are above the others, is the last to come.
+function installObserver(): { draw: () => void; watched: () => number; restore: () => void } {
+  const observers: Array<{ report: (entries: Array<{ target: Element }>) => void; heights: Map<Element, number> }> = [];
+  class Observer {
+    private readonly heights = new Map<Element, number>();
+    constructor(report: (entries: Array<{ target: Element }>) => void) {
+      observers.push({ report, heights: this.heights });
+    }
+    observe(el: Element): void {
+      this.heights.set(el, 0);
+    }
+    unobserve(el: Element): void {
+      this.heights.delete(el);
+    }
+    disconnect(): void {
+      this.heights.clear();
+    }
+  }
+  (globalThis as Record<string, unknown>).ResizeObserver = Observer;
+  return {
+    draw: () => {
+      for (const { report, heights } of observers) {
+        const changed: Array<{ target: Element }> = [];
+        for (const [target, height] of heights) {
+          const now = target.isConnected ? target.getBoundingClientRect().height : 0;
+          if (now === height) continue;
+          heights.set(target, now);
+          changed.unshift({ target });
+        }
+        if (changed.length > 0) report(changed);
+      }
+    },
+    watched: () =>
+      observers.reduce((n, { heights }) => n + [...heights.keys()].filter(el => el.tagName === 'IMG').length, 0),
+    restore: () => Reflect.deleteProperty(globalThis, 'ResizeObserver'),
+  };
+}
+
+// An image sent by link has its height with its first bytes, and its load event only with the last. The reader never
+// sees it push the thread down, so where they scroll while it downloads is theirs when it is all there.
+for (const { where, due, inRow } of [
+  { where: 'above the reader', due: false, inRow: false },
+  { where: 'above the reader, with a page on its way', due: true, inRow: false },
+  { where: 'in the row the reader is on', due: false, inRow: true },
+  { where: 'in the row the reader is on, with a page on its way', due: true, inRow: true },
+]) {
+  test(`images that grow ${where} hold them before that is drawn, and not again when they are loaded`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const t: Thread = { rows: textRows('a', 46), top: 0 };
+    const withImage = inRow ? [2, 4] : [2, 3];
+    const grown = (img: number) =>
+      t.rows.map((r, i) =>
+        withImage.includes(i) ? { ...r, img, ...(i === 4 ? { imgFirst: true as const } : {}) } : r,
+      );
+    t.rows = grown(0);
+    const restore = installRows(t);
+    const browser = installObserver();
+    try {
+      const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      browser.draw();
+      fireEvent.scroll(el);
+      readerScrollsTo(el, 420);
+      if (due) {
+        hook().onOlderMessagesRequested();
+        rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+      }
+
+      t.rows = grown(30);
+      browser.draw();
+      assert.equal(el.scrollTop, 420 + 60, 'the thread was drawn with the reader moved');
+      fireEvent.scroll(el);
+
+      readerScrollsTo(el, 480 + 10);
+      for (const img of container.querySelectorAll('img')) hook().onMediaLoad({ currentTarget: img });
+      await nextFrame();
+      assert.equal(el.scrollTop, 490, 'the images were counted again as they were loaded');
+      if (due) {
+        t.rows = [...textRows('p', 10), ...t.rows];
+        rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+        assert.equal(el.scrollTop, 490 + 1000);
+      }
+    } finally {
+      restore();
+      browser.restore();
+    }
+  });
+}
+
+test('a thread at its bottom is there before a grown image is drawn, and a reader who leaves it then is not moved', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46), top: 0 };
+  t.rows[2] = { id: 'a2', h: 100, img: 0 };
+  const restore = installRows(t);
+  const browser = installObserver();
+  try {
+    const { container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    browser.draw();
+    fireEvent.scroll(el);
+    t.rows[2] = { id: 'a2', h: 100, img: 300 };
+    browser.draw();
+    assert.equal(el.scrollTop, rowsMax(t), 'the newest message was drawn below the fold');
+    fireEvent.scroll(el);
+
+    readerScrollsTo(el, 3000);
+    hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+    await nextFrame();
+    assert.equal(el.scrollTop, 3000);
+  } finally {
+    restore();
+    browser.restore();
+  }
+});
+
+test('a reader is on their saved spot before a grown image is drawn, and is held from there', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const rowsOfA = (img: number): Row[] => textRows('a', 46).map(r => (r.id === 'a2' ? { ...r, img } : r));
+  const t: Thread = { rows: rowsOfA(300), top: 0 };
+  const restore = installRows(t);
+  const browser = installObserver();
+  try {
+    const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 1500);
+    t.rows = textRows('b', 30);
+    rerender(createElement(RowsProbe, { chatId: 'B', rows: t.rows }));
+    browser.draw();
+    assert.equal(browser.watched(), 0, 'an image that is gone is still watched');
+    fireEvent.scroll(el);
+
+    t.rows = rowsOfA(0);
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+    browser.draw();
+    fireEvent.scroll(el);
+    t.rows = rowsOfA(300);
+    browser.draw();
+    assert.equal(el.scrollTop, 1500, 'the thread was drawn away from the spot');
+    fireEvent.scroll(el);
+    t.rows = [...textRows('p', 10), ...t.rows];
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+    assert.equal(el.scrollTop, 1500 + 1000);
+    fireEvent.scroll(el);
+
+    readerScrollsTo(el, 2520);
+    hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+    await nextFrame();
+    assert.equal(el.scrollTop, 2520);
+  } finally {
+    restore();
+    browser.restore();
+  }
+});
+
+// Wider, the room makes an image higher and the text around it shorter: a reader further back keeps their offset, as they
+// do for the text alone, and is where they were when it is as narrow again.
+test('an image that is loaded does not move the reader when the width of the room changes its height', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46), top: 0 };
+  t.rows[2] = { id: 'a2', h: 100, img: 200 };
+  const restore = installRows(t);
+  const browser = installObserver();
+  try {
+    const { container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 1500);
+    browser.draw();
+    assert.equal(el.scrollTop, 1500, 'an image that had its height from the start was taken for one that grew');
+    hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+    await nextFrame();
+    for (const img of [260, 200]) {
+      t.rows[2] = { id: 'a2', h: 100, img };
+      browser.draw();
+      assert.equal(el.scrollTop, 1500);
+    }
+  } finally {
+    restore();
+    browser.restore();
+  }
+});
+
+// A thread laid out while its images grew, with a commit in that frame: what the commit reads is not all there is to do.
+test('a saved spot further down than the thread reaches is there before the image that makes room is drawn', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const rowsOfA = (img: number): Row[] => textRows('a', 46).map(r => (r.id === 'a45' ? { ...r, img } : r));
+  const t: Thread = { rows: rowsOfA(300), top: 0 };
+  const restore = installRows(t);
+  const browser = installObserver();
+  try {
+    const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 4400);
+    comeBack(t, rerender, rowsOfA(0));
+    browser.draw();
+    assert.equal(el.scrollTop, 4200);
+    t.rows = rowsOfA(300);
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+    browser.draw();
+    assert.equal(el.scrollTop, 4400);
+  } finally {
+    restore();
+    browser.restore();
+  }
+});
+
+test('a thread at its bottom is there before a grown image is drawn, also when an older page is asked for in that frame', async () => {
+  const { render, screen, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 5), top: 0 };
+  t.rows[4] = { id: 'a4', h: 100, img: 0 };
+  const restore = installRows(t);
+  const browser = installObserver();
+  try {
+    render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    browser.draw();
+    t.rows[4] = { id: 'a4', h: 100, img: 300 };
+    hook().onOlderMessagesRequested();
+    browser.draw();
+    assert.equal(screen.getByTestId('thread').scrollTop, 400);
+  } finally {
+    restore();
+    browser.restore();
+  }
+});
+
+test('a chat left before its images had made room for its saved spot reopens on that spot', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const rowsOfA = (above: number, below: number): Row[] =>
+    textRows('a', 46).map(r => (r.id === 'a2' ? { ...r, img: above } : r.id === 'a45' ? { ...r, img: below } : r));
+  const t: Thread = { rows: rowsOfA(300, 300), top: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 4700);
+    comeBack(t, rerender, rowsOfA(0, 0));
+    t.rows = rowsOfA(300, 0);
+    hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+    await nextFrame();
+    assert.equal(el.scrollTop, 4500);
+    comeBack(t, rerender, rowsOfA(300, 300));
+    assert.equal(el.scrollTop, 4700);
+  } finally {
+    restore();
+  }
+});
+
+// Text above the reader that takes more lines is not corrected for as it does, but the page that lands puts them back on
+// their row. An image that got lower with it, or an audio player that took its place, does not make that their place.
+for (const player of [false, true]) {
+  test(`a page holds the reader against text that grew while it was out, whatever ${player ? 'player is ready' : 'image got lower'}`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const t: Thread = { rows: textRows('a', 46), top: 0 };
+    t.rows[2] = { id: 'a2', h: 100, img: 200 };
+    const restore = installRows(t);
+    const browser = installObserver();
+    try {
+      const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      browser.draw();
+      fireEvent.scroll(el);
+      readerScrollsTo(el, 1500);
+      hook().onOlderMessagesRequested();
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+      t.rows[3] = { id: 'a3', h: 140 };
+      if (player) hook().onMediaLoad();
+      else t.rows[2] = { id: 'a2', h: 100, img: 170 };
+      await nextFrame();
+      browser.draw();
+      t.rows = [...textRows('p', 10), ...t.rows];
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+      assert.equal(el.scrollTop, 1500 + 1000 + (player ? 40 : 10));
+    } finally {
+      restore();
+      browser.restore();
+    }
+  });
+}
+
 // A chat shown again with its page still out is held against where the restore put the reader, before the images of
 // the thread, mounted again, have decoded. One above the saved spot that decodes while the restore waits is absorbed
 // by the restore putting them back on it, so the page that lands after must not count it a second time.

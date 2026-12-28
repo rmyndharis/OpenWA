@@ -58,8 +58,8 @@ export function decideRestoreTarget(
  *   releases as soon as the USER scrolls away from the bottom (and re-arms when
  *   they scroll back), so late-decoding media never yanks a reading user.
  * - Reading further back: the same late-decode growth, above a viewport that is
- *   NOT pinned to the bottom, holds the user's position instead of re-pinning.
- *   That is `onMediaLoad`'s third branch. The baseline comes from
+ *   NOT pinned to the bottom, holds the user's position instead of re-pinning
+ *   (`applyMediaGrowth`). The baseline comes from
  *   `measureMedia`, a ref callback that records each element's box height at
  *   DOM insertion, because a height read inside the load handler is already
  *   post-decode and would measure the growth as zero. It corrects only for
@@ -204,6 +204,10 @@ function savedSpotTop(container: HTMLElement, spot: ScrollAnchor): number {
   return Math.max(top, 1);
 }
 
+/** The media that is higher than when its height was last recorded. */
+const higherNow = (media: Iterable<Element>, heights: WeakMap<Element, number>): Element[] =>
+  [...media].filter(el => el.getBoundingClientRect().height > (heights.get(el) ?? 0));
+
 export function useChatScrollPosition(
   activeChatId: string | null,
   isLoaded: boolean,
@@ -268,7 +272,10 @@ export function useChatScrollPosition(
   // Box height of each mounted media element, recorded at DOM insertion: the one moment a browser
   // guarantees is before the decode. A WeakMap so entries die with the nodes on a chat switch.
   const mediaHeights = useRef(new WeakMap<Element, number>());
-  // Media whose load arrived since the last frame, for the reading-position correction in onMediaLoad.
+  // Media that is not loaded yet, and what watches it (see measureMedia).
+  const loadingMediaRef = useRef(new Set<Element>());
+  const mediaObserverRef = useRef<ResizeObserver | null>(null);
+  // Media whose load arrived since the last frame, for the reading-position correction in applyMediaGrowth.
   const decodedMediaRef = useRef<Element[]>([]);
   const mediaFramesRef = useRef(new Set<number>());
   const mediaVisitRef = useRef(0);
@@ -353,15 +360,15 @@ export function useChatScrollPosition(
     else scrollMap.current.set(chatId, place ?? readingAnchor(el));
   }, []);
 
-  // Holds the reader through the media whose load arrived since this last ran (see onMediaLoad's third branch): sorted by
+  // Holds the reader through the media that grew or whose load arrived since this last ran (see settleMedia): sorted by
   // document order, each element is read, re-seeded and corrected for before the next, so every one is classified
   // against a layout in which the growth above it is already corrected. With an older page out, what is corrected for here
   // is added to the landing's anchor too, so the landing does not count the same pixels again; this runs before the
   // anchor is taken and before the landing measures it. Rows can have landed above by then, so whether an element was
   // above the reader is told by how far the row they are on moved.
   const applyMediaGrowth = useCallback(() => {
-    const batch = decodedMediaRef.current
-      .splice(0)
+    const batch = higherNow(loadingMediaRef.current, mediaHeights.current)
+      .concat(decodedMediaRef.current.splice(0))
       .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
     const cur = containerRef.current;
     if (!cur || batch.length === 0) return;
@@ -388,7 +395,9 @@ export function useChatScrollPosition(
       if (held && rows[held.at].contains(grown)) held.row.top -= grew;
       prevScrollHeightRef.current += grew;
     }
-    if (moved && prevChatIdRef.current !== null) rememberPosition(prevChatIdRef.current, cur);
+    // On the way to a saved spot, that is what is remembered.
+    if (moved && !pendingRestoreRef.current && prevChatIdRef.current !== null)
+      rememberPosition(prevChatIdRef.current, cur);
   }, [rememberPosition, writeScrollTop]);
 
   const onOlderMessagesRequested = useCallback(() => {
@@ -612,13 +621,46 @@ export function useChatScrollPosition(
   // pending. A decode above the viewport still grows the thread with no reserved box (there is no
   // width/height in the media metadata to size one from up front), pushing what the user is
   // reading down exactly like an unabsorbed older-page prepend, and it is held the same way. The
-  // decode has no request event to hang a snapshot on, so its load event only names the element and
-  // queues it; the next frame reads the element against the height `measureMedia` seeded at insertion
-  // (applyMediaGrowth), and that says whether the reader moved at all.
-  /** Attach to every inline media element: seeds its pre-decode height for onMediaLoad. */
-  const measureMedia = useCallback((el: Element | null) => {
-    if (el) mediaHeights.current.set(el, el.getBoundingClientRect().height);
+  // decode has no request event to hang a snapshot on, so each element is read against the height
+  // `measureMedia` seeded at insertion (applyMediaGrowth), and that says whether the reader moved at all.
+  const settleMedia = useCallback(() => {
+    applyMediaGrowth();
+    const el = containerRef.current;
+    if (!el) return;
+    const spot = pendingRestoreRef.current;
+    if (spot) writeScrollTop(el, savedSpotTop(el, spot));
+    else if (pinnedRef.current) followBottom(el);
+    // What grew in view moved the rows below it, which a page still out is measured by.
+    if (awaitingOlderRowsRef.current) onOlderMessagesRequested();
+  }, [applyMediaGrowth, followBottom, onOlderMessagesRequested, writeScrollTop]);
+
+  const stopWatching = useCallback((media: Element) => {
+    loadingMediaRef.current.delete(media);
+    mediaObserverRef.current?.unobserve(media);
   }, []);
+
+  /**
+   * Attach to every inline media element: seeds its pre-decode height. A browser then tells of the element in the frame in
+   * which it grows, before that is drawn, so the reader never sees the thread move and has not scrolled since. Its load
+   * event can be a whole download behind, as for an image sent by link, and finds nothing left.
+   */
+  const measureMedia = useCallback(
+    (el: Element | null) => {
+      if (!el) return undefined;
+      mediaHeights.current.set(el, el.getBoundingClientRect().height);
+      loadingMediaRef.current.add(el);
+      if (typeof ResizeObserver !== 'undefined') {
+        mediaObserverRef.current ??= new ResizeObserver(() => {
+          // With nothing higher, a page still out stays measured from where the reader was.
+          const grew = higherNow(loadingMediaRef.current, mediaHeights.current).length > 0;
+          if (grew || pinnedRef.current || pendingRestoreRef.current) settleMedia();
+        });
+        mediaObserverRef.current.observe(el);
+      }
+      return () => stopWatching(el);
+    },
+    [settleMedia, stopWatching],
+  );
 
   const onMediaLoad = useCallback(
     (event?: { currentTarget: Element | null }) => {
@@ -628,42 +670,24 @@ export function useChatScrollPosition(
       const onScreen = () => prevChatIdRef.current === activeChatId;
       if (!onScreen()) return;
       const media = event?.currentTarget ?? null;
-      if (media && (!containerRef.current?.contains(media) || !mediaHeights.current.has(media))) return;
-      const pending = pendingRestoreRef.current;
-      if (pending !== null) {
-        scheduleMediaFrame(() => {
-          const cur = containerRef.current;
-          if (!cur || !onScreen() || pendingRestoreRef.current !== pending) return;
-          writeScrollTop(cur, savedSpotTop(cur, pending));
-          // What grew above the spot is absorbed by this write: a page still out is held from where it put the reader.
-          if (awaitingOlderRowsRef.current) onOlderMessagesRequested();
-        });
-        return;
-      }
-      if (pinnedRef.current) {
-        scheduleMediaFrame(() => {
-          const cur = containerRef.current;
-          if (cur && onScreen() && pinnedRef.current) followBottom(cur);
-        });
-        return;
-      }
-      if (!containerRef.current) return;
-      // Which element grew, and by how much, decides whether the reader moved at all.
-      if (!media) return;
-      // Measured in the frame, top to bottom, each after the corrections above it: read when its load event fires,
-      // an element can sit below another that grew in the same frame and was not corrected yet, and then reads as
-      // below the reader by that growth.
+      // An audio player names no element, and moves nobody but a reader who is kept at the bottom or on a saved spot.
+      if (!media && !pinnedRef.current && !pendingRestoreRef.current) return;
       const decoded = decodedMediaRef.current;
-      decoded.push(media);
-      if (decoded.length > 1) return;
+      if (media) {
+        if (!containerRef.current?.contains(media) || !mediaHeights.current.has(media)) return;
+        // From here on only the width of the room changes its height, and that of the text around it as well.
+        stopWatching(media);
+        // Measured in the frame, top to bottom, each after the corrections above it: read when its load event fires,
+        // an element can sit below another that grew in the same frame and was not corrected yet, and then reads as
+        // below the reader by that growth.
+        if (decoded.push(media) > 1) return;
+      }
       scheduleMediaFrame(() => {
-        if (!onScreen()) decoded.length = 0;
-        // What grew in view moved the rows below it, which a page still out is measured by.
-        else if (awaitingOlderRowsRef.current) onOlderMessagesRequested();
-        else applyMediaGrowth();
+        if (onScreen()) settleMedia();
+        else decoded.length = 0;
       });
     },
-    [activeChatId, applyMediaGrowth, followBottom, onOlderMessagesRequested, writeScrollTop, scheduleMediaFrame],
+    [activeChatId, settleMedia, scheduleMediaFrame, stopWatching],
   );
 
   // A row the page scrolls to on purpose (a search hit). The reader is where the page sent them, which is the bottom
