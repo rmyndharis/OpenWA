@@ -36,6 +36,8 @@ export type StoredRowVerdict = {
   rowId?: string;
   /** The id it is stored under, which can be another one of the message's (see MessageMutationProjector.idsOf). */
   storedId?: string;
+  /** The ids it was looked for under, with none stored under the message's own. */
+  ids?: string[];
   moved?: boolean;
   /** Why the row could not be read. */
   error?: unknown;
@@ -283,6 +285,22 @@ export class MessageMutationProjector {
   }
 
   /**
+   * The ids whose deliveries a change reaches: the one it names, as its edit events do, and the one its row is stored
+   * under. The number on file for a lid can be another contact's, whose copy of a list message has the same key, so an
+   * id by that number counts only with no row under the message's own id, and not while that cannot be read.
+   */
+  async copyIdsOf(
+    sessionId: string,
+    waMessageId: string,
+    source?: MutationSource,
+    verdict?: StoredRowVerdict,
+  ): Promise<string[]> {
+    verdict ??= source && (await this.storedRowVerdict(sessionId, waMessageId, source));
+    if (verdict?.exists) return [...new Set([waMessageId, verdict.storedId ?? waMessageId])];
+    return verdict?.ids ?? storedMessageIds(waMessageId, source);
+  }
+
+  /**
    * What the stored row says of a change: whether there is one to ask, and why the change must not touch
    * it (null when it may), with the row it read. A row that cannot be read is reported absent with no reason,
    * as before, and marked unread, and so is no row while the SENT write of the send under the id is kept to run
@@ -291,10 +309,12 @@ export class MessageMutationProjector {
    */
   async storedRowVerdict(sessionId: string, waMessageId: string, source: MutationSource): Promise<StoredRowVerdict> {
     let verdict = await this.verdictUnder(sessionId, waMessageId, source);
-    for (const id of isAbsent(verdict) ? (await this.idsOf(waMessageId, source)).slice(1) : []) {
+    if (!isAbsent(verdict)) return verdict;
+    const ids = await this.idsOf(waMessageId, source);
+    for (const id of ids.slice(1)) {
       if (isAbsent(verdict)) verdict = await this.verdictUnder(sessionId, id, source);
     }
-    return verdict;
+    return { ...verdict, ids };
   }
 
   /** {@link storedRowVerdict} of the row stored under one id. */
@@ -580,7 +600,7 @@ export class MessageMutationProjector {
     if (verdict?.reason) return { changed: false };
     if (verdict?.unread) {
       if (slot.body !== undefined && slot.judge && !slot.outboxSettled) {
-        await this.changeCopies(sessionId, waMessageId, slot.body, slot.judge);
+        await this.changeCopies(sessionId, waMessageId, slot.body, slot.judge, verdict);
         slot.outboxSettled = true;
       }
       throw unreadRowError(verdict);
@@ -657,7 +677,7 @@ export class MessageMutationProjector {
   }
 
   /** Rewrite the delivery copies of an edited message, judged by their payloads; throws when the database fails. */
-  private async changeCopies(
+  async changeCopies(
     sessionId: string,
     waMessageId: string,
     body: string,
@@ -667,7 +687,7 @@ export class MessageMutationProjector {
     const filed = verdict?.moved && verdict.row ? revokeSourceFor(verdict.row) : undefined;
     const ours = Boolean(verdict?.exists && !verdict.reason);
     const predicate = source ? outboxPayloadPredicate(source, this.resolveLid, ours, filed) : undefined;
-    for (const id of await this.idsOf(waMessageId, source)) {
+    for (const id of await this.copyIdsOf(sessionId, waMessageId, source, verdict)) {
       await this.webhookService.changeMessageCopies?.(sessionId, id, { kind: 'rewrite', body }, predicate);
     }
   }

@@ -207,6 +207,8 @@ export class MessageProjector implements OnModuleDestroy {
         advanceKeptAcks: (sessionId, waMessageId, slot) => this.ackRevoke.advanceKeptAcks(sessionId, waMessageId, slot),
         writeEdit: (sessionId, waMessageId, slot, announce) =>
           this.mutationProjector.writeEdit(sessionId, waMessageId, slot, announce),
+        changeCopies: (sessionId, waMessageId, body, source) =>
+          this.mutationProjector.changeCopies(sessionId, waMessageId, body, source),
         storeReactions: (sessionId, waMessageId, changes, judge, own) =>
           this.storeReactions(sessionId, waMessageId, changes, judge, own),
         replaceForwardPlaceholderOnce: (sessionId, echo, source) =>

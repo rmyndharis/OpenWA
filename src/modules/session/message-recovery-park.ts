@@ -49,7 +49,6 @@ import {
 import {
   mutationTargetsForeignRow,
   mutationTargetsForeignRowPersisted,
-  storedMessageIds,
   type MutationSource,
 } from './message-mutation-guard';
 import { revokeSourceFor } from './message-row-judgement';
@@ -60,7 +59,6 @@ import {
   KEPT_INBOUND_LOSS,
   PARKED_CHANGES_SHUTDOWN_PASS_MS,
   PARKED_VARIANTS_MAX,
-  outboxPredicateFor,
   persistedRow,
   refOfSource,
   unlinkedAt,
@@ -85,6 +83,7 @@ export interface RecoveryParkRuntime {
   revokeCopies(sessionId: string, waMessageId: string, slot: RevokeSlot, verdict?: StoredRowVerdict): Promise<void>;
   advanceKeptAcks(sessionId: string, waMessageId: string, slot: AckSlot): Promise<void>;
   writeEdit(sessionId: string, waMessageId: string, slot: EditSlot, announce: boolean): Promise<unknown>;
+  changeCopies(sessionId: string, waMessageId: string, body: string, source: MutationSource): Promise<void>;
   storeReactions(
     sessionId: string,
     waMessageId: string,
@@ -1009,8 +1008,9 @@ export class MessageRecoveryPark {
 
   /**
    * The outbox steps of a kept change, before any kept change writes a row: the delivery copies of a revoked message
-   * are withdrawn and those of an edited one rewritten, judged by their payloads alone (no row is read). The row step
-   * repeats them with what the row says (the chat a handler filed a moved message under).
+   * are withdrawn and those of an edited one rewritten, judged by their payloads alone (the row is asked only for the
+   * id it is stored under). The row step repeats them with what the row says (the chat a handler filed a moved message
+   * under).
    */
   private async parkedOutboxSteps(change: ParkedChange): Promise<void> {
     const { sessionId, waMessageId, slots } = change;
@@ -1023,10 +1023,7 @@ export class MessageRecoveryPark {
         ? true
         : await nodeOwnsOrUncontested(this.ownership, sessionId);
       if (!owned) return;
-      const predicate = outboxPredicateFor(this.lidMappingStore, edit.judge);
-      for (const id of await storedMessageIds(waMessageId, edit.judge, this.resolveLid)) {
-        await this.webhookService.changeMessageCopies?.(sessionId, id, { kind: 'rewrite', body: edit.body }, predicate);
-      }
+      await this.runtime.changeCopies(sessionId, waMessageId, edit.body, edit.judge);
       edit.outboxSettled = true;
     }
   }

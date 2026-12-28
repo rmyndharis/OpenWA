@@ -581,7 +581,7 @@ export class MessageAckRevokeProjector {
     const ours = Boolean(verdict?.exists && !verdict.reason);
     const predicate = slot.source ? outboxPredicateFor(this.lidMappingStore, slot.source, ours, filed) : undefined;
     const kind = slot.announced ? 'close' : 'redact';
-    for (const id of await this.mutationProjector.idsOf(waMessageId, slot.source)) {
+    for (const id of await this.mutationProjector.copyIdsOf(sessionId, waMessageId, slot.source, verdict)) {
       await this.webhookService.changeMessageCopies?.(sessionId, id, { kind }, predicate);
     }
   }
@@ -637,7 +637,7 @@ export class MessageAckRevokeProjector {
     if (verdict?.reason) return;
     if (verdict?.unread) {
       if (!slot.outboxSettled) {
-        await this.revokeCopies(sessionId, waMessageId, slot);
+        await this.revokeCopies(sessionId, waMessageId, slot, verdict);
         slot.outboxSettled = true;
       }
       throw unreadRowError(verdict);

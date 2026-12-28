@@ -358,6 +358,21 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
 
       expect(await rowOf(msg.id)).toMatchObject(changed[change].row);
     });
+
+    // The number on file for the lid can be another contact's, whose copy of a list message has the same key.
+    it('closes no delivery of the copy of another contact for a deletion on the phone held for it', async () => {
+      const elsewhere = `${fromMe}_${CHAT}_3EB0`;
+      await storeRow(elsewhere, CHAT, fromMe);
+      const msg = { ...message(`${fromMe}_${LID}_3EB0`, fromMe), chatId: LID, [fromMe ? 'to' : 'from']: LID };
+      const notice = { id: 'NOTICE', revokedId: msg.id, chatId: LID, from: '628222@c.us', to: LID } as never;
+      justBeforeTheCommit(() => projector.handleMessageRevoked(sessionId, engine, notice));
+      hand(msg);
+      await settle();
+
+      expect(await rowOf(msg.id)).toMatchObject({ type: 'revoked', body: '' });
+      expect(await rowOf(elsewhere)).toMatchObject({ type: 'text', body: 'first text' });
+      expect(await outboxOf(elsewhere)).toEqual([{ state: 'pending', body: 'first text' }]);
+    });
   });
 
   describe('a change of a stored message', () => {
@@ -1292,6 +1307,81 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       expect(await outboxOf(older)).toEqual([{ state: 'pending', body: REFUSED }]);
     });
 
+    it.each<[string, () => unknown, string]>([
+      ['an edit made on the phone', () => editOnPhone('edited text'), 'edited text'],
+      ['an edit through the API', () => editThroughApi(newer, 'edited text'), 'edited text'],
+      ['a delete through the API', () => deleteThroughApi(newer), ''],
+    ])('changes the delivery under either id when the message is not stored: %s', async (_what, change, body) => {
+      await storeUnder(older);
+      await storeUnder(newer);
+      await ds.getRepository(Message).clear();
+      void change();
+      await settle();
+
+      for (const id of [older, newer]) expect(await outboxOf(id)).toEqual([{ state: 'pending', body }]);
+    });
+
+    it.each<[string, () => unknown, string]>([
+      ['an edit made on the phone', () => editOnPhone('edited text'), 'edited text'],
+      ['an edit through the API', () => editThroughApi(newer, 'edited text'), 'edited text'],
+      ['a delete through the API', () => deleteThroughApi(newer), ''],
+    ])(
+      'changes the delivery under the older id at once when its row cannot be read: %s',
+      async (_what, change, body) => {
+        await storeUnder(older);
+        outage = 'reads';
+        void change();
+        await settle();
+
+        expect(await rowOf(older)).toMatchObject({ body: 'first text' });
+        expect(await outboxOf(older)).toEqual([{ state: 'pending', body }]);
+      },
+    );
+
+    it.each<[string, string, () => unknown, string, typeof outage]>(
+      (
+        [
+          ['lands', 'off'],
+          ['is kept first', 'on'],
+        ] as const
+      ).flatMap(([how, atFirst]): Array<[string, string, () => unknown, string, typeof outage]> => [
+        ['an edit made on the phone', how, () => editOnPhone('edited text'), 'edited text', atFirst],
+        ['an edit through the API', how, () => editThroughApi(newer, 'edited text'), 'edited text', atFirst],
+        ['a delete through the API', how, () => deleteThroughApi(newer), '', atFirst],
+      ]),
+    )(
+      'leaves the row and the delivery under the older id when %s %s and there is a row under each',
+      async (_what, _how, change, body, atFirst) => {
+        await storeUnder(older);
+        await storeUnder(newer);
+        outage = atFirst;
+        void change();
+        await settle();
+        await recover();
+
+        expect(await rowOf(newer)).toMatchObject({ body });
+        expect(await outboxOf(newer)).toEqual([{ state: 'pending', body }]);
+        expect(await rowOf(older)).toMatchObject({ body: 'first text' });
+        expect(await outboxOf(older)).toEqual([{ state: 'pending', body: 'first text' }]);
+      },
+    );
+
+    it('withdraws the edit event under the newer id with the delivery of a row under the older one', async () => {
+      await storeUnder(older);
+      await outbox.open({
+        webhookId,
+        sessionId,
+        event: 'message.edited',
+        idempotencyKey: `edit_${sessionId}_${newer}_1_${webhookId}`,
+        deliveryId: 'delivery-edit',
+        payload: { messageId: newer, chatId: lid, fromMe: true, body: 'edited text' },
+      });
+      await deleteThroughApi(newer);
+
+      expect(await outboxOf(newer)).toEqual([{ state: 'dispatched', body: undefined }]);
+      expect(await outboxOf(older)).toEqual([{ state: 'pending', body: '' }]);
+    });
+
     describe('an edit kept under the older id, and a newer one that names only the lid', () => {
       const editOlder = (body: string): Promise<void> => {
         const source = { kind: 'edit', chatId: lid, callerChatId: CHAT, fromMe: true } as const;
@@ -1428,6 +1518,8 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       ],
     ];
 
+    const deleteByLid = (): Promise<void> => projector.recordRevoke(sessionId, newer, { kind: 'revoke', ...byLid });
+
     it.each<[string, string, string, string, () => unknown]>(
       editByLid.flatMap(([what, change]): Array<[string, string, string, string, () => unknown]> => [
         ['before its chat moved', what, older, CHAT, change],
@@ -1446,7 +1538,72 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       expect(await rowOf(older)).toMatchObject({ body: 'second edit' });
     });
 
+    const landings = (
+      [
+        ['lands', 'off'],
+        ['is kept first', 'on'],
+        ['cannot read its row at first', 'reads'],
+      ] as const
+    ).flatMap(([how, atFirst]) =>
+      [
+        ...editByLid.map(([what, change]) => ({ what, change, body: 'second edit' })),
+        { what: 'a delete through the API', change: deleteByLid, body: '' },
+      ].map(({ what, change, body }): [string, string, () => unknown, string, typeof outage] => [
+        what,
+        how,
+        change,
+        body,
+        atFirst,
+      ]),
+    );
+
+    it.each(landings)(
+      'reaches the row and the delivery from before the chat moved when %s %s',
+      async (_what, _how, change, body, atFirst) => {
+        await storeRow(older, CHAT, true);
+        outage = atFirst;
+        void change();
+        await settle();
+        await recover();
+
+        expect(await rowOf(older)).toMatchObject({ body });
+        expect(await outboxOf(older)).toEqual([{ state: 'pending', body }]);
+      },
+    );
+
+    it.each(landings)(
+      'changes the delivery under either id when %s %s and the message is not stored',
+      async (_what, _how, change, body, atFirst) => {
+        await storeRow(older, CHAT, true);
+        await storeRow(newer, LID, true);
+        await ds.getRepository(Message).clear();
+        outage = atFirst;
+        void change();
+        await settle();
+        await recover();
+
+        for (const id of [older, newer]) expect(await outboxOf(id)).toEqual([{ state: 'pending', body }]);
+      },
+    );
+
     // The number on file for a lid can be another contact's, whose copy of a list message has the same key.
+    it.each(landings)(
+      'leaves the row and the delivery of the copy of another contact as they are when %s %s',
+      async (_what, _how, change, body, atFirst) => {
+        await storeRow(older, CHAT, true);
+        await storeRow(newer, LID, true);
+        outage = atFirst;
+        void change();
+        await settle();
+        await recover();
+
+        expect(await rowOf(newer)).toMatchObject({ body });
+        expect(await outboxOf(newer)).toEqual([{ state: 'pending', body }]);
+        expect(await rowOf(older)).toMatchObject({ type: 'text', body: 'first text' });
+        expect(await outboxOf(older)).toEqual([{ state: 'pending', body: 'first text' }]);
+      },
+    );
+
     describe.each<[string, () => unknown, Record<string, unknown>]>([
       ['edit', () => editOnPhone(older, CHAT, 'edited there'), { type: 'text', body: 'edited there' }],
       [
@@ -1461,7 +1618,7 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
             ...editByLid.map(([what, change]) => ({ what, change, after: { type: 'text', body: 'second edit' } })),
             {
               what: 'a delete through the API',
-              change: () => projector.recordRevoke(sessionId, newer, { kind: 'revoke', ...byLid }),
+              change: deleteByLid,
               after: { type: 'revoked', body: '' },
             },
             {

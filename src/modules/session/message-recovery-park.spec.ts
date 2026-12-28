@@ -17,6 +17,7 @@ describe('MessageRecoveryPark', () => {
     revokeCopies: jest.fn().mockResolvedValue(undefined),
     advanceKeptAcks: jest.fn().mockResolvedValue(undefined),
     writeEdit: jest.fn().mockResolvedValue(undefined),
+    changeCopies: jest.fn().mockResolvedValue(undefined),
     storeReactions: jest.fn().mockResolvedValue(undefined),
     replaceForwardPlaceholderOnce: jest.fn().mockResolvedValue(undefined),
     takeOverRequestedRow: jest.fn().mockResolvedValue(undefined),
