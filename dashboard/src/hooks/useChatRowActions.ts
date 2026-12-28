@@ -66,6 +66,7 @@ export function useChatRowActions({
     selectedSessionRef,
     activeChatIdRef,
     chats,
+    chatsFailure,
     setChats,
     chatsRequestRef,
     deletedRowsRef,
@@ -106,14 +107,14 @@ export function useChatRowActions({
   }
 
   // A delete or a leave whose answer was lost. Once the list no longer has its chat it did go through, and the dialog
-  // and the open room of that chat close as they do on an answer.
+  // and the open room of that chat close as they do on an answer. A list that failed to load is empty and says nothing.
   const [unanswered, setUnanswered] = useState<ConfirmAction | null>(null);
   useEffect(() => {
-    if (!unanswered || chats.some(c => c.id === unanswered.chat.id)) return;
+    if (!unanswered || chatsFailure !== null || chats.some(c => c.id === unanswered.chat.id)) return;
     setUnanswered(null);
     setConfirmAction(open => (open === unanswered ? null : open));
     setActiveChat(open => (open?.id === unanswered.chat.id ? null : open));
-  }, [chats, unanswered, setActiveChat]);
+  }, [chats, chatsFailure, unanswered, setActiveChat]);
 
   useEffect(() => {
     setConfirmAction(null);

@@ -65,6 +65,8 @@ let declineWrites = false;
 let loseAnswers = false;
 /** A write is lost on the way, which the page cannot tell from a lost answer. */
 let loseWrites = false;
+/** The chat list cannot be read. */
+let failChats = false;
 // When true, the mark-as-read answers HTTP 200 with `{ success: false }`, as an engine with nothing to acknowledge does.
 let declineReads = false;
 // The profile pictures the batch route serves, by chat id; an id with none answers null.
@@ -244,12 +246,14 @@ function installFetchStub(): void {
     }
     if (method === 'GET' && path.startsWith(`${base}/chats?`)) {
       return gated('chats', () =>
-        jsonResponse([
-          ...(aliceDeleted ? [] : [{ ...CHAT, ...aliceNow }]),
-          ...(listGroup ? [GROUP] : []),
-          ...(listExtra ? [PUSH_ONLY_CHAT, LID_CHAT, NUMBER_NAMED_CHAT] : []),
-          ...Array.from({ length: extraLidChats }, (_, n) => extraLidChat(n)),
-        ]),
+        failChats
+          ? jsonResponse({ statusCode: 500, message: 'Internal server error' }, 500)
+          : jsonResponse([
+              ...(aliceDeleted ? [] : [{ ...CHAT, ...aliceNow }]),
+              ...(listGroup ? [GROUP] : []),
+              ...(listExtra ? [PUSH_ONLY_CHAT, LID_CHAT, NUMBER_NAMED_CHAT] : []),
+              ...Array.from({ length: extraLidChats }, (_, n) => extraLidChat(n)),
+            ]),
       );
     }
     const groupPath = `${base}/groups/${encodeURIComponent(GROUP.id)}`;
@@ -457,6 +461,7 @@ afterEach(async () => {
   declineWrites = false;
   loseAnswers = false;
   loseWrites = false;
+  failChats = false;
   aliceDeleted = false;
   bobbySaved = false;
   declineReads = false;
@@ -2449,6 +2454,36 @@ test('the room and the dialog of a chat whose delete got no answer close once th
   await confirmDialog('Delete chat');
   await waitFor(() => assert.ok(!room(), 'the empty room of the deleted chat stayed open'));
   assert.ok(!screen.queryByRole('dialog'), 'the dialog still asks to delete the chat');
+});
+
+test('the room of a chat whose delete got no answer stays while the chat list cannot be read', async () => {
+  const { screen, fireEvent, waitFor, within } = rtl;
+  failChats = true;
+  const { container } = renderPage();
+  await screen.findByRole('button', { name: 'Retry' });
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+  fireEvent.change(screen.getByLabelText('Search name or number with country code'), {
+    target: { value: TYPED_NUMBER },
+  });
+  fireEvent.click(screen.getByRole('button', { name: /^Start chat with/ }));
+  const room = () => container.querySelector('.room-header');
+  await waitFor(() => assert.ok(room(), 'the new chat did not open'));
+  loseAnswers = true;
+  fireEvent.click(container.querySelector('.room-menu-trigger') as HTMLElement);
+  const menu = container.querySelector('.room-menu-popover') as HTMLElement;
+  fireEvent.click(within(menu).getByRole('button', { name: 'Delete chat' }));
+  await confirmDialog('Delete chat');
+  await screen.findByText('Could not delete the chat');
+  // The list is read again in vain, which empties it.
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await waitFor(() => assert.ok(!screen.queryByRole('button', { name: 'Retry' })));
+  await screen.findByRole('button', { name: 'Retry' });
+  await settle();
+  assert.ok(room(), 'the room closed on a list that was not read');
+
+  failChats = false;
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await waitFor(() => assert.ok(!room(), 'the empty room of the deleted chat stayed open'));
 });
 
 test('a busy confirmation dialog stays locked against Escape and double-click, and a late answer after session switch leaves the next confirmation enabled', async () => {
