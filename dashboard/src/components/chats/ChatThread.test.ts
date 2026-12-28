@@ -1037,6 +1037,23 @@ test('focus goes to the same message when its bubble is remounted under another 
   assert.equal(focusedMessage(), 'wamid.2');
 });
 
+// WhatsApp Web lists a message under the lid of its chat, and the row an older page brings has the number.
+test('focus goes to the same message when its bubble takes the id the message was stored under', () => {
+  const [a, b, c]: ChatMessageView[] = ['1', '2', '3'].map(n => ({
+    ...PROMPT,
+    id: `false_201@lid_${n}`,
+    waMessageId: `false_201@lid_${n}`,
+    metadata: undefined,
+  }));
+  const { container, rerenderWith } = renderThread('operator', [a, b, c]);
+  bubblesOf(container)[1].focus();
+  assert.equal(focusedMessage(), 'false_201@lid_2');
+
+  rerenderWith([a, b, c].map((m, at) => ({ ...m, id: `row-${at}`, waMessageId: `false_628@c.us_${at + 1}` })));
+
+  assert.equal(focusedMessage(), 'false_628@c.us_2');
+});
+
 // Firefox and WebKit leave the focused element active for a frame after it stopped being focusable, so
 // the check after the commit finds focus still on the revoked bubble (jsdom never clears it): it has to be
 // moved to a stop then, not left for the focusout that follows, which only forgets it.

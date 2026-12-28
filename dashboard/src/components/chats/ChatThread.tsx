@@ -36,6 +36,7 @@ import {
   buildMentionNameMap,
   getMediaSrc,
   inlineMediaToBlob,
+  isIdOf,
   isPictureBody,
   isRenderableMessage,
   resolveMentions,
@@ -282,8 +283,9 @@ function ChatThread({
       messagesContainerRef.current?.querySelectorAll<HTMLElement>('[data-roving-message]') ?? [],
     );
     // A bubble that left the document may be the same message under a new key (a refetch replaces the
-    // live copy of a message with its stored row): the WhatsApp id on its wrapper says so.
-    const byWa = (wa: string | null) => (wa ? stops.find(stop => waIdOf(stop) === wa) : undefined);
+    // live copy of a message with its stored row): the WhatsApp id on its wrapper says so. A row stored before
+    // WhatsApp moved the chat has the other form of that id.
+    const byWa = (wa: string | null) => (wa ? stops.find(stop => isIdOf(wa)(waIdOf(stop) ?? '')) : undefined);
     // The control alone may have gone (a link an edit removed, a media control swapped for its marker): the
     // message it belonged to is still a stop, and keeps the focus.
     const target =
