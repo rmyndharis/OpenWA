@@ -1,7 +1,7 @@
 // A press on the button of a message whose file the message list left out: a picture, a video or a voice note shows in
-// its bubble, a document is saved. When the media route answers 404, a key that may write has the gateway fetch the file
-// from WhatsApp first (POST on the same path). A fetch that is refused says why in the bubble, and only one that can
-// still succeed can be pressed again.
+// its bubble, a document is saved. When the media route answers 404, a key that may write has the gateway fetch the
+// file from WhatsApp first (POST on the same path). A fetch that is refused says why in the bubble, and only one that
+// can still succeed can be pressed again.
 import '../../test-helpers/register-hooks.ts';
 import { test, before, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -442,6 +442,16 @@ test('the keyboard stays on the button while the file is fetched, and on its mes
   assert.ok(document.activeElement?.matches('button.message-media-omitted'));
 
   stored(json(200, { mimetype: 'image/jpeg', fetched: true }));
+  await waitFor(() => assert.ok(container.querySelector('img.chat-image-media')));
+  assert.ok(document.activeElement?.matches('[data-roving-message]'), 'the focus fell to the page');
+});
+
+// Unlike a fetch, it changes nothing in the messages.
+test('the keyboard is on the message of a picture that the gateway held as well', async () => {
+  serve(file);
+  const container = renderThread(fromHistory('image'));
+  marker(container).focus();
+  rtl.fireEvent.click(marker(container));
   await waitFor(() => assert.ok(container.querySelector('img.chat-image-media')));
   assert.ok(document.activeElement?.matches('[data-roving-message]'), 'the focus fell to the page');
 });

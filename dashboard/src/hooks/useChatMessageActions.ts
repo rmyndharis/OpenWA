@@ -46,8 +46,8 @@ function setBoundedEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: num
 
 /**
  * What the presses on left out files came to. Kept by session and chat outside the thread, so that closing a chat
- * forgets neither a fetch that is running nor a refusal, and a picture that a press brought still shows when the chat is
- * opened again or its messages are read anew.
+ * forgets neither a fetch that is running nor a refusal, and a picture that a press brought still shows when the chat
+ * is opened again or its messages are read anew.
  */
 export function useMediaFetches(sessionId: string, chatId: string | undefined) {
   const [fetches, setFetches] = useState<ReadonlyMap<string, MediaFetchState>>(() => new Map());

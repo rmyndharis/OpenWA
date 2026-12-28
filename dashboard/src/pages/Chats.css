@@ -2979,7 +2979,8 @@
 
 /* Only a pointer that stays on the icon opens it. Opened at once, it lay over what a pointer passing the icon was on its
    way to, and the click sent a reaction. The keyboard opens it at once: a hidden emoji would lose the focus. So does a
-   press (ChatThread sets data-open), as Safari gives a pressed button no focus and takes it from the one that had it. */
+   press (ChatThread sets data-open), as Safari gives a pressed button no focus and takes it from the one that had
+   it. */
 .chats-page .reaction-trigger-wrapper:hover:not(:focus-within):not([data-open]) .reaction-quick-popover {
   animation: reactionPopoverReveal 1ms 250ms backwards;
 }
