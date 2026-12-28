@@ -1717,7 +1717,7 @@ export class WwebjsMessaging {
     if (!SERIALIZED_MESSAGE_ID.test(messageId)) throw new MessageNotFoundError(messageId, chatId);
     const since = navigationsSeen(this.host);
     const info = await this.withPage('getMessageReceipts', async () => {
-      const message = await this.findByEitherId(chatId, messageId, 'getMessageReceipts');
+      const { message } = await this.findByEitherId(chatId, messageId, 'getMessageReceipts');
       if (!message) throw this.notFound(since, messageId, chatId);
       // getInfo answers null for a received message, which would read as nobody having seen it.
       if (!message.fromMe) {
@@ -1751,19 +1751,6 @@ export class WwebjsMessaging {
   }
 
   /**
-   * Whether a message sits in the named chat (see {@link chatOf}). A 1:1 chat WhatsApp Web keeps under its `@lid` can
-   * be named by the contact's `@c.us`, so a name that differs is resolved through the chat WhatsApp Web opens for it.
-   */
-  private async isInChat(message: Message, chatId: string, context: string): Promise<boolean> {
-    const own = chatOf(message);
-    // A message that names no chat belongs to none; without this, a missing chat on both sides would compare equal.
-    if (!own) return false;
-    if (toNeutralJid(own) === toNeutralJid(chatId)) return true;
-    const chat = await openChat(this.host, context, chatId);
-    return chat?.id._serialized === own;
-  }
-
-  /**
    * One message with a file, found as for the receipts: by its full id, in everything WhatsApp Web holds, so an older
    * one than the writes reach is found too. It is described as the chat history describes it.
    */
@@ -1773,8 +1760,8 @@ export class WwebjsMessaging {
     if (!SERIALIZED_MESSAGE_ID.test(messageId)) throw new MessageNotFoundError(messageId, chatId);
     const context = 'findMessageMedia';
     const since = navigationsSeen(this.host);
-    const { found, message } = await this.withPage(context, async () => {
-      const found = await this.findByEitherId(chatId, messageId, context);
+    const { found, message, opened } = await this.withPage(context, async () => {
+      const { message: found, opened } = await this.findByEitherId(chatId, messageId, context);
       if (!found || found.type === MessageTypes.REVOKED) throw this.notFound(since, messageId, chatId);
       if (!found.hasMedia) throw noFileError(messageId);
       // Filed in the chat WhatsApp Web keeps it in, as the chat history does, whichever name of it was asked for.
@@ -1782,25 +1769,43 @@ export class WwebjsMessaging {
       message.media = declaredOnlyMedia(found);
       if (found.fromMe && found.ack !== undefined) message.deliveryStatus = wwebjsAckToDeliveryStatus(found.ack);
       if (await this.marksOwnAgent([found], since)) message.isAiGenerated = true;
-      return { found, message };
+      return { found, message, opened };
     });
-    // The row is read by the name the caller used, which finds it under the lid only through this pair.
-    if (parseWaId(chatId).kind === 'user' && message.chatId.endsWith('@lid')) {
+    // The row is read by the name the caller used, which finds it under the lid only through this pair. Not one that
+    // the message alone names: its number can be another contact's by now.
+    if (parseWaId(chatId).kind === 'user' && message.chatId.endsWith('@lid') && message.chatId === opened) {
       await this.reportLid(toNeutralJid(chatId), message.chatId);
     }
     return { message, download: () => this.downloadFound(found, message.chatId, messageId, since) };
   }
 
   /**
-   * A message of the chat by its id, or by the one it goes by now: a row stored before WhatsApp moved the chat to the
-   * contact's lid names it by the phone number.
+   * A message of the named chat by its id, or by the one it goes by now: a row stored before WhatsApp moved the chat to
+   * the contact's lid names it by the phone number. `opened` is the chat WhatsApp Web opens for the name, when it had to
+   * be asked: a contact it keeps under the lid can be named by the phone number.
+   *
+   * Its chat is the one its key names (see {@link chatOf}), and also the one its end names, where earlier versions
+   * stored it: the phone number of an older message, the account itself for a post it made in a channel on its phone,
+   * the caller for a call in a group. The end of a status is the status feed, so the chat of its author never finds it.
    */
-  private async findByEitherId(chatId: string, messageId: string, context: string): Promise<Message | undefined> {
+  private async findByEitherId(
+    chatId: string,
+    messageId: string,
+    context: string,
+  ): Promise<{ message?: Message; opened?: string }> {
+    const isAsked = (id: string | undefined): boolean => Boolean(id) && toNeutralJid(id!) === toNeutralJid(chatId);
     const message = await this.client().getMessageById(messageId);
-    if (message) return (await this.isInChat(message, chatId, context)) ? message : undefined;
-    const chat = await openChat(this.host, context, chatId);
-    const currentId = chat ? messageIdInChat(messageId, chat.id._serialized) : messageId;
-    return currentId === messageId ? undefined : ((await this.client().getMessageById(currentId)) ?? undefined);
+    const own = message && chatOf(message);
+    if (isAsked(own)) return { message };
+    const opened = (await openChat(this.host, context, chatId))?.id._serialized;
+    if (message) {
+      // A message that names no chat is in none, also when WhatsApp Web opens none for the name.
+      const inChat = Boolean(own) && (own === opened || isAsked(message.fromMe ? message.to : message.from));
+      return inChat ? { message, opened } : {};
+    }
+    const currentId = opened ? messageIdInChat(messageId, opened) : messageId;
+    if (currentId === messageId) return {};
+    return { message: (await this.client().getMessageById(currentId)) ?? undefined, opened };
   }
 
   /** The file of a message {@link findMessageMedia} found, or why there is none. `since` is where the lookup started. */

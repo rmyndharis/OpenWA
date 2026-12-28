@@ -205,12 +205,44 @@ describe('WwebjsMessaging.getMessageReceipts', () => {
       });
     });
 
-    it('stay a 404 when its key names another chat', async () => {
+    it('stay a 404 in a chat that neither its key nor its end names', async () => {
       const { id, message } = sentTo('11223344556677@lid');
       const { messaging } = makeMessaging({ [id]: message }, opened());
 
-      await expect(messaging.getMessageReceipts(phone, id)).rejects.toBeInstanceOf(MessageNotFoundError);
+      await expect(messaging.getMessageReceipts(lid, id)).rejects.toBeInstanceOf(MessageNotFoundError);
       expect(message.getInfo).not.toHaveBeenCalled();
+    });
+  });
+
+  // Earlier versions stored an own message in the chat its `to` names.
+  describe('of a message stored in the chat its end names', () => {
+    const phone = '628222222222@c.us';
+    const lid = '99887766554433@lid';
+    const account = '628000000000@c.us';
+    const channel = '120363000000000003@newsletter';
+    const kept = (chat: string, ends: { from: string; to: string }) => {
+      const id = `true_${chat}_END`;
+      return { id, message: { ...ownMessage(id, ends.to), ...ends, id: { _serialized: id, remote: chat } } };
+    };
+
+    it.each([
+      ['a post the account made in a channel on its phone', kept(channel, { from: channel, to: account }), account],
+      ['the copy of a list message sent from the phone', kept(lid, { from: account, to: phone }), phone],
+      ['an old message whose number opens another chat now', kept('1122@lid', { from: account, to: phone }), phone],
+    ])('are found by that chat for %s', async (_what, { id, message }, asked) => {
+      const { messaging } = makeMessaging(
+        { [id]: message },
+        jest.fn().mockResolvedValue({ id: { _serialized: asked } }),
+      );
+
+      await expect(messaging.getMessageReceipts(asked, id)).resolves.toMatchObject({ readRemaining: 1 });
+    });
+
+    it('are found by the phone number when WhatsApp Web opens no chat for it', async () => {
+      const { id, message } = kept(lid, { from: account, to: phone });
+      const { messaging } = makeMessaging({ [id]: message });
+
+      await expect(messaging.getMessageReceipts(phone, id)).resolves.toMatchObject({ readRemaining: 1 });
     });
   });
 

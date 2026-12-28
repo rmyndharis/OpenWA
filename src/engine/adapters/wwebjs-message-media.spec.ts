@@ -238,15 +238,52 @@ describe('finding one message for its file on whatsapp-web.js', () => {
       expect(found.message).toMatchObject({ id: message.id, chatId: LID, kind: 'individual', ...message.fields });
     });
 
-    it.each([
-      ['the lid', LID],
-      ['the phone number', CHAT],
-    ])('refuses one whose key names another chat, asked for by %s', async (_name, asked) => {
+    it('refuses one asked for by the lid of another chat', async () => {
       const message = received(OTHER_LID);
       const { adapter } = holding(message, OTHER_LID);
 
-      await expect(adapter.findMessageMedia(asked, message.id)).rejects.toBeInstanceOf(MessageNotFoundError);
+      await expect(adapter.findMessageMedia(LID, message.id)).rejects.toBeInstanceOf(MessageNotFoundError);
     });
+
+    // Where earlier versions stored it. The number can be another contact's by now, so nothing is learned from it.
+    it.each<[string, { id: { _serialized: string } } | undefined]>([
+      ['no chat', undefined],
+      ['the chat of another contact', { id: { _serialized: LID } }],
+    ])('finds one by the number it came from when WhatsApp Web opens %s for that', async (_what, opened) => {
+      const remember = jest.fn().mockResolvedValue(true);
+      const w = wire({ findPhoneForLid: () => Promise.resolve(null), remember });
+      w.client.getChatById.mockResolvedValue(opened as never);
+      const { id, fields } = received(OTHER_LID);
+      w.hold(id, { ...fields, id: { _serialized: id, remote: OTHER_LID } });
+
+      expect((await w.adapter.findMessageMedia(CHAT, id)).message).toMatchObject({ id, chatId: OTHER_LID });
+      expect(remember).not.toHaveBeenCalled();
+    });
+  });
+
+  it('finds a post the account made in a channel on its phone in the chat with itself, where it was stored', async () => {
+    const { adapter, hold } = wire();
+    const id = `true_${CHANNEL}_3EB0POST`;
+    hold(id, { fromMe: true, from: CHANNEL, to: OWN, id: { _serialized: id, remote: CHANNEL } });
+
+    expect((await adapter.findMessageMedia(OWN, id)).message).toMatchObject({ id, chatId: CHANNEL });
+  });
+
+  // The status feed is the end of a status, whoever posted it.
+  it('refuses a status asked for by the chat of its author, or by the chat of the account with itself', async () => {
+    const { adapter, hold } = wire();
+    const seen = `false_status@broadcast_3EB0SEEN_${CHAT}`;
+    const posted = `true_status@broadcast_3EB0POSTED_${OWN}`;
+    hold(seen, { from: 'status@broadcast', author: CHAT, id: { _serialized: seen, remote: 'status@broadcast' } });
+    hold(posted, {
+      fromMe: true,
+      from: OWN,
+      to: 'status@broadcast',
+      id: { _serialized: posted, remote: 'status@broadcast' },
+    });
+
+    await expect(adapter.findMessageMedia(CHAT, seen)).rejects.toBeInstanceOf(MessageNotFoundError);
+    await expect(adapter.findMessageMedia(OWN, posted)).rejects.toBeInstanceOf(MessageNotFoundError);
   });
 
   describe('in a chat named by phone number that WhatsApp Web keeps under the lid', () => {
