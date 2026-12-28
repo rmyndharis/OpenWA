@@ -709,11 +709,13 @@ export const byMessageId = (messageId: string): ((m: ChatMessageView) => boolean
 export const byMessageIdIn = (chatId: string, messageId: string): ((m: ChatMessageView) => boolean) =>
   SERIALIZED_MESSAGE_ID.exec(messageId)?.[2] === chatId ? byMessageId(messageId) : byExactId(messageId);
 
-/** Where a thread has the message an id names: the row under that very id, or else the one under its other form. */
-export function indexOfMessage(list: ChatMessageView[], messageId: string): number {
-  const exact = list.findIndex(byExactId(messageId));
-  return exact === -1 ? list.findIndex(byMessageId(messageId)) : exact;
-}
+/**
+ * The row of a thread an edit or a reaction of `messageId` changes. The gateway writes those to one row: where it holds
+ * one under each form of the id, to the row under that very id. The two can be on different pages, so this is asked of
+ * the whole thread and never of a page.
+ */
+export const byRowOf = (thread: ChatMessageView[], messageId: string): ((m: ChatMessageView) => boolean) =>
+  thread.filter(byMessageId(messageId)).length > 1 ? byExactId(messageId) : byMessageId(messageId);
 
 /**
  * Patch every row a WhatsApp identity names, leaving the array untouched when none match.
@@ -724,10 +726,10 @@ export function indexOfMessage(list: ChatMessageView[], messageId: string): numb
  */
 export function patchMatchingMessage(
   list: ChatMessageView[],
-  messageId: string,
+  message: string | ((m: ChatMessageView) => boolean),
   patch: (message: ChatMessageView) => ChatMessageView,
 ): ChatMessageView[] {
-  const isMatch = byMessageId(messageId);
+  const isMatch = typeof message === 'string' ? byMessageId(message) : message;
   let changed = false;
   const next = list.map(m => {
     if (!isMatch(m)) return m;
@@ -768,9 +770,10 @@ export function findRevokedIndex(list: ChatMessageView[], event: { id: string; r
 export function applyMessageEdit(
   list: ChatMessageView[],
   event: { messageId: string; body: string },
+  isEdited = byRowOf(list, event.messageId),
 ): ChatMessageView[] {
   if (!event.messageId) return list;
-  const idx = indexOfMessage(list, event.messageId);
+  const idx = list.findIndex(isEdited);
   if (idx === -1 || list[idx].type === 'revoked' || list[idx].body === event.body) return list;
   const next = list.slice();
   next[idx] = { ...next[idx], body: event.body, metadata: { ...next[idx].metadata, edited: true } };

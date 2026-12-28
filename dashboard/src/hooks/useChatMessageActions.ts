@@ -2,10 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { messageApi, sessionApi } from '../services/api';
-import { applyOwnReaction, patchMatchingMessage, toggleOwnReaction, type ChatMessageView } from '../utils/chatMessages';
+import {
+  applyOwnReaction,
+  byRowOf,
+  patchMatchingMessage,
+  toggleOwnReaction,
+  type ChatMessageView,
+} from '../utils/chatMessages';
 import { isUncertainSendOutcome, mintIdempotencyKey, shouldRetainRetryKey } from '../utils/composerSend';
 import { useToastActions } from './useToast';
-import { messagesQueryKey, updateCachedMessages } from './useChatMessages';
+import { flattenMessagePages, messagesQueryKey, updateCachedMessages, type MessagesData } from './useChatMessages';
 
 const MAX_BUTTON_RETRY_KEYS = 200;
 const MAX_TRACKED_BUTTON_PROMPTS = 500;
@@ -155,8 +161,10 @@ export function useChatMessageActions({
                   reactions: applyOwnReaction(m.metadata?.reactions, emojiToSend, sessionPhone),
                 },
               };
+        const cached = queryClient.getQueryData<MessagesData>(key);
+        const isReactedTo = byRowOf(cached ? flattenMessagePages(cached) : [], msgId);
         updateCachedMessages(queryClient, key, old => {
-          const patched = patchMatchingMessage(old, msgId, patchReaction);
+          const patched = patchMatchingMessage(old, isReactedTo, patchReaction);
           return patched === old && msg.id !== msgId ? patchMatchingMessage(old, msg.id, patchReaction) : patched;
         });
       } catch (err) {

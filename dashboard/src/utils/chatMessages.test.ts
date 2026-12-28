@@ -214,8 +214,8 @@ import {
   removeMessageById,
   byMessageId,
   byMessageIdIn,
+  byRowOf,
   findRevokedIndex,
-  indexOfMessage,
   patchMatchingMessage,
   applyMessageEdit,
   senderKey,
@@ -1444,16 +1444,21 @@ test('a message is found by the other form of its id in the chat that id names, 
   assert.equal(byMessageIdIn('628@c.us', 'true_148@lid_3EB0FE6C')(byNumber), false);
   assert.equal(byMessageIdIn('628@c.us', 'true_148@lid_3EB0FE6C')(byLid), true);
 
-  // The row under the very id is meant before the one under the other form, wherever it stands.
-  for (const list of [
+  // An edit goes to the row under the very id before the one under the other form, wherever the two stand.
+  const present = { messageId: 'true_148@lid_3EB0FE6C', body: 'new' };
+  for (const thread of [
     [byNumber, byLid],
     [byLid, byNumber],
   ]) {
-    assert.equal(list[indexOfMessage(list, 'true_148@lid_3EB0FE6C')], byLid);
-    assert.equal(list[indexOfMessage(list, 'true_628@c.us_3EB0FE6C')], byNumber);
+    assert.equal(thread.find(byRowOf(thread, 'true_148@lid_3EB0FE6C')), byLid);
+    assert.equal(thread.find(byRowOf(thread, 'true_628@c.us_3EB0FE6C')), byNumber);
+    assert.equal(applyMessageEdit(thread, present)[thread.indexOf(byNumber)], byNumber);
+    // Each on a page of its own.
+    assert.equal(applyMessageEdit([byLid], present, byRowOf(thread, present.messageId))[0].body, 'new');
+    assert.equal(applyMessageEdit([byNumber], present, byRowOf(thread, present.messageId))[0], byNumber);
   }
-  assert.equal(indexOfMessage([byNumber], 'true_148@lid_3EB0FE6C'), 0);
-  assert.equal(indexOfMessage([byNumber], 'true_148@lid_OTHER'), -1);
+  assert.equal(byRowOf([byNumber], 'true_148@lid_3EB0FE6C')(byNumber), true);
+  assert.equal(byRowOf([byNumber], 'true_148@lid_OTHER')(byNumber), false);
 });
 
 test('mergeChatMessages: a match by sender and time needs a known time, and an entry listed twice takes one row', () => {

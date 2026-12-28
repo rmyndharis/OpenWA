@@ -10,7 +10,7 @@ import {
   mergeDeliveryStatus,
   mergeReactionSnapshot,
   findRevokedIndex,
-  indexOfMessage,
+  byRowOf,
   patchMatchingMessage,
   byMessageId,
   isRenderableMessage,
@@ -426,9 +426,10 @@ export function useChatsRealtimeSync({
       //
       // The absent-vs-empty distinction on `reactions` is mergeReactionSnapshot's job; it is a named
       // function so the behaviour is covered by a test.
-      for (const [key] of cachedSessionThreads(queryClient, event.sessionId, [event.messageId])) {
+      for (const [key, thread] of cachedSessionThreads(queryClient, event.sessionId, [event.messageId])) {
+        const isReactedTo = byRowOf(thread, event.messageId);
         updateCachedMessages(queryClient, key, list =>
-          patchMatchingMessage(list, event.messageId, m =>
+          patchMatchingMessage(list, isReactedTo, m =>
             m.type === 'revoked'
               ? m
               : {
@@ -494,10 +495,11 @@ export function useChatsRealtimeSync({
       for (const [key, thread] of cachedSessionThreads(queryClient, event.sessionId, [event.messageId])) {
         // Position is asked of the merged thread, never of a page: pages carry only a fraction of
         // the chat each, so "is this the last message" is only ever answerable from the whole thing.
-        const editedIndex = indexOfMessage(thread, event.messageId);
+        const isEdited = byRowOf(thread, event.messageId);
+        const editedIndex = thread.findIndex(isEdited);
         if (editedIndex === -1 || thread[editedIndex].type === 'revoked') continue;
         matchedCachedMessage = true;
-        updateCachedMessages(queryClient, key, list => applyMessageEdit(list, event));
+        updateCachedMessages(queryClient, key, list => applyMessageEdit(list, event, isEdited));
 
         // Only editing the newest visible row changes the sidebar preview. Confirm the thread belongs to
         // the event chat before touching that summary.

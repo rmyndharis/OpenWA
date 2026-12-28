@@ -4756,27 +4756,86 @@ for (const [event, data] of changesOfACopy.slice(2)) {
 
 for (const numberFirst of [false, true]) {
   test(`changes of a message stored under both its ids, the older ${numberFirst ? 'above' : 'below'}`, async () => {
-    const { waitFor } = rtl;
+    const { fireEvent, waitFor, within } = rtl;
     listAnaAndBen();
     const { container } = renderChats();
     const present = copyIn(ANA);
-    const older = copyIn(ANAS_NUMBER, { status: 'read', timestamp: 1_700_000_000 + (numberFirst ? -1 : 1) });
+    const older = copyIn(ANAS_NUMBER, {
+      status: 'read',
+      timestamp: 1_700_000_000 + (numberFirst ? -1 : 1),
+      metadata: { reactions: { [ANA]: '❤️' } },
+    });
     const thread = await openWith(container, 'Ana', [present, older]);
-    const bubbleOf = (row: ChatMessage) => thread.querySelector(`[data-wa-message-id="${row.waMessageId}"]`);
-    const ticks = () => [present, older].map(row => bubbleOf(row)?.querySelector('.message-status-icon')?.classList[1]);
+    const bubbleOf = (row: ChatMessage) =>
+      thread.querySelector(`[data-wa-message-id="${row.waMessageId}"]`) as HTMLElement;
+    const ticks = () => [present, older].map(row => bubbleOf(row).querySelector('.message-status-icon')?.classList[1]);
+    const badges = () =>
+      [present, older].map(row => bubbleOf(row).querySelector('.message-reactions-badge')?.textContent);
     assert.deepEqual(ticks(), ['sent', 'read']);
     const change = { id: present.waMessageId, messageId: present.waMessageId, chatId: ANA };
 
     receiveEvent('message.ack', { ...change, status: 'delivered', ack: 2 });
     await waitFor(() => assert.deepEqual(ticks(), ['delivered', 'read']));
 
-    // The gateway changes the row under the id an edit names.
+    // The gateway changes the row under the id a reaction or an edit names.
+    receiveEvent('message.reaction', { ...change, reaction: '👍', senderId: ANA, reactions: { [ANA]: '👍' } });
+    await waitFor(() => assert.deepEqual(badges(), ['👍', '❤️']));
+    fireEvent.click(within(bubbleOf(present)).getByRole('button', { name: '😂' }));
+    await waitFor(() => assert.match(badges()[0] ?? '', /😂/));
+    assert.equal(badges()[1], '❤️');
+
     receiveEvent('message.edited', { ...change, body: 'our new offer', timestamp: 1 });
-    await waitFor(() => assert.ok(bubbleOf(present)?.textContent?.includes('our new offer')));
-    assert.ok(bubbleOf(older)?.textContent?.includes('our offer'));
+    await waitFor(() => assert.ok(bubbleOf(present).textContent?.includes('our new offer')));
+    assert.ok(bubbleOf(older).textContent?.includes('our offer'));
+    if (numberFirst) {
+      // The one the edit names is the newest of the chat then.
+      const listed = () => listRow(container, 'Ana').querySelector('.chat-item-snippet')?.textContent;
+      await waitFor(() => assert.equal(listed(), 'our new offer', 'the chat list keeps the old text'));
+    }
 
     receiveEvent('message.revoked', { ...DELETED, ...change });
     await waitFor(() => assert.equal(/our (new )?offer/.test(thread.textContent ?? ''), false, 'a text was left'));
+  });
+}
+
+test('a reaction or an edit of a message stored under both its ids reaches one row, each on its own page', async () => {
+  const { fireEvent, waitFor } = rtl;
+  const older = 'false_201@lid_3EB0LIST';
+  const present = `false_${CHAT_2.id}_3EB0LIST`;
+  olderPageExtra = [pagedRow(-1, { id: 'row-older', waMessageId: older, body: 'our offer' })];
+  const { container } = renderChats();
+  const thread = await openPagedChat(container);
+  const change = { id: present, messageId: present, chatId: CHAT_2.id, from: CHAT_2.id, to: 'me', type: 'text' };
+  receiveEvent('message.received', { ...change, body: 'our offer', fromMe: false, timestamp: 1_700_003_001 });
+  makeScrollable(thread, 0);
+  fireEvent.scroll(thread);
+  const bubbleOf = (id: string) => thread.querySelector(`[data-wa-message-id="${id}"]`);
+  await waitFor(() => assert.ok(bubbleOf(older) && bubbleOf(present)));
+  const before = bubbleOf(older)?.textContent;
+
+  receiveEvent('message.reaction', {
+    ...change,
+    reaction: '👍',
+    senderId: CHAT_2.id,
+    reactions: { [CHAT_2.id]: '👍' },
+  });
+  receiveEvent('message.edited', { ...change, body: 'our new offer' });
+  await waitFor(() => assert.ok(bubbleOf(present)?.textContent?.includes('our new offer')));
+  assert.ok(bubbleOf(present)?.querySelector('.message-reactions-badge'));
+  assert.equal(bubbleOf(older)?.textContent, before);
+});
+
+// whatsapp-web.js names a deletion by the id of its notice, and the message beside it when it still has that one.
+for (const [named, ids] of [
+  ['only beside the notice', { id: 'true_201@lid_NOTICE', revokedId: copyIn(ANA).waMessageId }],
+  ['only by the notice', { id: copyIn(ANA).waMessageId, revokedId: 'true_201@lid_ANOTHER' }],
+] as const) {
+  test(`a deletion clears the message it names ${named}`, async () => {
+    listAnaAndBen();
+    const { container } = renderChats();
+    const thread = await openWith(container, 'Ana', [copyIn(ANAS_NUMBER)]);
+    receiveEvent('message.revoked', { ...DELETED, ...ids, chatId: ANA });
+    await rtl.waitFor(() => assert.equal(thread.textContent?.includes('our offer'), false));
   });
 }
 
