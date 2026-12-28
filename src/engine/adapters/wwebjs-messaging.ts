@@ -1741,6 +1741,7 @@ export class WwebjsMessaging {
       const message = await this.describe(found, own, since, context);
       message.media = declaredOnlyMedia(found);
       if (found.fromMe && found.ack !== undefined) message.deliveryStatus = wwebjsAckToDeliveryStatus(found.ack);
+      if (await this.marksOwnAgent([found], since)) message.isAiGenerated = true;
       return { found, message };
     });
     // The row is read by the name the caller used, which finds it under the lid only through this pair.
@@ -1842,16 +1843,7 @@ export class WwebjsMessaging {
         .filter(msg => isListed(msg, this.host.logger))
         .sort((a, b) => a.timestamp - b.timestamp)
         .slice(-safeLimit);
-      // The own messages of a chat have one recipient, asked for only when one of them has the mark.
-      const marked = page.find(msg => msg.fromMe && hasAiMark(msg));
-      if (marked) {
-        try {
-          ownAgent = isMarkOfOwnAgent(await this.client().getContactById(marked.to));
-        } catch (error) {
-          if (error instanceof EngineNotReadyError || endsPageRead(this.host, error, since)) throw error;
-          this.host.logger.warn(`Failed to read the recipient of messages marked as AI: ${String(error)}`);
-        }
-      }
+      ownAgent = await this.marksOwnAgent(page, since);
       return page;
     });
     const results: IncomingMessage[] = [];
@@ -1914,6 +1906,22 @@ export class WwebjsMessaging {
       results.push(out);
     }
     return results.reverse();
+  }
+
+  /**
+   * Whether the mark on the own messages of a chat among `page` names the account's own AI agent. They have one
+   * recipient, asked for only when one of them has the mark.
+   */
+  private async marksOwnAgent(page: Message[], since: number): Promise<boolean> {
+    const marked = page.find(msg => msg.fromMe && hasAiMark(msg));
+    if (!marked) return false;
+    try {
+      return isMarkOfOwnAgent(await this.client().getContactById(marked.to));
+    } catch (error) {
+      if (error instanceof EngineNotReadyError || endsPageRead(this.host, error, since)) throw error;
+      this.host.logger.warn(`Failed to read the recipient of messages marked as AI: ${String(error)}`);
+      return false;
+    }
   }
 
   /**

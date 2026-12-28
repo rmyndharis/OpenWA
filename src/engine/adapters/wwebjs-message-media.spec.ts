@@ -125,6 +125,20 @@ describe('finding one message for its file on whatsapp-web.js', () => {
     expect(message).toMatchObject({ chatId: GROUP, isGroup: true, fromMe: true, deliveryStatus: 'read' });
   });
 
+  it('flags an own message the AI agent of the account wrote, by the contact it went to', async () => {
+    const { adapter, client, hold } = wire();
+    const id = `true_${CHAT}_3EB0OWN`;
+    hold(id, { fromMe: true, from: OWN, to: CHAT, _data: { mimetype: 'image/jpeg', size: 3, bizBotType: 'biz_1p' } });
+    const getContactById = jest.fn().mockResolvedValue({ isBusiness: false });
+    Object.assign(client, { getContactById });
+
+    expect((await adapter.findMessageMedia(CHAT, id)).message.isAiGenerated).toBe(true);
+    expect(getContactById.mock.calls).toEqual([[CHAT]]);
+
+    getContactById.mockResolvedValue({ isBusiness: true, businessProfile: { automatedType: '1p_partial' } });
+    expect((await adapter.findMessageMedia(CHAT, id)).message).not.toHaveProperty('isAiGenerated');
+  });
+
   it.each([
     ['one deleted for everyone', { type: 'revoked', hasMedia: false }, MessageNotFoundError],
     ['one of another chat', { from: GROUP }, MessageNotFoundError],
