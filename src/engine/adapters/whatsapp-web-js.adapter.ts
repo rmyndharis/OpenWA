@@ -6,6 +6,7 @@ import {
   EngineEventCallbacks,
   MessageResult,
   MediaInput,
+  FoundMessageMedia,
   IncomingMessage,
   InboundTicket,
   Contact,
@@ -54,6 +55,7 @@ import {
   downloadCappedMedia,
   isPageMediaDownloadTimeout,
   type PageMediaDownload,
+  type PageMediaUnavailable,
 } from './wwebjs-messaging';
 import { WwebjsContacts } from './wwebjs-contacts';
 import { WwebjsProfile } from './wwebjs-profile';
@@ -244,8 +246,8 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       // The raw answer, `@lid` included: the send resolver addresses a migrated contact by it, while the
       // public getNumberId reports the neutral phone id.
       getNumberId: number => this.contacts.lookupNumberId(number),
-      capInboundMediaFor: (msg, maxBytesOverride, ticket, endsRead) =>
-        this.capInboundMediaFor(msg, maxBytesOverride, ticket, endsRead),
+      capInboundMediaFor: (msg, maxBytesOverride, ticket, endsRead, onUnavailable) =>
+        this.capInboundMediaFor(msg, maxBytesOverride, ticket, endsRead, onUnavailable),
       config: this.config,
       getCallbacks: () => this.callbacks,
     };
@@ -326,13 +328,15 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
    * room first, and that slot is still held until the page download settles in case a WhatsApp Web
    * build ignores `signal` or a fallback resolve step stalls. A read that walks a page (history,
    * statuses) passes `endsRead`: a download failure it accepts, a page that died, is thrown for the
-   * read to answer, where live delivery emits the message with the marker.
+   * read to answer, where live delivery emits the message with the marker. A caller that has to say why
+   * no file came passes `onUnavailable`, told the exit the page took.
    */
   private async capInboundMediaFor(
     msg: Message,
     maxBytesOverride?: number,
     ticket?: InboundTicket,
     endsRead?: (error: unknown) => boolean,
+    onUnavailable?: (exit: PageMediaUnavailable) => void,
   ): Promise<IncomingMessage['media'] | undefined> {
     if (!isMediaDownloadEnabled()) {
       return declaredOnlyMedia(msg);
@@ -417,6 +421,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
           // The page answers an unavailable exit (or undefined if an unserialisable value came back) when
           // it has no media to hand over, so the warning names the exit instead of leaving a generic marker.
           if (!result || 'unavailable' in result) {
+            if (result) onUnavailable?.(result);
             recordOutcome('omitted_error');
             this.logger.warn('Inbound media download returned nothing; emitting the omitted marker', {
               msgId,
@@ -837,6 +842,10 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
 
   async getMessageReceipts(chatId: string, messageId: string): Promise<MessageReceipts> {
     return this.messaging.getMessageReceipts(chatPageId(chatId), messageId);
+  }
+
+  async findMessageMedia(chatId: string, messageId: string): Promise<FoundMessageMedia> {
+    return this.messaging.findMessageMedia(chatPageId(chatId), messageId);
   }
 
   // Labels (Phase 3) - WhatsApp Business only

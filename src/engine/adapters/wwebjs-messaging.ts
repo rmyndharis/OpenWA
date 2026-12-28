@@ -1,12 +1,14 @@
 import { MessageMedia, MessageTypes, type Client, type Message } from 'whatsapp-web.js';
 import {
   CustomLinkPreview,
+  FoundMessageMedia,
   IncomingMessage,
   LocationInput,
   ContactCard,
   DeliveryStatus,
   MediaInput,
   MessageContact,
+  MessageMediaFile,
   MessageReaction,
   MessageReceiptParticipant,
   MessageReceipts,
@@ -16,6 +18,7 @@ import {
 } from '../interfaces/whatsapp-engine.interface';
 import { MessageWithReactions, SerializedWid, readWid } from '../types/whatsapp-web-js.types';
 import { BadRequestException, ForbiddenException, NotImplementedException } from '@nestjs/common';
+import { MessageMediaGoneError } from '../../common/errors/message-media-gone.error';
 import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
@@ -26,6 +29,7 @@ import {
   canBePhoneNumber,
   chatKind,
   isChannelJid,
+  messageIdInChat,
   parseWaId,
   phoneDigits,
   rememberChatOfPage,
@@ -37,10 +41,13 @@ import {
 import {
   chatHistoryMediaBudgetBytes,
   coerceDeclaredSize,
+  downloadFailedError,
+  fileOverCapError,
   inboundMediaConcurrency,
   inboundMediaMaxBytes,
   ingestMediaBudgetBytes,
   isMediaDownloadEnabled,
+  noFileError,
 } from './inbound-media-cap';
 import { buildIncomingMessageBase, mapContactFields, wwebjsBody } from './message-mapper';
 import { buildVCard } from './vcard';
@@ -157,6 +164,19 @@ export interface PageMediaUnavailable {
   resolveSkipped?: 'busy';
   /** Milliseconds spent in the page. */
   elapsedMs: number;
+}
+
+/**
+ * Whether an exit of {@link downloadMediaInPage} proves that WhatsApp no longer has the file. That its server does not
+ * (`not_found`) says only that the address in the message expired. WhatsApp Web then has the phone upload the file
+ * again, and keeps the stage at `ERROR_MISSING` once the phone answered that it has no copy; at any other stage nobody
+ * was asked, or nobody answered. A channel post has no phone to ask, so its expired address is final.
+ */
+export function isFileGone(exit: PageMediaUnavailable, chatId: string): boolean {
+  return (
+    exit.unavailable === 'not_found' &&
+    (isChannelJid(chatId) || (exit.stageAfterResolve ?? exit.stageAtEntry) === 'ERROR_MISSING')
+  );
 }
 
 /** A media download as {@link downloadMediaInPage} returns it: `data` is empty when the payload was over the cap. */
@@ -912,7 +932,7 @@ export class WwebjsMessaging {
         // Touch recency so active recipients stay in the cache without extending the resolution TTL.
         this.resolvedSendIds.delete(chatId);
         this.resolvedSendIds.set(chatId, cached);
-        if (this.unreportedLids.delete(chatId)) this.reportLid(chatId, cached.id);
+        if (this.unreportedLids.delete(chatId)) void this.reportLid(chatId, cached.id);
         return { id: cached.id, answered: true };
       }
     }
@@ -920,7 +940,7 @@ export class WwebjsMessaging {
       const wid = await this.host.getNumberId(chatId);
       if (wid) {
         this.rememberResolvedSendId(chatId, wid);
-        if (wid.endsWith('@lid')) this.reportLid(chatId, wid);
+        if (wid.endsWith('@lid')) void this.reportLid(chatId, wid);
         return { id: wid, answered: true };
       }
       if (cached && this.resolvedSendIds.get(chatId) === cached) {
@@ -982,22 +1002,23 @@ export class WwebjsMessaging {
 
   /**
    * Persist a learned phone -> lid so the message read-path (resolveJidCandidates) can bridge this contact's
-   * `@c.us` and `@lid` rows on a pure whatsapp-web.js deployment (#583 R3). Fire-and-forget: resolution (and
-   * the send) must never block/fail on the write. A write the store reports failed (it resolves false, or
-   * rejects) is marked for the next send, unless a newer resolution has replaced this one meanwhile.
+   * `@c.us` and `@lid` rows on a pure whatsapp-web.js deployment (#583 R3). Never rejects, and a send does not
+   * wait for it: resolution (and the send) must never block/fail on the write. A write the store reports failed
+   * (it resolves false, or rejects) is marked for the next send, unless a newer resolution has replaced this one
+   * meanwhile.
    *
    * WhatsApp said these digits reach the lid, not that they are the phone it holds for it: a lid already reported
    * with other digits (the number as WhatsApp holds it, by another source) keeps them, so a send to another
    * spelling does not take the lid's chat away from a key scoped to that number.
    */
-  private reportLid(chatId: string, wid: string): void {
+  private async reportLid(chatId: string, wid: string): Promise<void> {
     const store = this.host.config.lidMappingStore;
     if (!store) return;
     const failed = (): void => {
       if (this.resolvedSendIds.get(chatId)?.id === wid) this.unreportedLids.add(chatId);
     };
     const phone = userPart(chatId);
-    void Promise.resolve(store.findPhoneForLid?.(wid))
+    await Promise.resolve(store.findPhoneForLid?.(wid))
       .then(reported =>
         reported && reported !== phone ? true : store.remember(userPart(wid), phone, this.host.config.sessionId),
       )
@@ -1653,7 +1674,9 @@ export class WwebjsMessaging {
     const since = navigationsSeen(this.host);
     const info = await this.withPage('getMessageReceipts', async () => {
       const message = await this.client().getMessageById(messageId);
-      if (!message || !(await this.isInChat(message, chatId))) throw this.notFound(since, messageId, chatId);
+      if (!message || !(await this.isInChat(message, chatId, 'getMessageReceipts'))) {
+        throw this.notFound(since, messageId, chatId);
+      }
       // getInfo answers null for a received message, which would read as nobody having seen it.
       if (!message.fromMe) {
         throw new EngineRefusedError(
@@ -1690,13 +1713,91 @@ export class WwebjsMessaging {
    * buildIncomingMessageBase reads it. A 1:1 chat WhatsApp Web keeps under its `@lid` can be named by the
    * contact's `@c.us`, so a name that differs is resolved through the chat WhatsApp Web opens for it.
    */
-  private async isInChat(message: Message, chatId: string): Promise<boolean> {
+  private async isInChat(message: Message, chatId: string, context: string): Promise<boolean> {
     const own = message.fromMe ? message.to : message.from;
     // A message that names no chat belongs to none; without this, a missing chat on both sides would compare equal.
     if (!own) return false;
     if (toNeutralJid(own) === toNeutralJid(chatId)) return true;
-    const chat = await openChat(this.host, 'getMessageReceipts', chatId);
+    const chat = await openChat(this.host, context, chatId);
     return chat?.id._serialized === own;
+  }
+
+  /**
+   * One message with a file, found as for the receipts: by its full id, in everything WhatsApp Web holds, so an older
+   * one than the writes reach is found too. It is described as the chat history describes it.
+   */
+  async findMessageMedia(chatId: string, messageId: string): Promise<FoundMessageMedia> {
+    this.host.ensureReady();
+    // As for the receipts: no message has an id of another shape, and the page answers one with an unnamed error.
+    if (!SERIALIZED_MESSAGE_ID.test(messageId)) throw new MessageNotFoundError(messageId, chatId);
+    const context = 'findMessageMedia';
+    const since = navigationsSeen(this.host);
+    const { found, message } = await this.withPage(context, async () => {
+      const found = await this.findByEitherId(chatId, messageId, context);
+      if (!found || found.type === MessageTypes.REVOKED) throw this.notFound(since, messageId, chatId);
+      if (!found.hasMedia) throw noFileError(messageId);
+      // Filed as a live message is: in the chat WhatsApp Web keeps it in, whichever form of it was named.
+      const own = found.fromMe ? found.to : found.from;
+      const message = await this.describe(found, own, since, context);
+      message.media = declaredOnlyMedia(found);
+      if (found.fromMe && found.ack !== undefined) message.deliveryStatus = wwebjsAckToDeliveryStatus(found.ack);
+      return { found, message };
+    });
+    // The row is read by the name the caller used, which finds it under the lid only through this pair.
+    if (parseWaId(chatId).kind === 'user' && message.chatId.endsWith('@lid')) {
+      await this.reportLid(toNeutralJid(chatId), message.chatId);
+    }
+    return { message, download: () => this.downloadFound(found, message.chatId, messageId, since) };
+  }
+
+  /**
+   * A message of the chat by its id, or by the one it goes by now: a row stored before WhatsApp moved the chat to the
+   * contact's lid names it by the phone number.
+   */
+  private async findByEitherId(chatId: string, messageId: string, context: string): Promise<Message | undefined> {
+    const message = await this.client().getMessageById(messageId);
+    if (message) return (await this.isInChat(message, chatId, context)) ? message : undefined;
+    const chat = await openChat(this.host, context, chatId);
+    const currentId = chat ? messageIdInChat(messageId, chat.id._serialized) : messageId;
+    return currentId === messageId ? undefined : ((await this.client().getMessageById(currentId)) ?? undefined);
+  }
+
+  /** The file of a message {@link findMessageMedia} found, or why there is none. `since` is where the lookup started. */
+  private async downloadFound(
+    found: Message,
+    chatId: string,
+    messageId: string,
+    since: number,
+  ): Promise<MessageMediaFile> {
+    this.host.ensureReady();
+    let exit: PageMediaUnavailable | undefined;
+    let media: IncomingMessage['media'];
+    try {
+      media = await this.host.capInboundMediaFor(
+        found,
+        undefined,
+        undefined,
+        error => endsPageRead(this.host, error, since),
+        unavailable => (exit = unavailable),
+      );
+    } catch (error) {
+      rethrowIfNavigation(this.host, error, since);
+      this.host.reportIfPageTransportError(error, 'findMessageMedia');
+      throw new EngineTransportError('Transport died during findMessageMedia');
+    }
+    if (media?.data) return { mimetype: media.mimetype, filename: media.filename, data: media.data };
+    if ((media?.sizeBytes ?? 0) > inboundMediaMaxBytes()) throw fileOverCapError(messageId);
+    // A page that reloaded, or a session that stopped, leaves no file either and says nothing of the message.
+    throwIfNavigatedSince(this.host, since);
+    this.host.ensureReady();
+    if (exit?.unavailable === 'no_message') throw new MessageNotFoundError(messageId, chatId);
+    if (exit?.unavailable === 'no_media_data') throw noFileError(messageId);
+    if (exit && isFileGone(exit, chatId)) throw new MessageMediaGoneError(messageId);
+    throw exit?.unavailable === 'reuploading' || exit?.unavailable === 'not_found'
+      ? new EngineTransportError(
+          `The phone has not uploaded the file of message ${messageId} again yet; ask again later`,
+        )
+      : downloadFailedError(messageId);
   }
 
   async getChatHistory(
@@ -1769,86 +1870,7 @@ export class WwebjsMessaging {
       if (signal?.aborted) {
         break;
       }
-      // Reuse the shared mapper so history messages carry the same author/contact
-      // enrichment as live incoming messages (#223). The mapper defaults chatId to
-      // msg.from, which is wrong here (history includes fromMe messages whose `from`
-      // is our own number), so override it to the requested chat and recompute the
-      // chatId-derived flags (isGroup, isStatusBroadcast, kind) from the real chat.
-      const out = buildIncomingMessageBase(msg);
-      if (msg.type === MessageTypes.REVOKED) {
-        // WhatsApp Web lists a deleted message under the id of the delete notice, not the id the message
-        // had, so a consumer holding the original could not match the two. The notice names the original
-        // in `protocolMessageKey`; report that id, and keep the entry's own when the key is absent.
-        const originalKey = (msg as unknown as { protocolMessageKey?: SerializedWid | string }).protocolMessageKey;
-        const originalId = readWid(originalKey);
-        if (originalId) {
-          out.id = originalId;
-        }
-      }
-      out.chatId = chatId;
-      out.isGroup = chatId.endsWith('@g.us');
-      out.isStatusBroadcast = chatId === 'status@broadcast';
-      out.kind = chatKind(chatId);
-      // buildIncomingMessageBase only fills `contact` from the raw payload's synchronous
-      // notifyName, which is frequently absent on a history-fetched message object (unlike a
-      // freshly delivered one). Without this, a group participant not in the account's own
-      // contacts (author-only, no saved name) shows no sender label at all in the chat view,
-      // even though the live `message` event handler resolves one via getContact() for the
-      // exact same message. Mirror that here so history and live rendering agree.
-      const senderId = msg.author || msg.from;
-      if (!senderContacts.has(senderId)) {
-        let resolved: MessageContact | undefined;
-        try {
-          // An own message can carry a device of the account as its author (`<lid>:<n>@lid`), and
-          // whatsapp-web.js throws on the contact of a device id: look up the account itself.
-          const contact = await (parseWaId(senderId).device
-            ? this.client().getContactById(toNeutralJid(senderId))
-            : msg.getContact());
-          if (contact) resolved = mapContactFields(contact, process.env.WEBHOOK_CONTACT_DETAILS === 'true');
-        } catch (error) {
-          // The client of the account lookup is read through the readiness check: a session that stopped is the 409.
-          if (error instanceof EngineNotReadyError) throw error;
-          rethrowIfNavigation(this.host, error, since);
-          if (this.host.isPageTransportError(error)) {
-            this.host.reportIfPageTransportError(error, 'getChatHistory');
-            throw new EngineTransportError('Transport died during getChatHistory');
-          }
-          this.host.logger.warn(
-            `Failed to resolve contact for history message ${msg.id._serialized}: ${String(error)}`,
-          );
-        }
-        senderContacts.set(senderId, resolved);
-      }
-      const merged = { ...out.contact, ...senderContacts.get(senderId) };
-      if (Object.keys(merged).length > 0) {
-        out.contact = merged;
-      }
-      const call = extractWwebjsCall(msg);
-      if (call) out.call = call;
-      // Mirror the live handler's location + quoted-message enrichment so history renders identically —
-      // buildIncomingMessageBase sets type='location' but no coordinates, and never resolves quotes.
-      if (msg.type === MessageTypes.LOCATION && msg.location) {
-        out.location = {
-          latitude: Number(msg.location.latitude),
-          longitude: Number(msg.location.longitude),
-          description: msg.location.description || undefined,
-          address: msg.location.address || undefined,
-          url: msg.location.url || undefined,
-        };
-      }
-      if (msg.hasQuotedMsg) {
-        try {
-          const quoted = await msg.getQuotedMessage();
-          out.quotedMessage = { id: quoted.id._serialized, body: wwebjsBody(quoted) };
-        } catch (error) {
-          rethrowIfNavigation(this.host, error, since);
-          if (this.host.isPageTransportError(error)) {
-            this.host.reportIfPageTransportError(error, 'getChatHistory');
-            throw new EngineTransportError('Transport died during getChatHistory');
-          }
-          this.host.logger.warn(`Failed to resolve quoted message for ${msg.id._serialized}: ${String(error)}`);
-        }
-      }
+      const out = await this.describe(msg, chatId, since, 'getChatHistory', senderContacts);
       if (includeMedia && msg.hasMedia) {
         if (mediaBudget <= 0) {
           out.media = declaredOnlyMedia(msg);
@@ -1879,6 +1901,99 @@ export class WwebjsMessaging {
       results.push(out);
     }
     return results.reverse();
+  }
+
+  /**
+   * A message read from the page, as the chat history lists it: in the chat it was asked for, with the contact of its
+   * sender and the call, the location and the quote a live message carries. `senderContacts` keeps the contacts resolved
+   * so far.
+   */
+  private async describe(
+    msg: Message,
+    chatId: string,
+    since: number,
+    context: string,
+    senderContacts = new Map<string, MessageContact | undefined>(),
+  ): Promise<IncomingMessage> {
+    // Reuse the shared mapper so history messages carry the same author/contact
+    // enrichment as live incoming messages (#223). The mapper defaults chatId to
+    // msg.from, which is wrong here (history includes fromMe messages whose `from`
+    // is our own number), so override it to the requested chat and recompute the
+    // chatId-derived flags (isGroup, isStatusBroadcast, kind) from the real chat.
+    const out = buildIncomingMessageBase(msg);
+    if (msg.type === MessageTypes.REVOKED) {
+      // WhatsApp Web lists a deleted message under the id of the delete notice, not the id the message
+      // had, so a consumer holding the original could not match the two. The notice names the original
+      // in `protocolMessageKey`; report that id, and keep the entry's own when the key is absent.
+      const originalKey = (msg as unknown as { protocolMessageKey?: SerializedWid | string }).protocolMessageKey;
+      const originalId = readWid(originalKey);
+      if (originalId) {
+        out.id = originalId;
+      }
+    }
+    out.chatId = chatId;
+    out.isGroup = chatId.endsWith('@g.us');
+    out.isStatusBroadcast = chatId === 'status@broadcast';
+    out.kind = chatKind(chatId);
+    // buildIncomingMessageBase only fills `contact` from the raw payload's synchronous
+    // notifyName, which is frequently absent on a history-fetched message object (unlike a
+    // freshly delivered one). Without this, a group participant not in the account's own
+    // contacts (author-only, no saved name) shows no sender label at all in the chat view,
+    // even though the live `message` event handler resolves one via getContact() for the
+    // exact same message. Mirror that here so history and live rendering agree.
+    const senderId = msg.author || msg.from;
+    if (!senderContacts.has(senderId)) {
+      let resolved: MessageContact | undefined;
+      try {
+        // An own message can carry a device of the account as its author (`<lid>:<n>@lid`), and
+        // whatsapp-web.js throws on the contact of a device id: look up the account itself.
+        const contact = await (parseWaId(senderId).device
+          ? this.client().getContactById(toNeutralJid(senderId))
+          : msg.getContact());
+        if (contact) resolved = mapContactFields(contact, process.env.WEBHOOK_CONTACT_DETAILS === 'true');
+      } catch (error) {
+        // The client of the account lookup is read through the readiness check: a session that stopped is the 409.
+        if (error instanceof EngineNotReadyError) throw error;
+        rethrowIfNavigation(this.host, error, since);
+        if (this.host.isPageTransportError(error)) {
+          this.host.reportIfPageTransportError(error, context);
+          throw new EngineTransportError(`Transport died during ${context}`);
+        }
+        this.host.logger.warn(`Failed to resolve contact for history message ${msg.id._serialized}: ${String(error)}`);
+      }
+      senderContacts.set(senderId, resolved);
+    }
+    const merged = { ...out.contact, ...senderContacts.get(senderId) };
+    if (Object.keys(merged).length > 0) {
+      out.contact = merged;
+    }
+    const call = extractWwebjsCall(msg);
+    if (call) out.call = call;
+    // Mirror the live handler's location + quoted-message enrichment so history renders identically —
+    // buildIncomingMessageBase sets type='location' but no coordinates, and never resolves quotes.
+    if (msg.type === MessageTypes.LOCATION && msg.location) {
+      out.location = {
+        latitude: Number(msg.location.latitude),
+        longitude: Number(msg.location.longitude),
+        description: msg.location.description || undefined,
+        address: msg.location.address || undefined,
+        url: msg.location.url || undefined,
+      };
+    }
+    if (msg.hasQuotedMsg) {
+      try {
+        const quoted = await msg.getQuotedMessage();
+        out.quotedMessage = { id: quoted.id._serialized, body: wwebjsBody(quoted) };
+      } catch (error) {
+        rethrowIfNavigation(this.host, error, since);
+        if (this.host.isPageTransportError(error)) {
+          this.host.reportIfPageTransportError(error, context);
+          throw new EngineTransportError(`Transport died during ${context}`);
+        }
+        this.host.logger.warn(`Failed to resolve quoted message for ${msg.id._serialized}: ${String(error)}`);
+      }
+    }
+    return out;
   }
 
   /**

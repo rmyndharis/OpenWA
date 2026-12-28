@@ -141,6 +141,7 @@ describe('quoting a Baileys message the moment it is announced', () => {
     const messaging = new BaileysMessaging({
       ...host,
       mapMessage: (...a: Parameters<BaileysEvents['mapMessage']>) => events.mapMessage(...a),
+      downloadFile: (...a: Parameters<BaileysEvents['downloadFile']>) => events.downloadFile(...a),
       wasDeletedForEveryone: (id: string) => events.wasDeletedForEveryone(id),
       markDeletedForEveryone: (id: string) => events.markDeletedForEveryone(id),
       pendingEditOf: (id: string, key: WAMessage['key']) => events.pendingEditOf(id, key),

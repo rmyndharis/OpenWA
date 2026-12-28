@@ -75,6 +75,7 @@ function makeHost(getSock: () => FakeSock | null): BaileysMessagingHost {
     recordLidMapping: () => undefined,
     getOnMessageCreate: () => undefined,
     mapMessage: jest.fn(),
+    downloadFile: jest.fn(),
   };
 }
 

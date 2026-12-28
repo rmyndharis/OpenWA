@@ -129,6 +129,7 @@ describe('a Baileys send to a phone id that goes out to the lid of the contact',
       pendingEditOf: () => undefined,
       getOnMessageCreate: () => undefined,
       mapMessage: jest.fn(),
+      downloadFile: jest.fn(),
     };
     return new BaileysMessaging(host, queryBudgetMs);
   };

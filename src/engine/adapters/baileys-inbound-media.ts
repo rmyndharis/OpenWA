@@ -1,7 +1,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { WAMessage } from '@whiskeysockets/baileys';
-import type { InboundTicket, IncomingMessage } from '../interfaces/whatsapp-engine.interface';
+import { MessageMediaGoneError } from '../../common/errors/message-media-gone.error';
+import type { InboundTicket, IncomingMessage, MessageMediaFile } from '../interfaces/whatsapp-engine.interface';
 import {
   buildIncomingMessageFromBaileys,
   contentTypeOf,
@@ -24,6 +25,8 @@ import { toUnixSeconds } from './baileys-history';
 import {
   capInboundMedia,
   coerceDeclaredSize,
+  downloadFailedError,
+  fileOverCapError,
   inboundMediaMaxBytes,
   inboundMediaTimeoutMs,
   isDroppedEphemeral,
@@ -359,6 +362,7 @@ export class BaileysInboundMedia {
   private async downloadInboundMediaCapped(
     msg: WAMessage,
     maxBytes: number,
+    timeoutMs = inboundMediaTimeoutMs(),
   ): Promise<Buffer | { overflowBytes: number } | null> {
     // Hold the stream handle in the outer scope so the timeout can destroy it. A genuine
     // download/read error still rejects (propagating to the caller's catch as before).
@@ -524,12 +528,47 @@ export class BaileysInboundMedia {
     // A slow/trickling sender never trips the byte cap, so without a deadline it pins a concurrency
     // slot (and, on Baileys, the whole inbound handler) indefinitely. On timeout, abort the signal
     // before destroying the stream so pre-header fetches and pending re-uploads cancel immediately.
-    return withInboundDownloadTimeout(download, inboundMediaTimeoutMs(), () => {
+    return withInboundDownloadTimeout(download, timeoutMs, () => {
       timedOut = true;
       abort.abort(new Error('inbound media download timed out'));
       stream?.destroy?.();
       releaseSlot();
     });
+  }
+
+  /**
+   * The file of a message the session keeps, fetched because it was asked for, or an error that says why there is
+   * none, where {@link resolveInboundMedia} answers the omitted marker. The wait for a download slot counts toward the
+   * deadline, and a download whose turn comes after it is not started, as nobody is left to read it. `declared` is the
+   * marker of the message (see {@link mapMessage}): what the sender said of the file.
+   */
+  async downloadFile(msg: WAMessage, declared: IncomingMessage['media']): Promise<MessageMediaFile> {
+    const messageId = msg.key.id ?? '';
+    const maxBytes = inboundMediaMaxBytes();
+    if ((declared?.sizeBytes ?? 0) > maxBytes) throw fileOverCapError(messageId);
+    const timeoutMs = inboundMediaTimeoutMs();
+    const deadline = Date.now() + timeoutMs;
+    let file: Awaited<ReturnType<BaileysInboundMedia['downloadInboundMediaCapped']>>;
+    try {
+      file = await withInboundDownloadTimeout(
+        this.host.inboundLimiter.run(async () => {
+          const left = deadline - Date.now();
+          return left > 0 ? this.downloadInboundMediaCapped(msg, maxBytes, left) : null;
+        }),
+        timeoutMs,
+      );
+    } catch (error) {
+      // Still expired after the one request to upload it again: the phone has no copy, or a channel has no phone to ask.
+      if (isExpiredMediaAddress(error)) throw new MessageMediaGoneError(messageId);
+      this.host.logger.warn('Download of the file of a stored message failed', {
+        msgId: messageId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw downloadFailedError(messageId);
+    }
+    if (file && !Buffer.isBuffer(file)) throw fileOverCapError(messageId);
+    if (!file?.length) throw downloadFailedError(messageId);
+    return { mimetype: declared?.mimetype ?? '', filename: declared?.filename, data: file.toString('base64') };
   }
 
   /**

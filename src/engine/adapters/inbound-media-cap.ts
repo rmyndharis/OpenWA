@@ -1,4 +1,6 @@
+import { BadRequestException, PayloadTooLargeException } from '@nestjs/common';
 import type { InboundTicket, IncomingMessage } from '../interfaces/whatsapp-engine.interface';
+import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { resolvePositiveIntEnv } from '../../common/utils/env-int';
 import { MAX_TIMER_MS } from '../../common/services/shutdown-budget';
@@ -226,6 +228,25 @@ export function capInboundMedia(args: {
     return { mimetype: args.mimetype, filename: args.filename, omitted: true, sizeBytes: args.sizeBytes };
   }
   return { mimetype: args.mimetype, filename: args.filename, data: args.toBase64() };
+}
+
+/** The 400 of a file asked for on a message that has none. */
+export function noFileError(messageId: string): BadRequestException {
+  return new BadRequestException(`Message ${messageId} has no file`);
+}
+
+/** The 413 of a file asked for by its message that is over the cap. */
+export function fileOverCapError(messageId: string): PayloadTooLargeException {
+  return new PayloadTooLargeException(
+    `The file of message ${messageId} is over MEDIA_DOWNLOAD_MAX_BYTES (${inboundMediaMaxBytes()} bytes)`,
+  );
+}
+
+/** The 503 of a file asked for by its message whose download brought nothing and proved nothing. */
+export function downloadFailedError(messageId: string): EngineTransportError {
+  return new EngineTransportError(
+    `The download of the file of message ${messageId} failed or passed MEDIA_DOWNLOAD_TIMEOUT_MS; ask again`,
+  );
 }
 
 const NO_ROOM: InboundTicket = {

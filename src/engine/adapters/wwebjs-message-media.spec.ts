@@ -1,0 +1,335 @@
+import { EventEmitter } from 'events';
+import { BadRequestException, HttpException, PayloadTooLargeException } from '@nestjs/common';
+import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
+import { WwebjsLifecycle } from './wwebjs-lifecycle';
+import { downloadMediaInPage, type PageMediaUnavailable } from './wwebjs-messaging';
+import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
+import type { LidMappingStore } from '../identity/lid-mapping-store.service';
+import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
+import { EngineTransportError } from '../../common/errors/engine-transport.error';
+import { MessageMediaGoneError } from '../../common/errors/message-media-gone.error';
+import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
+
+/**
+ * One message, asked for by its id, for its file. The lookup reads everything WhatsApp Web holds (Client.getMessageById),
+ * not the window the writes search, as older messages are the point of it. Runs over the real adapter: only the client
+ * and the page's answer to the download are stood in for.
+ */
+const OWN = '628000000001@c.us';
+const CHAT = '628111111111@c.us';
+const LID = '99887766554433@lid';
+const GROUP = '120363000000000001@g.us';
+const CHANNEL = '120363000000000009@newsletter';
+const IN = `false_${CHAT}_3EB0OLD`;
+const FILE = { mimetype: 'image/jpeg', filename: 'a.jpg', data: 'QUJD', sizeBytes: 3 };
+
+type Page = { evaluate: jest.Mock } & EventEmitter;
+
+function photo(id: string, page: Page, fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: { _serialized: id },
+    client: { pupPage: page },
+    type: 'image',
+    hasMedia: true,
+    fromMe: false,
+    from: CHAT,
+    to: OWN,
+    body: 'a caption',
+    timestamp: 1_700_000_000,
+    ack: 1,
+    getContact: jest.fn().mockResolvedValue({ name: 'Ann', pushname: 'Ann' }),
+    _data: { mimetype: 'image/jpeg', size: 3 },
+    ...fields,
+  };
+}
+
+function wire(lidMappingStore?: Partial<LidMappingStore>) {
+  const adapter = new WhatsAppWebJsAdapter({
+    sessionId: 's1',
+    sessionDataPath: './data/sessions',
+    ...(lidMappingStore ? { lidMappingStore: lidMappingStore as LidMappingStore } : {}),
+  });
+  const page: Page = Object.assign(new EventEmitter(), { evaluate: jest.fn().mockResolvedValue(FILE) });
+  const held: Record<string, unknown> = {};
+  const client = Object.assign(new EventEmitter(), {
+    info: { wid: { _serialized: OWN, user: '628000000001' } },
+    pupBrowser: new EventEmitter(),
+    pupPage: page,
+    getMessageById: jest.fn((id: string) => Promise.resolve(held[id])),
+    getChatById: jest.fn((id: string) => Promise.resolve({ id: { _serialized: id }, fetchMessages: jest.fn() })),
+  });
+  (adapter as unknown as { client: unknown }).client = client;
+  (adapter as unknown as { callbacks: unknown }).callbacks = {};
+  const setStatus = (status: EngineStatus): void => {
+    (adapter as unknown as { status: EngineStatus }).status = status;
+  };
+  setStatus(EngineStatus.READY);
+  const lifecycle = (adapter as unknown as { lifecycle: WwebjsLifecycle }).lifecycle;
+  lifecycle.attachPuppeteerLifecycleListeners();
+  const navigate = (): void => void page.emit('framenavigated', { url: () => 'https://web.whatsapp.com/' });
+  const hold = (id: string, fields?: Record<string, unknown>) => (held[id] = photo(id, page, fields));
+  return { adapter, client, page, held, hold, setStatus, navigate, lifecycle };
+}
+
+const failureOf = async (asked: Promise<unknown>): Promise<HttpException> => {
+  const error = await asked.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(error).toBeInstanceOf(HttpException);
+  return error as HttpException;
+};
+
+beforeEach(() => {
+  jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+});
+afterEach(() => {
+  jest.restoreAllMocks();
+  delete process.env.MEDIA_DOWNLOAD_MAX_BYTES;
+  delete process.env.MEDIA_DOWNLOAD_TIMEOUT_MS;
+});
+
+describe('finding one message for its file on whatsapp-web.js', () => {
+  it('finds it by its id alone, described as a live message and with nothing downloaded', async () => {
+    const { adapter, client, page, hold } = wire();
+    hold(IN);
+
+    const { message } = await adapter.findMessageMedia(CHAT, IN);
+
+    expect(message).toMatchObject({
+      id: IN,
+      chatId: CHAT,
+      from: CHAT,
+      to: OWN,
+      fromMe: false,
+      type: 'image',
+      body: 'a caption',
+      timestamp: 1_700_000_000,
+      contact: { name: 'Ann' },
+      media: { mimetype: 'image/jpeg', omitted: true, sizeBytes: 3 },
+    });
+    expect(message.media).not.toHaveProperty('data');
+    expect(message.deliveryStatus).toBeUndefined();
+    expect(client.getChatById).not.toHaveBeenCalled();
+    expect(page.evaluate).not.toHaveBeenCalled();
+  });
+
+  it('files an own message in the chat it went to, with how far it got', async () => {
+    const { adapter, hold } = wire();
+    const id = `true_${GROUP}_3EB0OWN_${OWN}`;
+    hold(id, { fromMe: true, from: OWN, to: GROUP, author: OWN, ack: 3 });
+
+    const { message } = await adapter.findMessageMedia(GROUP, id);
+
+    expect(message).toMatchObject({ chatId: GROUP, isGroup: true, fromMe: true, deliveryStatus: 'read' });
+  });
+
+  it.each([
+    ['one deleted for everyone', { type: 'revoked', hasMedia: false }, MessageNotFoundError],
+    ['one of another chat', { from: GROUP }, MessageNotFoundError],
+    ['one with no file', { type: 'chat', hasMedia: false }, BadRequestException],
+  ])('refuses %s', async (_what, fields, refusal) => {
+    const { adapter, page, hold } = wire();
+    hold(IN, fields);
+
+    await expect(adapter.findMessageMedia(CHAT, IN)).rejects.toBeInstanceOf(refusal);
+    expect(page.evaluate).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 with no page call for an id no message has', async () => {
+    const { adapter, client } = wire();
+
+    await expect(adapter.findMessageMedia(CHAT, '3EB0OLD')).rejects.toBeInstanceOf(MessageNotFoundError);
+    expect(client.getMessageById).not.toHaveBeenCalled();
+  });
+
+  it('answers the retryable 409, not a 404, for a message a page that just reloaded does not hold', async () => {
+    const { adapter, client, navigate } = wire();
+    client.getMessageById.mockImplementation(() => {
+      navigate();
+      return Promise.resolve(undefined);
+    });
+
+    await expect(adapter.findMessageMedia(CHAT, IN)).rejects.toBeInstanceOf(EnginePageReloadingError);
+  });
+
+  // WhatsApp moves a person's chat to the lid, and a message stored before that is named by the phone number.
+  it('finds a message by the id its chat gives it now, when its own names the chat as it was', async () => {
+    const { adapter, client, hold } = wire();
+    client.getChatById.mockResolvedValue({ id: { _serialized: LID }, fetchMessages: jest.fn() });
+    hold(`false_${LID}_3EB0OLD`, { from: LID });
+
+    const { message } = await adapter.findMessageMedia(CHAT, IN);
+
+    expect(message).toMatchObject({ id: `false_${LID}_3EB0OLD`, chatId: LID });
+  });
+
+  describe('in a chat named by phone number that WhatsApp Web keeps under the lid', () => {
+    const asked = async (reported: string | null) => {
+      const order: string[] = [];
+      const remember = jest.fn<Promise<boolean>, Parameters<LidMappingStore['remember']>>(() => {
+        order.push('stored');
+        return Promise.resolve(true);
+      });
+      const w = wire({ findPhoneForLid: () => Promise.resolve(reported), remember });
+      w.client.getChatById.mockResolvedValue({ id: { _serialized: LID }, fetchMessages: jest.fn() });
+      w.hold(`false_${LID}_3EB0A`, { from: LID });
+      const { message } = await w.adapter.findMessageMedia(CHAT, `false_${LID}_3EB0A`);
+      order.push('answered');
+      return { message, remember, order };
+    };
+
+    it('keeps the pair before it answers, so that a row under the lid is read by the number', async () => {
+      const { message, remember, order } = await asked(null);
+
+      expect(message.chatId).toBe(LID);
+      expect(remember).toHaveBeenCalledWith('99887766554433', '628111111111', 's1');
+      expect(order).toEqual(['stored', 'answered']);
+    });
+
+    it('leaves a pair WhatsApp reported with another number as it is', async () => {
+      const { remember } = await asked('628999999999');
+
+      expect(remember).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('downloading the file of a message found on whatsapp-web.js', () => {
+  const found = async (fields?: Record<string, unknown>, id = IN, chat = CHAT) => {
+    const w = wire();
+    w.hold(id, fields);
+    const media = await w.adapter.findMessageMedia(chat, id);
+    return { ...w, download: () => media.download() };
+  };
+  const gaveUp = (exit: Partial<PageMediaUnavailable>) => ({ unavailable: 'not_found', elapsedMs: 5, ...exit });
+
+  it('hands over the file the page downloaded', async () => {
+    const { download, page } = await found();
+
+    await expect(download()).resolves.toEqual({ mimetype: 'image/jpeg', filename: 'a.jpg', data: 'QUJD' });
+    expect(page.evaluate).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a file over the cap, by the size its sender declared or by the one the page measured', async () => {
+    process.env.MEDIA_DOWNLOAD_MAX_BYTES = '10';
+    const declared = await found({ _data: { mimetype: 'image/jpeg', size: 11 } });
+    const refusal = await failureOf(declared.download());
+    expect(refusal).toBeInstanceOf(PayloadTooLargeException);
+    expect(refusal.message).toContain('MEDIA_DOWNLOAD_MAX_BYTES (10 bytes)');
+    expect(declared.page.evaluate).not.toHaveBeenCalled();
+
+    const measured = await found();
+    measured.page.evaluate.mockResolvedValue({ ...FILE, data: '', sizeBytes: 11 });
+    expect(await failureOf(measured.download())).toBeInstanceOf(PayloadTooLargeException);
+  });
+
+  it.each([
+    ['the phone answered that it has no copy', { stageAtEntry: 'NEED_POKE', stageAfterResolve: 'ERROR_MISSING' }],
+    ['it had answered so before', { stageAtEntry: 'ERROR_MISSING', resolveSkipped: 'busy' as const }],
+  ])('says the file is gone when %s', async (_when, exit) => {
+    const { download, page } = await found();
+    page.evaluate.mockResolvedValue(gaveUp(exit));
+
+    const error = await failureOf(download());
+
+    expect(error).toBeInstanceOf(MessageMediaGoneError);
+    expect(error.getResponse()).toMatchObject({ statusCode: 404, code: 'MEDIA_GONE' });
+  });
+
+  // The server's 404 says only that the address expired, and the phone may still have the file.
+  it.each([
+    ['nobody was asked, as the page was busy', gaveUp({ stageAtEntry: 'NEED_POKE', resolveSkipped: 'busy' })],
+    ['nobody was asked, as the page took it for resolved', gaveUp({ stageAtEntry: 'RESOLVED' })],
+    ['the phone did not answer', gaveUp({ stageAtEntry: 'INIT', stageAfterResolve: 'NEED_POKE' })],
+    ['the phone is still uploading it', gaveUp({ unavailable: 'reuploading', stageAtEntry: 'REUPLOADING' })],
+  ])('asks for another try when %s', async (_when, exit) => {
+    const { download, page } = await found();
+    page.evaluate.mockResolvedValue(exit);
+
+    const error = await failureOf(download());
+
+    expect(error).toBeInstanceOf(EngineTransportError);
+    expect(error.message).toContain('has not uploaded the file');
+  });
+
+  it('says the file of a channel post is gone at its first expired address, as no phone can upload it again', async () => {
+    const id = `false_${CHANNEL}_3EB0POST`;
+    const { download, page } = await found({ from: CHANNEL }, id, CHANNEL);
+    page.evaluate.mockResolvedValue(gaveUp({ stageAtEntry: 'NEED_POKE', stageAfterResolve: 'NEED_POKE' }));
+
+    expect(await failureOf(download())).toBeInstanceOf(MessageMediaGoneError);
+  });
+
+  it.each([
+    ['a message the page no longer holds', 'no_message' as const, MessageNotFoundError],
+    ['a message whose file is no file any more', 'no_media_data' as const, BadRequestException],
+  ])('keeps the answer of the lookup for %s', async (_what, unavailable, refusal) => {
+    const { download, page } = await found();
+    page.evaluate.mockResolvedValue(gaveUp({ unavailable }));
+
+    expect(await failureOf(download())).toBeInstanceOf(refusal);
+  });
+
+  it.each([
+    ['the page fails to decrypt it', () => Promise.reject(new Error('hmac mismatch (WhatsApp Web 2.3000)'))],
+    ['the page answers an empty file', () => Promise.resolve({ ...FILE, data: '', sizeBytes: 0 })],
+    ['the page never answers', () => new Promise(() => undefined)],
+  ])('answers 503 when %s', async (_when, answer) => {
+    process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = '30';
+    const { download, page } = await found();
+    page.evaluate.mockImplementation(answer);
+
+    const error = await failureOf(download());
+
+    expect(error).toBeInstanceOf(EngineTransportError);
+    expect(error.message).toContain('MEDIA_DOWNLOAD_TIMEOUT_MS');
+  });
+
+  it.each([
+    ['cuts the download short', () => Promise.reject(new Error('Execution context was destroyed'))],
+    ['answers that it holds no such message', () => Promise.resolve(gaveUp({ unavailable: 'no_message' }))],
+    ['answers that the file is gone', () => Promise.resolve(gaveUp({ stageAfterResolve: 'ERROR_MISSING' }))],
+  ])('answers the retryable 409 when the page reloads and %s', async (_what, answer) => {
+    const { download, page, navigate, lifecycle } = await found();
+    page.evaluate.mockImplementation((asked: unknown) => {
+      // The adapter asks the new document for its helpers as the navigation lands.
+      if (asked !== downloadMediaInPage) return Promise.resolve(false);
+      navigate();
+      return answer();
+    });
+
+    expect(await failureOf(download())).toBeInstanceOf(EnginePageReloadingError);
+    expect(lifecycle.stampedNavigations()).toBe(1);
+  });
+
+  it('answers 503 for a page that died, and reports the death', async () => {
+    const { adapter, download, page } = await found();
+    const reported = jest.spyOn(
+      (adapter as unknown as { lifecycle: WwebjsLifecycle }).lifecycle,
+      'reportIfPageTransportError',
+    );
+    const dead = new Error('Protocol error (Runtime.callFunctionOn): Target closed');
+    page.evaluate.mockRejectedValue(dead);
+
+    expect(await failureOf(download())).toBeInstanceOf(EngineTransportError);
+    expect(reported).toHaveBeenCalledWith(dead, 'findMessageMedia');
+  });
+
+  it.each([
+    ['before the download', false],
+    ['during the download', true],
+  ])('answers 409 when the session stops %s', async (_when, during) => {
+    const { download, page, setStatus } = await found();
+    if (during) {
+      page.evaluate.mockImplementation(() => {
+        setStatus(EngineStatus.DISCONNECTED);
+        return Promise.resolve(gaveUp({ unavailable: 'no_message' }));
+      });
+    } else setStatus(EngineStatus.DISCONNECTED);
+
+    expect(await failureOf(download())).toBeInstanceOf(EngineNotReadyError);
+    expect(page.evaluate).toHaveBeenCalledTimes(during ? 1 : 0);
+  });
+});
