@@ -83,6 +83,7 @@ export class MessagePersistOutbox {
     private readonly recoveryPark: MessageRecoveryPark,
     private readonly ackRevoke: MessageAckRevokeProjector,
     private readonly markedEdited: Map<string, Set<string>>,
+    private readonly storedOnRequest: Map<string, Set<string>>,
     private readonly getChatMediaArchive: () => ChatMediaArchiveService | undefined,
     private readonly onTouchLastActive: (id: string, engine: IWhatsAppEngine) => void,
     private readonly onSettleOnRetire: (
@@ -506,6 +507,7 @@ export class MessagePersistOutbox {
       await this.onSettleOnRetire(id, 'message.received', incoming, entry, outcome, prepared, identity);
       return null;
     }
+    const storedOnRequest = outcome.landed !== 'stale' && this.storedOnRequest.get(id)?.delete(incoming.id) === true;
     if (outcome.landed === 'yes') {
       this.applyChangesMadeInFlight(id, engineMessage, entry, insertedCleared, undefined, false, dbMessage);
       if (prepared !== undefined && !outcome.rowOnly) {
@@ -546,7 +548,8 @@ export class MessagePersistOutbox {
     if (outcome.landed === 'dup' && incoming.type === 'revoked') {
       void this.ackRevoke.recordRevoke(id, incoming.id, claim);
     }
-    if (outcome.landed === 'dup' && !outcome.retried) return 'repeat';
+    // The row a request for the file of this message wrote meanwhile stands for no delivery: this is the first one.
+    if (outcome.landed === 'dup' && !outcome.retried && !storedOnRequest) return 'repeat';
     const retriedDup = outcome.landed === 'dup' && outcome.retried;
     return {
       dbMessage,

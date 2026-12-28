@@ -33,8 +33,8 @@ export const PERSIST_RETRY_DELAY_MS = 300;
  */
 export const LAST_ACTIVE_WRITE_WINDOW_MS = 30_000;
 
-/** How many of its messages marked edited a session remembers as marked (see markedEdited). */
-export const EDITED_MARKS_KEPT_PER_SESSION = 500;
+/** How many message ids a session remembers for one purpose (see markedEdited and storedOnRequest). */
+export const MESSAGE_IDS_KEPT_PER_SESSION = 500;
 
 /** Bounds of the changes kept while the database refuses them: per message id, and for how long one with content stays. */
 export const PARKED_CHANGES_MAX = RECOVERY_MAX_RECORDS.change;
@@ -540,9 +540,10 @@ export function ownCopiesPredicate(
     : outboxPredicateFor(lidMappingStore, filed);
 }
 
-export function noteMarkedEdited(markedEdited: Map<string, Set<string>>, sessionId: string, waMessageId: string): void {
-  let marks = markedEdited.get(sessionId);
-  if (!marks) markedEdited.set(sessionId, (marks = new Set()));
-  marks.add(waMessageId);
-  if (marks.size > EDITED_MARKS_KEPT_PER_SESSION) marks.delete(marks.values().next().value!);
+/** Remember a message id of a session; past MESSAGE_IDS_KEPT_PER_SESSION the oldest is forgotten. */
+export function noteMessageId(noted: Map<string, Set<string>>, sessionId: string, waMessageId: string): void {
+  let ids = noted.get(sessionId);
+  if (!ids) noted.set(sessionId, (ids = new Set()));
+  ids.add(waMessageId);
+  if (ids.size > MESSAGE_IDS_KEPT_PER_SESSION) ids.delete(ids.values().next().value!);
 }

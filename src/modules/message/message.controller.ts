@@ -47,6 +47,7 @@ import {
   ChatHistoryMessageDto,
   MessageReactionDto,
   MessageReceiptsResponseDto,
+  StoreMessageMediaResponseDto,
 } from './dto/message-responses.dto';
 import {
   SendLocationDto,
@@ -969,6 +970,61 @@ export class MessageController {
     // download means even a mistake there cannot render as active content on the API origin. The
     // dashboard renders chat media from the inline copy, so nothing depends on inline display here.
     return storedFileAttachment(res, source, mimetype);
+  }
+
+  @ChatScoped('fenced')
+  @Capability(ApiKeyCapability.MESSAGES_READ)
+  @Post(':chatId/:messageId/media')
+  @HttpCode(HttpStatus.OK)
+  @RequireRole(ApiKeyRole.OPERATOR)
+  @ApiOperation({
+    summary: 'Fetch the file of a message from WhatsApp and store it',
+    description:
+      'For a message whose file the gateway does not hold: it arrived while downloads were off, its file was over the ' +
+      'cap or did not download, or, on whatsapp-web.js, it came with a history sync. The file is stored as if the ' +
+      'message had just arrived, and `GET` on this path serves it from then on. A file stored already is answered ' +
+      'without asking WhatsApp.',
+  })
+  @ApiParam({ name: 'sessionId', description: 'Session ID' })
+  @ApiParam({ name: 'chatId', description: 'Chat ID containing the message' })
+  @ApiParam({ name: 'messageId', description: 'WhatsApp message ID whose file to fetch' })
+  @ApiResponse({ status: 200, description: 'The file is stored.', type: StoreMessageMediaResponseDto })
+  @ApiResponse({
+    status: 400,
+    description: 'Session not active, or the message has no file. A status has a media route of its own.',
+  })
+  @ApiResponse({
+    status: 404,
+    description:
+      'No such message in this chat, or it was deleted for everyone. whatsapp-web.js looks among everything WhatsApp ' +
+      'Web holds; Baileys among the messages it keeps, the newest `BAILEYS_MESSAGE_STORE_LIMIT` the session received ' +
+      'or sent, so one that came with a history sync is not found. With `code: "MEDIA_GONE"` the message is there, but ' +
+      'WhatsApp no longer has its file.',
+  })
+  @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
+  @ApiResponse({ status: 413, description: 'The file is larger than `MEDIA_DOWNLOAD_MAX_BYTES`.' })
+  @ApiResponse({
+    status: 422,
+    description:
+      'A setting refuses the file, and a retry gets the same answer. `code` is `REFUSED_BY_SETTING` and `setting` ' +
+      'names it: `MEDIA_DOWNLOAD_ENABLED` (downloads are off), `MESSAGE_RETENTION_DAYS` (the message is older), ' +
+      '`STORE_EPHEMERAL_MESSAGES` (a disappearing message, and those are not kept) or `CHAT_MEDIA_ARCHIVE_TTL_DAYS` ' +
+      '(the message is older, and `MESSAGE_INLINE_MEDIA=archive` keeps no other copy).',
+  })
+  @ApiResponse({
+    status: 503,
+    description:
+      'The download failed or took longer than `MEDIA_DOWNLOAD_TIMEOUT_MS`, the phone has not uploaded an expired file ' +
+      'again yet, the whatsapp-web.js page connection died, or a restore of the database is running. Retry shortly. ' +
+      'On S3 storage also, with `Retry-After: 1`, while 50 media downloads are open.',
+  })
+  async storeChatMedia(
+    @Param('sessionId') sessionId: string,
+    @Param('chatId') chatId: string,
+    @Param('messageId') messageId: string,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StoreMessageMediaResponseDto> {
+    return this.messageService.storeChatMedia(sessionId, chatId, messageId).catch(retryAfterWhenBusy(res));
   }
 
   // ========== Delete Message ==========
