@@ -75,16 +75,19 @@ function wire(lidMappingStore?: Partial<LidMappingStore>) {
 
 /**
  * The modules of WhatsApp Web that the download reads in the page, and a page that runs it. `served`: what the server
- * has, by address, or how a download from there fails. `inMemory`: what the page still holds, by hash.
+ * has, by address, or how a download from there fails. `inMemory`: what the page still holds, by hash. Answers the
+ * addresses asked for, in their order.
  */
 function inPage(
   w: ReturnType<typeof wire>,
   messages: Record<string, object>,
   served: Record<string, string | Error>,
   inMemory: Record<string, Blob> = {},
-): void {
+): string[] {
+  const asked: string[] = [];
   // It asks for a static address alone where it is given one.
   const downloadAndMaybeDecrypt = ({ directPath, staticUrl }: { directPath: string; staticUrl?: string }) => {
+    asked.push(staticUrl ?? directPath);
     const file = served[staticUrl ?? directPath] ?? Object.assign(new Error('gone'), { status: 404 });
     return file instanceof Error ? Promise.reject(file) : Promise.resolve(Uint8Array.from(Buffer.from(file)).buffer);
   };
@@ -100,6 +103,7 @@ function inPage(
     },
   };
   w.page.evaluate.mockImplementation((run: (args: unknown) => unknown, args: unknown) => run(args));
+  return asked;
 }
 
 const failureOf = async (asked: Promise<unknown>): Promise<HttpException> => {
@@ -468,15 +472,17 @@ describe('downloading the file of a message found on whatsapp-web.js', () => {
 
   // WhatsApp Web asks for a static address alone where there is one, also once the phone has uploaded the file again. It
   // files the address of that upload beside the message, whose own fields stay as they were.
-  describe('whose static address is gone', () => {
-    const atStatic = async (directPath: string | undefined, served: Record<string, string>) => {
+  describe('with an address the page filed beside it', () => {
+    const FILED = '/filed';
+    const having = async (
+      fields: { staticUrl?: string; directPath?: string },
+      served: Record<string, string | Error>,
+    ) => {
       const { download, ...w } = await found();
-      const filed = { directPath };
+      const filed: { directPath?: string } = { directPath: FILED };
       const message = {
         type: 'image',
         mimetype: 'image/jpeg',
-        staticUrl: '/static',
-        directPath,
         encFilehash: 'SEALED',
         mediaData: { mediaStage: 'NEED_POKE' },
         mediaObject: {
@@ -485,23 +491,45 @@ describe('downloading the file of a message found on whatsapp-web.js', () => {
           },
         },
         downloadMedia: jest.fn(() => Promise.resolve(void (filed.directPath = '/again'))),
+        ...fields,
       };
-      inPage(w, { [IN]: message }, served);
-      return { download, message };
+      const asked = inPage(w, { [IN]: message }, served);
+      return { download, message, asked };
     };
 
-    it('is fetched from its other address, without asking the phone', async () => {
-      const { download, message } = await atStatic('/live', { '/live': 'ABC' });
+    // The same file sent twice shares what the page filed, which can be the address of the older message.
+    it('is fetched from its own address, whatever the page filed', async () => {
+      const { download, asked } = await having({ directPath: '/own' }, { '/own': 'ABC' });
 
       await expect(download()).resolves.toMatchObject({ data: FILE.data });
+      expect(asked).toEqual(['/own']);
+    });
+
+    it('is fetched from its own address when its static one is gone, without asking the phone', async () => {
+      const { download, message, asked } = await having(
+        { staticUrl: '/static', directPath: '/own' },
+        { '/own': 'ABC' },
+      );
+
+      await expect(download()).resolves.toMatchObject({ data: FILE.data });
+      expect(asked).toEqual(['/static', '/own']);
       expect(message.downloadMedia).not.toHaveBeenCalled();
     });
 
-    it('is fetched from where the phone uploaded it when it has no other', async () => {
-      const { download, message } = await atStatic(undefined, { '/again': 'ABC' });
+    it('is fetched from where the phone uploaded it when its static address, the only one, is gone', async () => {
+      const { download, message, asked } = await having({ staticUrl: '/static' }, { '/again': 'ABC' });
 
       await expect(download()).resolves.toMatchObject({ data: FILE.data });
+      expect(asked).toEqual(['/static', FILED, '/static', '/again']);
       expect(message.downloadMedia).toHaveBeenCalledTimes(1);
+    });
+
+    it('is not looked for elsewhere when its static address failed without being gone', async () => {
+      const served = { '/static': new Error('Failed to fetch'), '/own': 'ABC' };
+      const { download, asked } = await having({ staticUrl: '/static', directPath: '/own' }, served);
+
+      expect(await failureOf(download())).toBeInstanceOf(EngineTransportError);
+      expect(new Set(asked)).toEqual(new Set(['/static']));
     });
   });
 

@@ -230,9 +230,9 @@ export interface PageMediaDownload {
  * arbitrarily large string over the protocol into Node. An over-cap payload comes back with its
  * size and no data. When the direct fetch fails for media WhatsApp Web had not resolved yet, the
  * page's own `msg.downloadMedia()` runs as a bounded-count fallback (at most `maxResolveSteps`
- * active steps on the page at once) before fetching again from the address the page has then. For a file
- * somebody asked for (`requested`) it also runs when the address of media at `RESOLVED` expired, as that
- * stage outlives the file.
+ * active steps on the page at once) before fetching again, which the page then answers with the file it
+ * downloaded itself. For a file somebody asked for (`requested`) it also runs when the address of media at
+ * `RESOLVED` expired, as that stage outlives the file.
  * whatsapp-web.js 1.34.8 reads the blob from WhatsApp Web's own cache instead
  * (`WWebJS.resolveMediaBlob`), which has no size measure; this keeps the decrypt, which is what
  * lets it measure before encoding.
@@ -425,16 +425,20 @@ export async function downloadMediaInPage(args: {
       });
     };
     const directFetch = (): Promise<ArrayBuffer> => {
-      const { encFilehash, deprecatedMms3Url, staticUrl } = msg;
-      // The page files the address of a file the phone has uploaded again here, and leaves the message as it was.
-      const filed = msg.mediaObject?.entries?.getEntryByEncFilehash?.({ encFilehash, deprecatedMms3Url });
-      const directPath = filed?.directPath ?? msg.directPath;
+      const { directPath, encFilehash, deprecatedMms3Url, staticUrl } = msg;
       if (!staticUrl) return fetchFrom({ directPath });
-      return fetchFrom({ directPath, staticUrl }).catch((error: { status?: number } | null) => {
-        // Where there is a static address, the page asks for no other.
-        if (!directPath || error?.status !== 404) throw error;
-        return fetchFrom({ directPath });
-      });
+      // Where there is a static address the page asks for no other, also once the phone has uploaded the file again. It
+      // files the address of that upload here, and leaves the message as it was.
+      const filed = msg.mediaObject?.entries?.getEntryByEncFilehash?.({ encFilehash, deprecatedMms3Url })?.directPath;
+      let fetched = fetchFrom({ directPath, staticUrl });
+      for (const path of new Set([directPath, filed])) {
+        if (!path) continue;
+        fetched = fetched.catch((error: { status?: number } | null) => {
+          if (error?.status !== 404) throw error;
+          return fetchFrom({ directPath: path });
+        });
+      }
+      return fetched;
     };
     const stepLimit =
       typeof args.maxResolveSteps === 'number' && Number.isFinite(args.maxResolveSteps) && args.maxResolveSteps >= 1
