@@ -485,7 +485,9 @@ refusal says why, and the button can be pressed again only when another try can 
 without a file, a key that may not fetch it and a gateway older than the route get a plain "Media
 unavailable". What a press came to is kept until the page is left: a chat that is closed and opened
 again still shows the picture, the fetch that is running or the refusal. For a read-only key the
-press reads the route and no more, and a file that is not there is "Media unavailable" too.
+press reads the route and no more, and a file that is not there is "Media unavailable" too. Every
+video and voice note, in a chat and in the status tab, has a download link under its player
+(`MediaSaveLink`), for a browser that cannot play or save it.
 
 A read-only key sees the prompt choices disabled and gets no reply, react or delete actions,
 the same as the disabled composer, no message search in the sidebar or in a chat, no New chat

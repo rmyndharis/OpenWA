@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'rea
 import { Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import MediaLightbox from './MediaLightbox';
+import MediaSaveLink from './MediaSaveLink';
 import { keepsSameKey } from '../../utils/authLifecycle';
 import { loadArchivedMedia } from '../../utils/archivedMediaLoad';
 
@@ -14,7 +15,7 @@ interface ArchivedMediaPreviewProps {
   alt?: string;
   /** The media's own file name. `alt` is only a caption, never a download name. */
   filename?: string;
-  /** Names the viewer's download (image-<id>.jpg) when the media has no file name; unique per message. */
+  /** Names the download (image-<id>.jpg, video-<id>) when the media has no file name; unique per message. */
   id?: string;
   /**
    * The thread's scroll container. The lazy-load observer measures against it: with the implicit viewport
@@ -149,6 +150,8 @@ function ArchivedMediaPreview({
     );
   }
 
+  const save = <MediaSaveLink url={state.url} name={filename || `${kind}-${id}`} />;
+
   switch (kind) {
     case 'image':
       return (
@@ -184,12 +187,14 @@ function ArchivedMediaPreview({
       return (
         <div className="message-media-video">
           <video ref={measureMedia} src={state.url} controls className="chat-video-media" onLoadedData={onMediaLoad} />
+          {save}
         </div>
       );
     case 'audio':
       return (
         <div className="message-media-audio">
           <audio src={state.url} controls className="chat-audio-media" />
+          {save}
         </div>
       );
   }

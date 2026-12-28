@@ -85,6 +85,7 @@
       "callVideo": "Video call",
       "callVideoMissed": "Missed video call",
       "omitted": "Media",
+      "download": "Download",
       "image": "Image",
       "refused": {
         "gone": "WhatsApp no longer has this file",

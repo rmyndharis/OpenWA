@@ -62,3 +62,20 @@ test('twelve status items mounted together all end up with their media when the 
     api.getStatusMediaBlob = original;
   }
 });
+
+test('a video or voice status can be saved, whether the browser plays it or not', async () => {
+  const original = sessionApi.getStatusMediaBlob;
+  sessionApi.getStatusMediaBlob = async () => new Blob(['x']);
+  try {
+    for (const type of ['video', 'audio', 'image'] as const) {
+      const { container } = rtl.render(createElement(StatusMedia, { sessionId: 's1', statusId: 'st-1', type }));
+      await rtl.waitFor(() => assert.ok(container.querySelector('.channel-media')));
+      const link = rtl.screen.queryByRole('link', { name: 'Download' });
+      assert.equal(link?.getAttribute('href'), type === 'image' ? undefined : 'blob:status');
+      assert.equal(link?.getAttribute('download'), type === 'image' ? undefined : `${type}-st-1`);
+      rtl.cleanup();
+    }
+  } finally {
+    sessionApi.getStatusMediaBlob = original;
+  }
+});

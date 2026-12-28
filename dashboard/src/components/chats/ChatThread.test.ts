@@ -362,6 +362,26 @@ test('a document shows as a card with its name and size, whether the page holds 
   assert.equal(photo.querySelector('.chat-document-title'), null);
 });
 
+test('a video or voice note whose row holds its file can be saved, whether the browser plays it or not', () => {
+  const cases: Array<[ChatMessageView['type'], MessageMedia, string, string | null]> = [
+    ['video', { mimetype: 'video/mp4', data: 'AAAA' }, 'video-db-1', null],
+    ['video', { mimetype: 'video/mp4', data: 'AAAA', filename: 'holiday.mp4' }, 'holiday.mp4', null],
+    ['voice', { mimetype: 'audio/ogg', data: 'AAAA' }, 'audio-db-1', null],
+    ['audio', { mimetype: 'audio/mpeg', data: 'AAAA', filename: 'song.mp3' }, 'song.mp3', null],
+    // Sent by its address: a browser ignores the name there, and would leave the dashboard for the file.
+    ['video', { mimetype: 'video/mp4', data: 'https://files.example/clip' }, 'video-db-1', '_blank'],
+    ['audio', { mimetype: 'audio/mpeg', data: 'https://files.example/song' }, 'audio-db-1', '_blank'],
+  ];
+  for (const [type, media, name, target] of cases) {
+    const { container } = renderThread('operator', [{ ...PROMPT, type, body: '', metadata: { media } }]);
+    const link = rtl.screen.getByRole('link', { name: 'Download' });
+    assert.equal(link.getAttribute('href'), container.querySelector('video, audio')?.getAttribute('src'));
+    assert.equal(link.getAttribute('download'), name);
+    assert.equal(link.getAttribute('target'), target);
+    rtl.cleanup();
+  }
+});
+
 test('archive-only media previews inline from the media route; a plain omitted marker and a document keep the button', async () => {
   // MESSAGE_INLINE_MEDIA=archive leaves `{ omitted, archived }` on the row: the image rendered inline
   // before, so it must still. The over-budget marker (no `archived`) must not fetch on render, and a

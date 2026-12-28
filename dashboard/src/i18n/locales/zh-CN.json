@@ -85,6 +85,7 @@
       "callVideo": "视频通话",
       "callVideoMissed": "未接视频通话",
       "omitted": "媒体",
+      "download": "下载",
       "image": "图片",
       "refused": {
         "gone": "WhatsApp 已不再保留此文件",

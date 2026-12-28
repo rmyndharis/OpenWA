@@ -52,6 +52,7 @@ import { keepsSameKey } from '../../utils/authLifecycle';
 import { retryThrottled } from '../../utils/fetchAllPages';
 import { scheduleObjectUrlRevoke } from '../../utils/objectUrl';
 import ArchivedMediaPreview, { type ArchivedMediaKind } from './ArchivedMediaPreview';
+import MediaSaveLink from './MediaSaveLink';
 import MessageBody from './MessageBody';
 
 // Stable per-sender colour for group message labels, like WhatsApp gives each participant a colour.
@@ -974,6 +975,7 @@ function ChatThread({
                       className="chat-video-media"
                       onLoadedData={onMediaLoad}
                     />
+                    <MediaSaveLink url={mediaSrc} name={mediaInfo.filename || `video-${msg.id}`} />
                   </div>
                 );
               case 'audio':
@@ -981,6 +983,7 @@ function ChatThread({
                 return (
                   <div className="message-media-audio">
                     <audio src={mediaSrc} controls className="chat-audio-media" />
+                    <MediaSaveLink url={mediaSrc} name={mediaInfo.filename || `audio-${msg.id}`} />
                   </div>
                 );
               case 'document':

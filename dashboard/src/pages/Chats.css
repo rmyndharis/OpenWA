@@ -2677,17 +2677,23 @@
   text-decoration: none;
 }
 
-/* The archived audio and video placeholders hold the height of the element that replaces them, so the
-   bubble does not grow when the bytes land and move a thread that was pinned to the bottom or being read.
-   The element's own bottom margin is 0.5rem and the placeholder's 0.25rem, so the quarter rem that is
-   missing from the margin is added to the box: a native audio player is 54px tall, and a video element
-   that has no metadata yet has the default 150px replaced-element height. */
+/* Saves the file of the player above it. The placeholders below count its line, so its height is fixed. */
+.chats-page .message-media-save {
+  width: fit-content;
+  height: 1.25rem;
+}
+
+/* The archived audio and video placeholders hold the height of what replaces them, so the bubble does not
+   grow when the bytes land and move a thread that was pinned to the bottom or being read: the player, its
+   bottom margin of 0.5rem and the 1.25rem of the link that saves the file, which has the margin of the
+   placeholder. A native audio player is 54px tall, and a video element that has no metadata yet has the
+   default 150px replaced-element height. */
 .chats-page .message-media-archived-loading-audio {
-  min-height: calc(54px + 0.25rem);
+  min-height: calc(54px + 1.75rem);
 }
 
 .chats-page .message-media-archived-loading-video {
-  min-height: calc(150px + 0.25rem);
+  min-height: calc(150px + 1.75rem);
 }
 
 /* The map preview keeps its own modest cap, but bounded by the bubble the way every other media type

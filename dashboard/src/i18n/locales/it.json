@@ -87,6 +87,7 @@
       "callVideo": "Videochiamata",
       "callVideoMissed": "Videochiamata persa",
       "omitted": "Media",
+      "download": "Scarica",
       "image": "Immagine",
       "refused": {
         "gone": "WhatsApp non ha più questo file",
