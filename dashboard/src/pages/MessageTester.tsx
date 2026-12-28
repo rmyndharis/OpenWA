@@ -34,6 +34,7 @@ import { sendSequentially } from '../utils/sendSequentially';
 import { keepsSameKey } from '../utils/authLifecycle';
 import { placeholderTokens, renderTemplateText, type SlashTemplate } from '../utils/templateSlash';
 import { isUncertainSendOutcome, mintIdempotencyKey, shouldRetainRetryKey } from '../utils/composerSend';
+import { formatSessionStatus } from '../utils/sessionDisplay';
 import './MessageTester.css';
 import { MEDIA_UPLOAD_MAX_BYTES } from '../utils/mediaUpload';
 
@@ -68,6 +69,7 @@ interface SentForm {
 }
 
 const GROUP_SEND_DELAY_MS = 3000;
+const AWAY_SESSION_REFRESH_MS = 5000;
 
 const messageTypes = [
   'text',
@@ -161,8 +163,13 @@ export function MessageTester() {
   const { data: allSessions = [], isLoading: loadingSessions, error: sessionsError } = useSessionsQuery();
   // A read that never produced a list is not "no ready sessions"; a failed refetch keeps the cached one.
   const sessionsFailed = !!sessionsError && allSessions.length === 0;
-  const sessions = allSessions.filter(s => s.status === 'ready');
   const [session, setSession] = useState('');
+  const chosenSession = allSessions.find(s => s.id === session);
+  const sessionReady = chosenSession?.status === 'ready';
+  const sessionAway = !!chosenSession && !sessionReady;
+  // Send waits for the chosen session, so the list is read again until it is back.
+  useSessionsQuery(AWAY_SESSION_REFRESH_MS, sessionAway);
+  const sessions = allSessions.filter(s => s.status === 'ready' || s === chosenSession);
   const [recipient, setRecipient] = useState('');
   const [recipientType, setRecipientType] = useState<'personal' | 'group'>('personal');
   const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
@@ -230,7 +237,7 @@ export function MessageTester() {
     data: groups = [],
     isLoading: loadingGroups,
     isError: groupsFailed,
-  } = useSessionGroupsQuery(session, canReadGroups && recipientType === 'group');
+  } = useSessionGroupsQuery(session, canReadGroups && recipientType === 'group' && sessionReady);
 
   const canUseTemplates = canWrite && !!session && !deniedPermissions.includes('templates:read');
   const templatesQuery = useTemplatesQuery(session, canUseTemplates && messageType === 'bulk');
@@ -257,11 +264,11 @@ export function MessageTester() {
     if (!canReadMessages && messageType === 'forward') setMessageType('text');
   }, [canReadMessages, messageType]);
 
-  // Also re-picks when the chosen session leaves the ready list on a refetch: the select would show
-  // the first option while every send still went to the dropped one.
+  // Also re-picks when the chosen session is gone from the list: the select would show the first option while every
+  // send still went to that one. One that is only away stays: a switch would send the same message from another account.
   useEffect(() => {
-    if (!sessions.some(s => s.id === session)) setSession(sessions[0]?.id ?? '');
-  }, [sessions, session]);
+    if (!chosenSession) setSession(allSessions.find(s => s.status === 'ready')?.id ?? '');
+  }, [allSessions, chosenSession]);
 
   useEffect(() => {
     setSelectedGroups([]);
@@ -350,8 +357,8 @@ export function MessageTester() {
     ],
   );
   const isSameBulkSend = (sent: SentForm) => sent.form === bulkForm && sent.file === mediaFile?.base64;
-  // The key of a send that may have gone out, beside the form it was sent from. Only the next send compares the two: a
-  // session that leaves the list and comes back changes the form and changes it back, and the key has to outlast that.
+  // The key of a send that may have gone out, beside the form it was sent from. Only the next send compares the two: an
+  // edit taken back leaves it the same send, and the key has to outlast that.
   const retrySendKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const retryGroupKeysRef = useRef<{ fingerprint: string; keys: Map<string, string> } | null>(null);
   const retryBatchRef = useRef<(SentForm & { batchId: string }) | null>(null);
@@ -528,7 +535,7 @@ export function MessageTester() {
     !canWrite ||
     isLoading ||
     sameBatchRuns ||
-    !session ||
+    !sessionReady ||
     !formValid ||
     (messageType !== 'bulk' &&
       !recipientUnused &&
@@ -1014,9 +1021,13 @@ export function MessageTester() {
               {sessions.map(s => (
                 <option key={s.id} value={s.id}>
                   {s.name} ({s.phone || t('messageTester.sessionOptionPhoneNone')})
+                  {s.status !== 'ready' && ` · ${formatSessionStatus(t, s.status)}`}
                 </option>
               ))}
             </select>
+            <span className="hint error" role="status">
+              {sessionAway ? t('numberChecker.stopped.reason409') : ''}
+            </span>
           </div>
 
           {/* Bulk carries its own recipient list, so the single-recipient selector is hidden there. */}
@@ -1063,7 +1074,7 @@ export function MessageTester() {
                       selectedIds={selectedGroups}
                       onChange={setSelectedGroups}
                       loading={loadingGroups}
-                      loadFailed={groupsFailed}
+                      loadFailed={groupsFailed || sessionAway}
                       limit={BULK_MAX_RECIPIENTS}
                       labelledBy="group-picker-label"
                       disabled={isGroupSending}

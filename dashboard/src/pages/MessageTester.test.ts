@@ -5,7 +5,7 @@ import '../test-helpers/register-hooks.ts';
 import { test, before, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, environmentManager } from '@tanstack/react-query';
 
 type RTL = typeof import('@testing-library/react');
 
@@ -545,52 +545,74 @@ test('no single-send field truncates input by UTF-16 units', async () => {
   assert.equal(capped(rtl.screen.getByPlaceholderText('Option 1')), false);
 });
 
-test('a session that stops being ready is replaced by what the selector shows', async () => {
-  const status: Record<string, string> = { s1: 'ready', s2: 'ready' };
+test('the chosen session stays while it is away, and is replaced by what the selector shows once it is gone', async t => {
+  // The query library was loaded before the DOM was there, so it takes this for a server and starts no interval.
+  environmentManager.setIsServer(() => false);
+  t.after(() => environmentManager.setIsServer(() => true));
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const alpha = { id: 's1', name: 'Alpha', status: 'ready', phone: '15550000001' };
+  const beta = { id: 's2', name: 'Beta', status: 'ready', phone: '15550000002' };
+  let sessions = [alpha, beta];
+  const reads: string[] = [];
   const sends: string[] = [];
   globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url.endsWith('/sessions')) {
-      return Promise.resolve(
-        jsonResponse([
-          { id: 's1', name: 'Alpha', status: status.s1, phone: '15550000001' },
-          { id: 's2', name: 'Beta', status: status.s2, phone: '15550000002' },
-        ]),
-      );
+    const path = new URL(String(input), 'http://localhost').pathname.replace('/api', '');
+    if (path.endsWith('/messages/send-text')) {
+      sends.push(path);
+      return Promise.resolve(jsonResponse({ messageId: `m${sends.length}`, timestamp: 1 }, 201));
     }
-    if (url.endsWith('/groups')) return Promise.resolve(jsonResponse([{ id: 'g1@g.us', name: 'Family' }]));
-    if (url.endsWith('/messages/send-text')) {
-      sends.push(url);
-      return Promise.resolve(jsonResponse({ messageId: 'm1', timestamp: 1 }, 201));
-    }
-    return Promise.resolve(jsonResponse([]));
+    reads.push(path);
+    if (path === '/sessions') return Promise.resolve(jsonResponse(sessions));
+    return Promise.resolve(jsonResponse(path.endsWith('/groups') ? [{ id: 'g1@g.us', name: 'Family' }] : []));
   }) as typeof fetch;
-  window.sessionStorage.setItem('openwa_user_role', 'admin');
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
-  const { container } = rtl.render(
-    createElement(QueryClientProvider, { client }, createElement(RoleProvider, null, createElement(MessageTester))),
-  );
-  await rtl.screen.findByRole('option', { name: /Beta/ });
-  const select = field(container, '#mt-1');
-  rtl.fireEvent.change(select, { target: { value: 's2' } });
-  await rtl.waitFor(() => assert.equal(select.value, 's2'));
+  const client = renderTesterAsWriter();
+  await rtl.screen.findByRole('option', { name: 'Beta (15550000002)' });
+  const select = byId('mt-1') as HTMLSelectElement;
+  const wait = (ms: number) =>
+    rtl.act(async () => {
+      t.mock.timers.tick(ms);
+      await new Promise(resolve => setTimeout(resolve, 5));
+    });
+  const sendToFamily = async () => {
+    rtl.fireEvent.click(await rtl.screen.findByRole('checkbox', { name: 'Family' }));
+    assert.equal(sendButton().disabled, false);
+    rtl.fireEvent.click(sendButton());
+    await rtl.screen.findByText(`m${sends.length}`);
+    return sends.at(-1);
+  };
+  setValue(select, 's2');
+  setValue(byId('mt-13'), '15550000009@c.us');
+  setValue(byId('mt-2'), 'hi');
+  assert.equal(sendButton().disabled, false);
 
-  status.s2 = 'disconnected';
-  await client.invalidateQueries({ queryKey: ['sessions'] });
-  await rtl.waitFor(() => assert.equal(select.value, 's1'));
-
+  sessions = [alpha, { ...beta, status: 'disconnected' }];
+  await readSessionsAgain(client);
+  rtl.screen.getByRole('option', { name: 'Beta (15550000002) · Disconnected' });
+  rtl.screen.getByText('The session is not connected');
+  assert.deepEqual([select.value, sendButton().disabled], ['s2', true]);
+  // Its groups are asked for once it is back.
   rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Group' }));
-  rtl.fireEvent.click(await rtl.screen.findByRole('checkbox', { name: 'Family' }));
-  rtl.fireEvent.change(rtl.screen.getByPlaceholderText('Enter your message here...'), { target: { value: 'hi' } });
-  await rtl.waitFor(() => assert.equal(sendButton().disabled, false));
-  rtl.fireEvent.click(sendButton());
-  await rtl.waitFor(() => assert.equal(sends.length, 1));
-  assert.ok(sends[0].includes('/sessions/s1/'), sends[0]);
+  rtl.screen.getByText('Failed to load data');
 
-  status.s1 = 'disconnected';
-  await client.invalidateQueries({ queryKey: ['sessions'] });
-  await rtl.waitFor(() => assert.equal(select.value, ''));
-  await rtl.waitFor(() => assert.equal(sendButton().disabled, true));
+  sessions = [alpha, beta];
+  await wait(5_000);
+  assert.equal(rtl.screen.queryByText('The session is not connected') === null, true);
+  assert.equal(await sendToFamily(), '/sessions/s2/messages/send-text');
+  await wait(60_000);
+  assert.deepEqual(reads, ['/sessions', '/sessions', '/sessions', '/sessions/s2/groups']);
+
+  sessions = [alpha];
+  await readSessionsAgain(client);
+  assert.equal(select.value, 's1');
+  assert.equal(await sendToFamily(), '/sessions/s1/messages/send-text');
+
+  sessions = [{ ...alpha, status: 'disconnected' }];
+  await readSessionsAgain(client);
+  assert.deepEqual([select.value, sendButton().disabled], ['s1', true]);
+  sessions = [];
+  await readSessionsAgain(client);
+  assert.deepEqual([select.value, sendButton().disabled], ['', true]);
+  assert.equal(rtl.screen.queryByText('The session is not connected') === null, true);
 });
 
 test('a recipients file over the cap is refused without being read', async () => {
@@ -960,6 +982,13 @@ function renderTesterAsWriter(): QueryClient {
   );
   return client;
 }
+
+/** Read the session list again, with what the page makes of it on screen by the end. */
+const readSessionsAgain = (client: QueryClient) =>
+  rtl.act(async () => {
+    await client.invalidateQueries({ queryKey: ['sessions'] });
+    await new Promise(resolve => setTimeout(resolve, 5));
+  });
 
 test('a failed sessions read is reported, not shown as "no ready sessions"', async () => {
   globalThis.fetch = ((): Promise<Response> =>
@@ -1533,16 +1562,21 @@ test('MessageTester reuses Idempotency-Key on failed retry, mints fresh keys aft
 });
 
 for (const target of ['person', 'group'] as const) {
-  test(`a send to a ${target} keeps its Idempotency-Key when its session leaves the list and comes back`, async () => {
+  test(`a send to a ${target} waits for its session and keeps its Idempotency-Key, though another one is ready`, async () => {
     const keys: Array<string | null> = [];
     let status = 'ready';
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
       if (url.endsWith('/sessions')) {
-        return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status, phone: '15550000000' }]));
+        return Promise.resolve(
+          jsonResponse([
+            { id: 's1', name: 'Main', status, phone: '15550000000' },
+            { id: 's2', name: 'Shop', status: 'ready', phone: '15550000099' },
+          ]),
+        );
       }
       if (url.endsWith('/groups')) return Promise.resolve(jsonResponse([{ id: 'g1@g.us', name: 'Family' }]));
-      if (url.endsWith('/messages/send-text')) {
+      if (url.endsWith('/sessions/s1/messages/send-text')) {
         keys.push(new Headers(init?.headers).get('Idempotency-Key'));
         return Promise.resolve(jsonResponse({ message: 'Service Unavailable' }, 503));
       }
@@ -1550,29 +1584,25 @@ for (const target of ['person', 'group'] as const) {
     }) as typeof fetch;
     const client = renderTesterAsWriter();
     await rtl.screen.findByRole('option', { name: /Main/ });
-    const picker = byId('mt-1') as HTMLSelectElement;
-    // A session that goes takes the picked group along, so it is picked for each send.
     const send = async () => {
-      if (target === 'group') rtl.fireEvent.click(await rtl.screen.findByRole('checkbox', { name: 'Family' }));
-      await rtl.waitFor(() => assert.equal(sendButton().disabled, false));
+      assert.equal(sendButton().disabled, false);
       rtl.fireEvent.click(sendButton());
       await rtl.screen.findByText('Outcome Uncertain');
     };
-    if (target === 'group') rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Group' }));
-    else setValue(byId('mt-13'), '15550000001@c.us');
+    if (target === 'group') {
+      rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Group' }));
+      rtl.fireEvent.click(await rtl.screen.findByRole('checkbox', { name: 'Family' }));
+    } else setValue(byId('mt-13'), '15550000001@c.us');
     setValue(byId('mt-2'), 'order #7');
     await send();
 
-    for (const [next, picked] of [
-      ['disconnected', ''],
-      ['ready', 's1'],
-    ]) {
+    for (const next of ['disconnected', 'ready']) {
       status = next;
-      await rtl.act(() => client.invalidateQueries({ queryKey: ['sessions'] }));
-      await rtl.waitFor(() => assert.equal(picker.value, picked));
+      await readSessionsAgain(client);
+      assert.equal(sendButton().disabled, next !== 'ready');
     }
     await send();
-    await rtl.waitFor(() => assert.equal(keys.length, 2));
+    assert.equal(keys.length, 2, 'the message went out from the other account');
     assert.ok(keys[0]);
     assert.equal(keys[1], keys[0], 'a fresh key would send the message again');
   });

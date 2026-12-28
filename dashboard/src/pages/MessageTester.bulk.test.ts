@@ -261,6 +261,41 @@ test('a send whose answer was lost keeps its batch ID when its session leaves th
   assert.equal((await send(bodies, 2)).batchId, first.batchId);
 });
 
+test('a batch keeps its session, its hold on Send and its ID while that session is away and another one is ready', async t => {
+  let sessions = SESSIONS;
+  let sends = 0;
+  const gateway = stubGateway({
+    sendBulk: body => (++sends === 1 ? { status: 504, body: { message: 'Gateway Timeout' } } : accepted(body)),
+    batch: [batch('processing', 2, [sentTo(ANN)])],
+    sessions: () => sessions,
+  });
+  await renderBulk();
+  type(recipients(), `${ANN}\n${BEN}`);
+  type(message(), 'hi');
+  const first = await send(gateway.bodies, 1);
+  await rtl.screen.findByText('Outcome Uncertain');
+
+  const away = 'The session is not connected';
+  const isAway = async (there: boolean) => {
+    sessions = there ? [{ ...SESSIONS[0], status: 'disconnected' }, SESSIONS[1]] : SESSIONS;
+    await rtl.act(async () => {
+      await client.invalidateQueries({ queryKey: ['sessions'] });
+      await new Promise(resolve => setTimeout(resolve, 5));
+    });
+    assert.equal(rtl.screen.queryByText(away) !== null, there);
+  };
+  await isAway(true);
+  assert.deepEqual(sendState(), ['held', '']);
+  await isAway(false);
+  await sendBatch(t, gateway, [ANN, BEN]);
+  assert.equal(gateway.bodies[1].batchId, first.batchId, 'another ID would reach everybody a second time');
+
+  await isAway(true);
+  assert.deepEqual(sendState(), ['held', 'Sending...']);
+  await isAway(false);
+  assert.deepEqual(sendState(), ['held', 'Sending...']);
+});
+
 test('a template is held back until its placeholders are filled in', async () => {
   const { bodies } = stubGateway();
   await renderBulk('operator', ['messages:read']);
