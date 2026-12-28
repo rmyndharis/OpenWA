@@ -227,6 +227,7 @@ function installFetchStub(): void {
         if (path.endsWith('/subject')) groupName = (body as { subject: string }).subject;
         if (path.endsWith('/participants/promote')) bobIsAdmin = true;
         if (path.endsWith('/chats/delete')) aliceDeleted = true;
+        if (path.endsWith('/leave')) listGroup = false;
         if (path.endsWith('/block')) blockedIds = [CHAT.id];
         if (path.endsWith('/messages')) aliceThread = [];
         if (path.endsWith(`/contacts/${encodeURIComponent(PUSH_ONLY_CHAT.id)}`)) bobbySaved = true;
@@ -2671,6 +2672,77 @@ test('the room of a chat whose delete got no answer stays while Retry reads the 
   await screen.findByRole('button', { name: 'Retry' });
   assert.ok(container.querySelector('.room-header'), 'the room of a chat that is still there closed');
 });
+
+test('a group whose leave got no answer closes its room and the dialog once the list no longer has it', async () => {
+  const { screen, waitFor } = rtl;
+  listGroup = true;
+  const { container } = renderPage();
+  await openRoom(container, 'Team');
+  loseAnswers = true;
+  pickRowAction('Team', 'Leave group');
+  await confirmDialog('Leave group');
+  await waitFor(() => assert.equal(openRoomName(container), undefined, 'the room of the group that was left stayed'));
+  assert.ok(!screen.queryByRole('dialog'), 'the dialog still asks to leave the group');
+});
+
+test('a delete that got no answer closes the room of its own chat only', async () => {
+  const { screen, waitFor } = rtl;
+  listGroup = true;
+  const { container } = renderPage();
+  await openRoom(container, 'Team');
+  loseAnswers = true;
+  pickRowAction('Alice', 'Delete chat');
+  await confirmDialog('Delete chat');
+  await waitFor(() => assert.ok(!screen.queryByRole('dialog'), 'the dialog still asks to delete the chat'));
+  assert.equal(openRoomName(container), 'Team', 'the room of another chat closed');
+});
+
+for (const [title, action, prepare] of [
+  ['a clear without an answer', 'Clear chat', () => (loseWrites = true)],
+  ['a block without an answer', 'Block contact', () => (loseWrites = true)],
+  ['a delete that was refused', 'Delete chat', () => (declineWrites = true)],
+] as const) {
+  test(`${title} did not take a chat out of the list, so its room and its dialog stay`, async () => {
+    const { screen } = rtl;
+    const { container } = renderPage();
+    await openRoom(container, 'Alice');
+    prepare();
+    pickRowAction('Alice', action);
+    await confirmDialog(action);
+    await screen.findByText(/^Could not (clear|change|delete)/);
+    aliceDeleted = true;
+    await readListAgain();
+    assert.ok(!listedNames(container).includes('Alice'), 'the list still has the chat');
+    assert.equal(openRoomName(container), 'Alice', 'the room closed');
+    assert.ok(screen.queryByRole('dialog'), 'the dialog closed');
+  });
+}
+
+for (const when of ['before', 'after'] as const) {
+  test(`a delete without an answer closes no room of the session picked ${when === 'before' ? 'since' : 'while it was out'}`, async () => {
+    const { waitFor } = rtl;
+    listSecond = true;
+    const { container } = renderPage();
+    await rtl.screen.findByText('Alice');
+    loseWrites = true;
+    const giveUp = when === 'after' ? hold('noAnswer') : undefined;
+    pickRowAction('Alice', 'Delete chat');
+    await confirmDialog('Delete chat');
+    await waitFor(() => assert.ok(fetchCalls.some(c => c.path.endsWith('/chats/delete'))));
+    if (!giveUp) await rtl.screen.findByText('Could not delete the chat');
+
+    switchSession(container, SECOND_SESSION.name);
+    await waitFor(() => assert.equal(selectedSessionName(container), SECOND_SESSION.name));
+    await settle();
+    await openRoom(container, 'Alice');
+    giveUp?.();
+    await rtl.screen.findByText('Could not delete the chat');
+    aliceDeleted = true;
+    await readListAgain(SECOND_SESSION.id);
+    assert.ok(!listedNames(container).includes('Alice'), 'the list still has the chat');
+    assert.equal(openRoomName(container), 'Alice', "the first session's delete closed the room");
+  });
+}
 
 test('a delete whose answer is lost after a look at another session leaves the dialog and the room opened since', async () => {
   const { screen, waitFor } = rtl;
