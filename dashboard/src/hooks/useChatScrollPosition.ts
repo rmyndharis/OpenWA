@@ -227,7 +227,7 @@ export function useChatScrollPosition(
   onOlderMessagesRequested: () => void;
   /**
    * Scrolls a row of the thread to its middle, as a search hit does. Whether the reader is at the bottom is then read
-   * from where the jump left them.
+   * from where the jump left them; anywhere else the row stays where it was put until they scroll.
    */
   showRow: (row: Element) => void;
 } {
@@ -242,7 +242,8 @@ export function useChatScrollPosition(
   const loadedRef = useRef<boolean>(false);
   // A 'saved' restore writes scrollTop BEFORE media decodes — the browser clamps the write to the
   // still-short scrollHeight and the thread lands at the top. The saved value lives here and is
-  // re-applied on every media decode until the user scrolls (any genuine scroll cancels it).
+  // re-applied on every media decode until the user scrolls (any genuine scroll cancels it). A row the page went to is
+  // kept in its place the same way (see showRow).
   const pendingRestoreRef = useRef<ScrollAnchor | null>(null);
   // Where our own last write left the thread, so the scroll listener can skip the event it raised (a genuine
   // user scroll both updates the pin state / position map AND cancels pendingRestore; our writes must do
@@ -693,13 +694,28 @@ export function useChatScrollPosition(
   // A row the page scrolls to on purpose (a search hit). The reader is where the page sent them, which is the bottom
   // only if the row is there. Until the scroll event of this jump is handled the pin the restore made in the same
   // commit still says otherwise, and followBox, which looks at the box first, would put the thread back at its bottom.
-  // The pin is read after the jump, so a hit on the newest message still follows its box.
-  const showRow = useCallback((row: Element) => {
-    row.scrollIntoView({ block: 'center' });
-    pendingRestoreRef.current = null;
-    const el = containerRef.current;
-    if (el) pinnedRef.current = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
-  }, []);
+  // The pin is read after the jump, so a hit on the newest message still follows its box. Anywhere else the row is the
+  // spot the reader is kept on until they scroll: it is what they came for, and the images in view above it have no
+  // height yet, as in a chat that is opened for the hit.
+  const showRow = useCallback(
+    (row: Element) => {
+      row.scrollIntoView({ block: 'center' });
+      pendingRestoreRef.current = null;
+      const el = containerRef.current;
+      if (!el) return;
+      pinnedRef.current = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+      if (pinnedRef.current) return;
+      const spot = readingAnchor(el);
+      const at = spot.rows.findIndex(({ key }) => key === row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE));
+      spot.rows.splice(0, at);
+      pendingRestoreRef.current = spot;
+      // The scroll event of the jump would end that as one of theirs, so what is left for it to do is done here.
+      programmaticTopRef.current = el.scrollTop;
+      if (awaitingOlderRowsRef.current) onOlderMessagesRequested();
+      if (prevChatIdRef.current !== null) rememberPosition(prevChatIdRef.current, el, spot);
+    },
+    [onOlderMessagesRequested, rememberPosition],
+  );
 
   return { containerRef, onMessageAppended, onMediaLoad, measureMedia, onOlderMessagesRequested, showRow };
 }

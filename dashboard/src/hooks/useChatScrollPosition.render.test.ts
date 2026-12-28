@@ -2862,6 +2862,134 @@ test('older rows that land right after the page went to a row hold the reader th
   }
 });
 
+/** The page goes to a row of the thread, which the browser puts in the middle. */
+function pageGoesTo(t: Thread, id: string): void {
+  const saved = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+  const above = t.rows.slice(
+    0,
+    t.rows.findIndex(r => r.id === id),
+  );
+  const el = rtl.screen.getByTestId('thread');
+  Element.prototype.scrollIntoView = () => {
+    el.scrollTop = rowsHeight({ rows: above, top: 0 }) - (CLIENT_HEIGHT - 100) / 2;
+  };
+  hook().showRow(el.querySelector(`[data-id="${id}"]`) as Element);
+  if (saved) Object.defineProperty(Element.prototype, 'scrollIntoView', saved);
+  else Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+}
+
+// A chat opened for a search hit has none of its images yet. Those in view above the found message would push it out of
+// view, and it is what the reader came for.
+for (const due of [false, true]) {
+  test(`a message the page went to stays where it was put as the images around it get their size${due ? ', and as older rows land' : ''}`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const t: Thread = { rows: textRows('a', 46), top: 0 };
+    const grown = (img: number, ...at: number[]) => t.rows.map((r, i) => (at.includes(i) ? { ...r, img } : r));
+    t.rows = grown(0, 2, 29, 30, 32);
+    const restore = installRows(t);
+    try {
+      const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: due }));
+      const el = screen.getByTestId('thread');
+      const load = async (img: string) => {
+        hook().onMediaLoad({ currentTarget: container.querySelector(`img[data-img="${img}"]`) });
+        await nextFrame();
+        const { scrollTop } = el;
+        fireEvent.scroll(el);
+        return scrollTop;
+      };
+      pageGoesTo(t, 'a31');
+      assert.equal(el.scrollTop, 2950);
+      fireEvent.scroll(el);
+      t.rows = grown(300, 2, 29);
+      assert.equal(await load('a2'), 2950 + 600);
+      t.rows = grown(300, 30);
+      assert.equal(await load('a30'), 2950 + 900);
+      if (due) {
+        t.rows = [...textRows('p', 10), ...t.rows];
+        rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+        assert.equal(el.scrollTop, 2950 + 900 + 1000);
+        fireEvent.scroll(el);
+      }
+
+      const left = el.scrollTop + 50;
+      readerScrollsTo(el, left);
+      t.rows = t.rows.map(r => (r.id === 'a32' ? { ...r, img: 300 } : r));
+      assert.equal(await load('a32'), left, 'they had scrolled on');
+    } finally {
+      restore();
+    }
+  });
+}
+
+test('a chat left on a message the page went to reopens on it, and what comes next is not followed', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const rowsOfA = (img: number): Row[] => textRows('a', 46).map(r => (r.id === 'a30' ? { ...r, img } : r));
+  const t: Thread = { rows: rowsOfA(0), top: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    pageGoesTo(t, 'a31');
+    fireEvent.scroll(el);
+    comeBack(t, rerender, t.rows);
+    t.rows = rowsOfA(300);
+    hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+    await nextFrame();
+    assert.equal(el.scrollTop, 2950 + 300);
+
+    hook().onMessageAppended('incoming');
+    t.rows = [...t.rows, { id: 'new', h: 100 }];
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    assert.equal(el.scrollTop, 2950 + 300);
+  } finally {
+    restore();
+  }
+});
+
+// The history can hold messages from between those the thread has: below where the reader was, above where the page went.
+test('a message the page went to stays where it was put as the history lands above it', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46), top: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 500);
+    pageGoesTo(t, 'a31');
+    fireEvent.scroll(el);
+    t.rows = [...t.rows.slice(0, 11), ...textRows('h', 3), ...t.rows.slice(11)];
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+    assert.equal(el.scrollTop, 2950 + 300);
+  } finally {
+    restore();
+  }
+});
+
+test('a thread the page went to the end of follows the next message', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46), top: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    readerScrollsTo(el, 500);
+    pageGoesTo(t, 'a45');
+    fireEvent.scroll(el);
+    hook().onMessageAppended('incoming');
+    t.rows = [...t.rows, { id: 'new', h: 100 }];
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    assert.equal(el.scrollTop, 4300);
+  } finally {
+    restore();
+  }
+});
+
 test('a chat only its history fills opens at its saved spot when that lands', async () => {
   const { render, screen, fireEvent, cleanup } = rtl;
   cleanup();
