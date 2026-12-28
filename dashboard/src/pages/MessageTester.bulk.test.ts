@@ -875,7 +875,7 @@ test('a key that may not read messages keeps every Cancel until it is used, and 
   rtl.fireEvent.click(cancelButtons()[0]);
   await rtl.screen.findByText('This batch is already completed');
   await send(gateway.bodies, 3);
-  await rtl.waitFor(() => assert.equal(rtl.screen.queryByText('This batch is already completed'), null));
+  await rtl.waitFor(() => assert.equal(rtl.screen.queryAllByText('This batch is already completed').length, 0));
   await rtl.waitFor(() => assert.equal(cancelButtons().length, 2));
 });
 

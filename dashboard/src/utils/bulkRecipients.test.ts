@@ -190,6 +190,7 @@ test('a line that gives no recipient is counted as left out', () => {
   assert.equal(countLinesLeftOut('15550000001\nAnn'), 1, 'words below a number are no header');
   assert.equal(countLinesLeftOut('\u0661\u0662\u0663\u0664\u0665'), 1, 'too short in Arabic digits as well');
   assert.equal(countLinesLeftOut('15550000001\n+1 555 000 0001'), 0, 'the same number twice was read twice');
+  assert.equal(countLinesLeftOut('15550000001,15550000002'), 0, 'a line may give two');
 });
 
 test('neither an empty line nor a header counts as left out', () => {
