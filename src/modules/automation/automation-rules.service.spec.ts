@@ -70,6 +70,62 @@ describe('AutomationRulesService', () => {
     ...over,
   });
 
+  describe('hosted quota gate in the evaluator', () => {
+    const originalUrl = process.env.AUTOMATION_QUOTA_URL;
+    const originalSecret = process.env.AUTOMATION_QUOTA_SECRET;
+    beforeEach(() => {
+      process.env.AUTOMATION_QUOTA_URL = 'https://cloud.example/internal/automation-quota';
+      process.env.AUTOMATION_QUOTA_SECRET = 'a'.repeat(64);
+    });
+    afterEach(() => {
+      if (originalUrl === undefined) delete process.env.AUTOMATION_QUOTA_URL;
+      else process.env.AUTOMATION_QUOTA_URL = originalUrl;
+      if (originalSecret === undefined) delete process.env.AUTOMATION_QUOTA_SECRET;
+      else process.env.AUTOMATION_QUOTA_SECRET = originalSecret;
+      jest.restoreAllMocks();
+    });
+    it('does not call the message send path when quota is denied', async () => {
+      await service.create('sessA', { name: 'r', replyText: 'ok', cooldownSeconds: 0 });
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ allowed: false }));
+      await service.evaluateInbound('sessA', inbound());
+      expect(sends).toHaveLength(0);
+    });
+    it('calls the message send path once only after authorization', async () => {
+      await service.create('sessA', { name: 'r', replyText: 'ok', cooldownSeconds: 0 });
+      const fetcher = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ allowed: true }));
+      await service.evaluateInbound('sessA', inbound());
+      expect(sends).toHaveLength(1);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    });
+    it('releases an authorization if a rule is disabled while the gate is in flight', async () => {
+      const rule = await service.create('sessA', { name: 'r', replyText: 'ok', cooldownSeconds: 0 });
+      let release!: (result: Response) => void;
+      let entered!: () => void;
+      const atGate = new Promise<void>(resolve => {
+        entered = resolve;
+      });
+      const fetcher = jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementationOnce(async () => {
+          entered();
+          return new Promise<Response>(resolve => {
+            release = resolve;
+          });
+        })
+        .mockResolvedValueOnce(Response.json({ allowed: true }));
+      const pending = service.evaluateInbound('sessA', inbound());
+      await atGate;
+      await service.update('sessA', rule.id, { enabled: false });
+      release(Response.json({ allowed: true }));
+      await pending;
+      expect(sends).toHaveLength(0);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      const body = fetcher.mock.calls[1][1]?.body;
+      if (typeof body !== 'string') throw new Error('missing release body');
+      expect(JSON.parse(body) as unknown).toMatchObject({ action: 'release' });
+    });
+  });
+
   describe('per-session cap', () => {
     // Every inbound message is evaluated against every rule of its session, so an unbounded count
     // turns each message into unbounded work — the same reason the webhook fan-out is capped.

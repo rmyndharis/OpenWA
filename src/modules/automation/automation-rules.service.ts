@@ -17,6 +17,7 @@ import {
 } from '../../core/plugins/plugin-host-ports';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { AutomationRule } from './entities/automation-rule.entity';
+import { reserveAutomationQuota, releaseAutomationQuota, type AutomationQuotaReservation } from './automation-quota';
 import { Session } from '../session/entities/session.entity';
 import {
   AUTOMATION_COOLDOWN_MAX_SECONDS,
@@ -290,6 +291,8 @@ export class AutomationRulesService {
 
     let rule: AutomationRule | undefined;
     let cooldownChatId = chatId;
+    let reservation: AutomationQuotaReservation;
+    let messagePort: PluginMessagePort | undefined;
     try {
       let rules: AutomationRule[];
       try {
@@ -371,6 +374,14 @@ export class AutomationRulesService {
       // Enter the cooldown BEFORE the send: a burst of matching messages must collapse to one reply
       // even while the first send is still in flight.
       this.enterCooldown(sessionId, rule, cooldownChatId);
+      messagePort = this.resolveMessagePort();
+      if (!messagePort) return;
+      reservation = await reserveAutomationQuota(sessionId, message.id);
+      if (reservation.kind === 'denied') return;
+      if (token.invalidated) {
+        await releaseAutomationQuota(reservation);
+        return;
+      }
     } finally {
       active.delete(token);
       if (active.size === 0 && this.inFlightEvaluations.get(sessionId) === active) {
@@ -379,13 +390,15 @@ export class AutomationRulesService {
     }
 
     try {
-      const messagePort = this.resolveMessagePort();
       if (!messagePort) return;
       await messagePort.sendText(sessionId, { chatId, text: rule.replyText });
       this.logger.debug('Automation rule replied', { sessionId, ruleId: rule.id, chatId });
     } catch (error) {
       // Pacing refuses before anything is sent, so the rule has not replied and its cooldown has not begun.
-      if (isPacingLimitedError(error)) this.leaveCooldown(sessionId, rule, cooldownChatId);
+      if (isPacingLimitedError(error)) {
+        this.leaveCooldown(sessionId, rule, cooldownChatId);
+        await releaseAutomationQuota(reservation);
+      }
       // The send path already persisted/audited its own failure; here it only must not propagate.
       this.logger.warn('Automation rule reply failed', {
         sessionId,
