@@ -41,8 +41,8 @@ let mintGate: Promise<void> | null = null;
 // When set, a PATCH update answers only once this settles (and rejects if patchError is set).
 let patchGate: Promise<void> | null = null;
 let patchError: string | null = null;
-// Whether a request that changes something gets no answer: the gateway may have done it or not.
-let unanswered = false;
+// What a request that changes something fails with when it gets no answer: the gateway may have done it or not.
+let unanswered: Error | null = null;
 
 function installFetchStub(): void {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -50,9 +50,7 @@ function installFetchStub(): void {
     const path = url.replace(/^https?:\/\/[^/]+/, '');
     const method = init?.method ?? 'GET';
     calls.push({ method, path, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
-    if (method !== 'GET' && unanswered) {
-      return Promise.reject(new DOMException('The gateway did not answer in time', 'TimeoutError'));
-    }
+    if (method !== 'GET' && unanswered) return Promise.reject(unanswered);
     if (method === 'GET' && path === BASE) return Promise.resolve(jsonResponse([BOUND]));
     if (method === 'PATCH' && path === `${BASE}/acct1`) {
       return (patchGate ?? Promise.resolve()).then(() =>
@@ -93,7 +91,7 @@ afterEach(() => {
   mintGate = null;
   patchGate = null;
   patchError = null;
-  unanswered = false;
+  unanswered = null;
 });
 
 function renderInstances(onBusyDelta?: (delta: number) => void) {
@@ -270,16 +268,20 @@ test('a failed edit keeps the modal open with the server error and re-enables Ca
 });
 
 // Pressing the button again on a create that did go through says that the ID is taken.
-test('the create and edit dialogs say in the chosen language that a change without an answer may have been made', async () => {
+test('the create and edit dialogs say in the chosen language why a change got no answer', async () => {
   const { default: i18n } = await import('../i18n/index.ts');
   const { screen, fireEvent, within } = rtl;
+  const late = new DOMException('The gateway did not answer in time', 'TimeoutError');
+  const lost = new TypeError('Failed to fetch');
   await i18n.changeLanguage('de');
-  unanswered = true;
   try {
-    for (const [open, submit] of [
-      ['plugins.instances.create', 'common.create'],
-      ['plugins.instances.actions.edit', 'common.save'],
+    for (const [open, submit, error, reason] of [
+      ['plugins.instances.create', 'common.create', late, 'toast.requestTimeout'],
+      ['plugins.instances.actions.edit', 'common.save', late, 'toast.requestTimeout'],
+      ['plugins.instances.create', 'common.create', lost, 'toast.connectionLost.message'],
+      ['plugins.instances.actions.edit', 'common.save', lost, 'toast.connectionLost.message'],
     ] as const) {
+      unanswered = error;
       renderInstances();
       fireEvent.click(await screen.findByRole('button', { name: i18n.t(open) }));
       const dialog = await screen.findByRole('dialog');
@@ -287,7 +289,7 @@ test('the create and edit dialogs say in the chosen language that a change witho
       if (id) fireEvent.change(id, { target: { value: 'acct2' } });
       fireEvent.click(within(dialog).getByRole('button', { name: i18n.t(submit) }));
 
-      await within(dialog).findByText(i18n.t('toast.requestTimeout'));
+      await within(dialog).findByText(i18n.t(reason));
       rtl.cleanup();
     }
   } finally {

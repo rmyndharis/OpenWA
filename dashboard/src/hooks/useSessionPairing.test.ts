@@ -632,25 +632,29 @@ test('calling handleShowQR after unmount does not issue a QR request', async () 
   assert.equal(qrCalls, 0);
 });
 
-test('a pairing code request without an answer says that it may have been made', async () => {
-  mock.method(globalThis, 'fetch', (_input: RequestInfo | URL, init?: RequestInit) => {
-    if (init?.method !== 'POST') return Promise.resolve(qrReply('FIRST'));
-    return Promise.reject(new DOMException('The gateway did not answer in time', 'TimeoutError'));
+for (const [error, reason] of [
+  [new DOMException('The gateway did not answer in time', 'TimeoutError'), 'toast.requestTimeout'],
+  [new TypeError('Failed to fetch'), 'toast.connectionLost.message'],
+] as const) {
+  test(`a pairing code request that fails with "${error.message}" shows the reason in the chosen language`, async () => {
+    mock.method(globalThis, 'fetch', (_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === 'POST' ? Promise.reject(error) : Promise.resolve(qrReply('FIRST')),
+    );
+    const sessions = [session];
+    const { result } = rtl.renderHook(() =>
+      useSessionPairing({ sessions, sessionsRef: { current: sessions }, reloadSessions: async () => sessions }),
+    );
+    await rtl.act(async () => {
+      await result.current.handleShowQR('s1');
+    });
+    rtl.act(() => {
+      result.current.selectPairingTab(true);
+      result.current.setPhoneNumber('15550000001');
+    });
+    await rtl.act(async () => {
+      await result.current.handleGeneratePairingCode();
+    });
+    const { default: i18n } = await import('../i18n/index.ts');
+    assert.equal(result.current.pairingError, i18n.t(reason));
   });
-  const sessions = [session];
-  const { result } = rtl.renderHook(() =>
-    useSessionPairing({ sessions, sessionsRef: { current: sessions }, reloadSessions: async () => sessions }),
-  );
-  await rtl.act(async () => {
-    await result.current.handleShowQR('s1');
-  });
-  rtl.act(() => {
-    result.current.selectPairingTab(true);
-    result.current.setPhoneNumber('15550000001');
-  });
-  await rtl.act(async () => {
-    await result.current.handleGeneratePairingCode();
-  });
-  const { default: i18n } = await import('../i18n/index.ts');
-  assert.equal(result.current.pairingError, i18n.t('toast.requestTimeout'));
-});
+}

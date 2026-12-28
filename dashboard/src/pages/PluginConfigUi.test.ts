@@ -17,8 +17,8 @@ let pluginsList: Plugin[] = [];
 // What the config route answered, and every body it was sent.
 let putReply: { success: boolean; message?: string } = { success: true };
 let putBodies: unknown[] = [];
-// Whether the config route takes a save without answering it.
-let putUnanswered = false;
+// What a save fails with when the config route takes it without answering it.
+let putUnanswered: Error | null = null;
 
 function installFetchStub(): void {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -26,9 +26,7 @@ function installFetchStub(): void {
     const path = url.replace(/^https?:\/\/[^/]+/, '');
     if (init?.method === 'PUT' && path === '/api/plugins/p1/config') {
       putBodies.push(JSON.parse(String(init.body)));
-      if (putUnanswered) {
-        return Promise.reject(new DOMException('The gateway did not answer in time', 'TimeoutError'));
-      }
+      if (putUnanswered) return Promise.reject(putUnanswered);
       return Promise.resolve(jsonResponse(putReply));
     }
     if (path === '/api/plugins') return Promise.resolve(jsonResponse(pluginsList));
@@ -214,16 +212,20 @@ test('PluginConfigUi answers config:error with the gateway message when a save i
   assert.deepEqual(putBodies, [{ config: { field1: 'x' } }]);
 });
 
-test('PluginConfigUi tells the editor that a save without an answer may have been made', async () => {
-  putUnanswered = true;
-  try {
-    const { iframe, posted } = await openConfigUi();
+for (const [error, reason] of [
+  [new DOMException('The gateway did not answer in time', 'TimeoutError'), 'toast.requestTimeout'],
+  [new TypeError('Failed to fetch'), 'toast.connectionLost.message'],
+] as const) {
+  test(`PluginConfigUi words a save that fails with "${error.message}" for the editor`, async () => {
+    putUnanswered = error;
+    try {
+      const { iframe, posted } = await openConfigUi();
 
-    messageFrom(iframe.contentWindow as Window, { type: 'config:save', config: { field1: 'x' } });
+      messageFrom(iframe.contentWindow as Window, { type: 'config:save', config: { field1: 'x' } });
 
-    const message = i18next.t('toast.requestTimeout');
-    await rtl.waitFor(() => assert.deepEqual(posted, [{ type: 'config:error', message }]));
-  } finally {
-    putUnanswered = false;
-  }
-});
+      await rtl.waitFor(() => assert.deepEqual(posted, [{ type: 'config:error', message: i18next.t(reason) }]));
+    } finally {
+      putUnanswered = null;
+    }
+  });
+}

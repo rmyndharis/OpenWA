@@ -35,7 +35,7 @@ import { pluginsApi } from '../services/api';
 import type { Plugin, CatalogPlugin, PluginConfigField } from '../services/api';
 import { hardenConfigUiHtml } from '../utils/pluginFrameSecurity';
 import { onTabListKeyDown } from '../utils/tabKeys';
-import { wordTimeout } from '../utils/timeoutText';
+import { wordRequestError } from '../utils/timeoutText';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useTheme } from '../hooks/useTheme';
 import { usePluginsQuery, useSessionsQuery, queryKeys } from '../hooks/queries';
@@ -374,7 +374,7 @@ function PluginConfigUi({
           } catch (err) {
             if (!mountedRef.current) return;
             const message = err instanceof Error ? err.message : t('common.unknownError');
-            post({ type: 'config:error', message: wordTimeout(message, t) });
+            post({ type: 'config:error', message: wordRequestError(message, t) });
             toast.error(t('plugins.toasts.saveFailed'), message);
           } finally {
             void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });

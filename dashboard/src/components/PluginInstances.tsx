@@ -12,7 +12,7 @@ import {
 import { isValidInstanceId, isValidInstanceSecret, parseEditScope, parseInstanceConfig } from '../utils/instanceForm';
 import { captionLength } from '../utils/bulkMedia';
 import { copyToClipboard } from '../utils/clipboard';
-import { wordTimeout } from '../utils/timeoutText';
+import { wordRequestError } from '../utils/timeoutText';
 import { Modal } from './Modal';
 import { useToast } from '../hooks/useToast';
 import './PluginInstances.css';
@@ -141,7 +141,7 @@ export function PluginInstances({
     } catch (err) {
       const e = err as Error & { status?: number };
       if (mountedRef.current) {
-        setFormError(e.status === 409 ? t('plugins.instances.errors.duplicateId') : wordTimeout(e.message, t));
+        setFormError(e.status === 409 ? t('plugins.instances.errors.duplicateId') : wordRequestError(e.message, t));
       }
     } finally {
       createPendingRef.current = false;
@@ -205,7 +205,7 @@ export function PluginInstances({
         toast.success(t('plugins.instances.toasts.updated'), instanceId);
       }
     } catch (err) {
-      if (mountedRef.current && editVisit.current === visit) setEditError(wordTimeout((err as Error).message, t));
+      if (mountedRef.current && editVisit.current === visit) setEditError(wordRequestError((err as Error).message, t));
     } finally {
       editPendingRef.current = false;
       endBusy();

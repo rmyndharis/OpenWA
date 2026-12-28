@@ -81,8 +81,9 @@ test('an error that only mentions a failed load or a gateway status keeps its ow
     raise([
       ['Install failed', download],
       ['Send failed', upstream],
+      ['Catalog failed', 'Failed to fetch plugin catalog: Upstream returned HTTP 404'],
     ]),
-    ['Install failed', 'Send failed'],
+    ['Install failed', 'Send failed', 'Catalog failed'],
   );
 });
 
