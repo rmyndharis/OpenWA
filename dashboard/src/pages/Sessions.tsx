@@ -56,6 +56,7 @@ import { formatLastActive, formatSessionStatus } from '../utils/sessionDisplay';
 import { normalizePhoneText } from '../utils/phone';
 import { isUncertainSendOutcome } from '../utils/composerSend';
 import { isComposingKey } from '../utils/composition';
+import { isConnectionLost, wordRequestError } from '../utils/timeoutText';
 import { onTabListKeyDown } from '../utils/tabKeys';
 
 /**
@@ -341,10 +342,13 @@ export function Sessions() {
       void invalidateSessionQueries(queryClient, queryKeys.sessions);
     },
     // The hook's toast reports the refusal; a failed list read keeps the banner, since it still
-    // describes the list on screen. A create that may have been made all the same reads the list instead.
-    onFailed: (msg, err) => {
-      if (isUncertainSendOutcome(err)) void fetchSessions();
-      else if (!listReadFailed.current) setError(msg);
+    // describes the list on screen. A create that may have been made all the same reads the list first,
+    // and needs no message once the session is in it.
+    onFailed: async (msg, err, name) => {
+      if (isUncertainSendOutcome(err) && (await fetchSessions()).some(session => session.name === name)) return;
+      if (listReadFailed.current) return;
+      // The list was read after a lost connection, so the server can be reached.
+      setError(isConnectionLost(msg) ? t('sessions.create.errorDefault') : wordRequestError(msg, t));
     },
   });
 

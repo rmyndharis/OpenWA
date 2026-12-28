@@ -761,6 +761,32 @@ test('a create without an answer reads the list again, which shows the session i
   }
 });
 
+// A toast is gone after a few seconds, so what the list does not answer stays above it.
+const NOT_CREATED = "Session 'retry-bot' was not created: another database transaction stayed open. Retry the create.";
+const NO_ANSWER =
+  'The gateway did not answer in time. A change may still have been applied: check before trying again.';
+for (const [cause, fail, reason] of [
+  ['a refusal to be retried', () => (createFailure = { status: 503, message: NOT_CREATED }), NOT_CREATED],
+  ['no answer', () => (unanswered = () => undefined), NO_ANSWER],
+  // The list was read a moment ago, so the message does not say that the server cannot be reached.
+  ['a lost connection', () => (createFailure = { status: 502, message: 'HTTP 502' }), 'Failed to create session'],
+] as const) {
+  test(`a create that ends in ${cause} keeps its reason above a list without the session`, async () => {
+    const { screen, fireEvent, within, waitFor } = rtl;
+    resetFetchCalls();
+    fail();
+    renderSessions();
+    await screen.findByText('new-device');
+    fireEvent.click(screen.getByRole('button', { name: 'New Session' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByPlaceholderText('e.g., marketing-bot'), { target: { value: 'retry-bot' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => assert.ok(screen.queryAllByText(reason).some(el => !el.closest('.toast'))));
+    assert.equal(fetchCalls.filter(c => c.method === 'GET' && c.path === '/api/sessions').length, 2);
+  });
+}
+
 test('a delete without an answer reads the list again, which shows the session gone', async () => {
   const { screen, fireEvent, within, waitFor } = rtl;
   resetFetchCalls();
