@@ -413,6 +413,7 @@ export function Chats() {
               loading: tabData.statusesQuery.isLoading,
               // Told by all that was read: `groups` holds only what the search leaves of it.
               error: tabData.statusesQuery.isError && !tabData.statusesQuery.data?.length,
+              stale: tabData.statusesQuery.isError && !!tabData.statusesQuery.data?.length,
               groups: tabData.groupedStatuses,
               activeContactId: activeStatusContactId,
               onSelectContact: setActiveStatusContactId,

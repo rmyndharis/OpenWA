@@ -1,5 +1,6 @@
-// A list that was read once is read again now and then, such as when its window comes back to the front. When that
-// fails, the list stays on screen: only without one is the error all there is to show.
+// A list that was read once is read again now and then, such as after a change, or when its window comes back to the
+// front. When that fails, the list stays on screen under a notice: what is on it can be out of date. Only without a list
+// is the error all there is to show.
 import '../test-helpers/register-hooks.ts';
 import { test, before, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -84,6 +85,16 @@ const readAgain = () =>
     await new Promise(resolve => setTimeout(resolve, 5));
   });
 
+/** The notices on screen, each of which has to stay in view: above the box that `row` scrolls in, not in it. */
+const notices = (row: string) => {
+  const below = rtl.screen.getByText(row);
+  const box = below.closest('.chats-list, .messages-list, .compose-recipients') ?? below;
+  return rtl.screen.queryAllByRole('alert').map(alert => {
+    const above = alert.compareDocumentPosition(box) === Node.DOCUMENT_POSITION_FOLLOWING;
+    return `${above ? 'above' : 'not above'} the list: ${alert.textContent}`;
+  });
+};
+
 const noop = () => {};
 const lists: [name: string, row: string, error: string, content: () => Promise<ReactElement>][] = [
   [
@@ -119,6 +130,7 @@ for (const [name, row, error, content] of lists) {
     const { screen } = rtl;
     show(await content());
     await screen.findByText(row);
+    assert.deepEqual(notices(row), []);
 
     down = true;
     await readAgain();
@@ -127,12 +139,13 @@ for (const [name, row, error, content] of lists) {
       .getAll()
       .map(query => query.state.status);
     assert.ok(states.includes('error'), `the read did not fail: ${states.join(', ')}`);
-    assert.deepEqual([screen.queryAllByText(row).length, screen.queryAllByText(error).length], [1, 0]);
+    assert.deepEqual(notices(row), [`above the list: ${error}`]);
 
     rtl.cleanup();
     queryClient.clear();
     show(await content());
     await screen.findByText(error);
+    assert.equal(screen.queryAllByRole('alert').length, 0);
   });
 }
 
@@ -148,10 +161,12 @@ test('posts of a channel: what was read stays when it cannot be read again', asy
       onClose: noop,
     });
   const { rerender } = rtl.render(pane(['First post']));
-  const texts = () => ['First post', /^Couldn't load messages/].map(text => rtl.screen.queryAllByText(text).length);
-  assert.deepEqual(texts(), [1, 0]);
+  const error = "Couldn't load messages. Check the server logs.";
+  // The feed opens at its newest post, far below a notice that would scroll with it.
+  assert.deepEqual(notices('First post'), [`above the list: ${error}`]);
   rerender(pane([]));
-  assert.deepEqual(texts(), [0, 1]);
+  rtl.screen.getByText(error);
+  assert.equal(rtl.screen.queryAllByRole('alert').length, 0);
 });
 
 test('statuses: what was read stays when it cannot be read again, and a search in it finds as much as before', async () => {
@@ -172,9 +187,9 @@ test('statuses: what was read stays when it cannot be read again, and a search i
   await screen.findByText('Anna');
   down = true;
   await readAgain();
-  assert.deepEqual(texts(), [1, 0, 0, 0]);
+  assert.deepEqual(notices('Anna'), ['above the list: Failed to load statuses.']);
   search('nobody');
-  assert.deepEqual(texts(), [0, 1, 0, 0]);
+  assert.deepEqual(texts(), [0, 1, 1, 0]);
 
   rtl.cleanup();
   queryClient.clear();

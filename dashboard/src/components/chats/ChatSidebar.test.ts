@@ -286,14 +286,18 @@ test('channels that were read stay when they cannot be read again', () => {
   const news = [{ id: '1@newsletter', name: 'News' }];
   const shown = (all: Channel[], found: Channel[]) => {
     const { container } = renderSidebar('channels', [], { all, shown: found }, { failed: true });
-    const text = (part: string) => container.querySelector(`.chats-list ${part}`)?.textContent;
-    const result = text('.chat-item-name') ?? text('.chats-list-empty');
+    const list = container.querySelector('.chats-list')!;
+    const text = (part: string) => list.querySelector(part)?.textContent;
+    // The notice is above the list, and does not scroll away with it.
+    const above = list.previousElementSibling;
+    const notice = above?.getAttribute('role') === 'alert' ? above.textContent : null;
+    const result = [text('.chat-item-name') ?? text('.chats-list-empty'), notice];
     rtl.cleanup();
     return result;
   };
 
-  assert.equal(shown(news, news), 'News');
+  assert.deepEqual(shown(news, news), ['News', t('dashboard.loadError')]);
   // A search that matches no channel is told apart from a list that could not be read.
-  assert.equal(shown(news, []), t('chats.empty'));
-  assert.equal(shown([], []), t('chats.channels.notReady'));
+  assert.deepEqual(shown(news, []), [t('chats.empty'), t('dashboard.loadError')]);
+  assert.deepEqual(shown([], []), [t('chats.channels.notReady'), null]);
 });

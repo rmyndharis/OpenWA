@@ -15,7 +15,7 @@ import {
   BarChart,
   Bar,
 } from 'recharts';
-import { BarChart3 } from 'lucide-react';
+import { AlertCircle, BarChart3 } from 'lucide-react';
 import { useStatsMessagesQuery } from '../hooks/queries';
 import type { MessageType, StatsPeriod } from '../services/api';
 import { formatTick } from '../utils/chartTicks';
@@ -111,6 +111,14 @@ export function DashboardCharts() {
           ))}
         </div>
       </div>
+
+      {/* A failed refetch keeps the charts on screen, which can be out of date. */}
+      {isError && hasData && (
+        <div className="error-banner" role="alert">
+          <AlertCircle size={20} />
+          <span className="error-banner-text">{t('dashboard.charts.error')}</span>
+        </div>
+      )}
 
       {isLoading ? (
         <div className="charts-empty">{t('common.loading')}</div>

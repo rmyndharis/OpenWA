@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Loader2, X } from 'lucide-react';
+import { AlertCircle, Loader2, X } from 'lucide-react';
 import { contactApi, sessionApi } from '../../services/api';
 import { useDeniedPermissions, useRole } from '../../hooks/useRole';
 import { useToast } from '../../hooks/useToast';
@@ -401,6 +401,13 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
                 value={composeRecipientSearch}
                 onChange={e => setComposeRecipientSearch(e.target.value)}
               />
+              {/* A failed refetch keeps the contacts on screen, which can be out of date. */}
+              {composeContactsQuery.isError && composeContacts.length > 0 && (
+                <div className="error-banner" role="alert">
+                  <AlertCircle size={20} />
+                  <span className="error-banner-text">{t('dashboard.loadError')}</span>
+                </div>
+              )}
               <div className="compose-recipients">
                 {composeContactsQuery.isLoading ? (
                   <div className="compose-recipients-empty">

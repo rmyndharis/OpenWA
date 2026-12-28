@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, Check, Loader2, Phone, Search, Users, X } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Check, Loader2, Phone, Search, Users, X } from 'lucide-react';
 import { contactApi, sessionApi, type Chat, type Contact } from '../../services/api';
 import { formatPhoneForDisplay, isolateNumber } from '../../utils/formatPhone';
 import { useDeniedPermissions } from '../../hooks/useRole';
@@ -325,6 +325,14 @@ function NewChatPanel({ sessionId, onOpenChat, findListedChat, onClose }: NewCha
         )}
       </div>
       {showNumberHint && <p className="new-chat-hint">{t('chats.newChat.numberHint')}</p>}
+
+      {/* A failed refetch keeps the contacts on screen, which can be out of date. */}
+      {contactsQuery.isError && contacts.length > 0 && (
+        <div className="error-banner" role="alert">
+          <AlertCircle size={20} />
+          <span className="error-banner-text">{t('chats.newChat.contactsError')}</span>
+        </div>
+      )}
 
       <div className="chats-list new-chat-list">
         {!isGroupMode && !normalizedQuery && (

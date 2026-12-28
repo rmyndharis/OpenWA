@@ -96,7 +96,10 @@ interface ChatSidebarProps {
   };
   statusTab: {
     loading: boolean;
+    /** Set when no statuses could be read. */
     error: boolean;
+    /** Set when the statuses on screen could not be read again. */
+    stale?: boolean;
     groups: ContactStatusGroup[];
     activeContactId: string | null;
     onSelectContact: (contactId: string) => void;
@@ -443,6 +446,10 @@ function ChatSidebar({
   }
   // Read on every render of the list, so the rows' Today and Yesterday move on with the first render of a new day.
   const today = new Date().toDateString();
+  const channelsStale = Boolean(channelsTab.query.error && channelsTab.query.data?.length);
+  const staleReason =
+    (activeTab === 'channels' && channelsStale && t('dashboard.loadError')) ||
+    (activeTab === 'status' && statusTab.stale && t('chats.status.loadError'));
 
   if (newChatPanel) {
     return <aside className="chats-sidebar">{newChatPanel}</aside>;
@@ -653,6 +660,14 @@ function ChatSidebar({
               )}
             </>
           )}
+        </div>
+      )}
+
+      {/* A failed refetch keeps the channels or statuses on screen, which can be out of date. */}
+      {staleReason && (
+        <div className="error-banner" role="alert">
+          <AlertCircle size={20} />
+          <span className="error-banner-text">{staleReason}</span>
         </div>
       )}
 

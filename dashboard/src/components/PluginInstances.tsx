@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, Copy, Check, RefreshCw, Pencil, Trash2, Loader2, Power, AlertTriangle } from 'lucide-react';
+import { Plus, Copy, Check, RefreshCw, Pencil, Trash2, Loader2, Power, AlertCircle, AlertTriangle } from 'lucide-react';
 import type { InstanceView, MintedInstance } from '../services/api';
 import {
   usePluginInstancesQuery,
@@ -250,6 +250,14 @@ export function PluginInstances({
           {t('plugins.instances.create')}
         </button>
       </div>
+
+      {/* A failed refetch keeps the list on screen, which can be out of date. */}
+      {isError && instances.length > 0 && (
+        <div className="error-banner" role="alert">
+          <AlertCircle size={20} />
+          <span className="error-banner-text">{t('plugins.instances.loadError')}</span>
+        </div>
+      )}
 
       {isLoading ? (
         <div className="pi-loading">
