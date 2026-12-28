@@ -98,6 +98,7 @@ function resetFetchCalls(): void {
   fetchCalls.length = 0;
   sessionProxy = { enabled: false, proxyType: null, proxyHost: null, hasCredentials: false };
   proxyGetFails = false;
+  unanswered = null;
   sessionListFailures = 0;
   sessionListEmpty = false;
   distinctFailureMessages = false;
@@ -140,6 +141,8 @@ let sessionConfig = {
   linkPreview: null as boolean | null,
 };
 let configPatchFails = false;
+// When set, the next request that changes something runs this, which is what the gateway made of it, and gets no answer.
+let unanswered: (() => void) | null = null;
 let proxyGetFails = false;
 // How many of the next GET /api/sessions reads fail, as they do while the gateway is down.
 let sessionListFailures = 0;
@@ -220,6 +223,12 @@ function installFetchStub(): void {
       }
     }
     fetchCalls.push({ method, path, body, at: performance.now() });
+
+    if (unanswered && method !== 'GET') {
+      unanswered();
+      unanswered = null;
+      return Promise.reject(new DOMException('The gateway did not answer in time', 'TimeoutError'));
+    }
 
     if (method === 'GET' && path === '/api/sessions') {
       if (listRefusals > 0) {
@@ -727,6 +736,51 @@ test('a failed refetch keeps the rows, and a search that matches none still show
   fireEvent.change(screen.getByPlaceholderText(/Search sessions/), { target: { value: 'no-such-session' } });
   await screen.findByText('No sessions found');
   screen.getByText('gateway unavailable');
+});
+
+// A change that got no answer can have been made all the same, so the page reads what the gateway has.
+test('a create without an answer reads the list again, which shows the session it made', async () => {
+  const { screen, fireEvent, within } = rtl;
+  resetFetchCalls();
+  const made: Session = { ...SESSION_QR, id: 'sess-slow-1', name: 'slow-bot', status: 'created', engineLoaded: false };
+  unanswered = () => SESSIONS.push(made);
+  try {
+    renderSessions();
+    await screen.findByText('new-device');
+    fireEvent.click(screen.getByRole('button', { name: 'New Session' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByPlaceholderText('e.g., marketing-bot'), { target: { value: 'slow-bot' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+
+    await screen.findByText('slow-bot');
+    // The toast has the reason; the list on screen is current, so no banner speaks of it.
+    const reasons = screen.getAllByText(/did not answer in time/).map(el => el.closest('.toast') !== null);
+    assert.deepEqual(reasons, [true]);
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(made), 1);
+  }
+});
+
+test('a delete without an answer reads the list again, which shows the session gone', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  resetFetchCalls();
+  const row: Session = { ...SESSION_STALE_ENGINE, id: 'sess-slow-2', name: 'slow-gone' };
+  const leave = () => {
+    if (SESSIONS.includes(row)) SESSIONS.splice(SESSIONS.indexOf(row), 1);
+  };
+  SESSIONS.push(row);
+  unanswered = leave;
+  try {
+    renderSessions();
+    const card = (await screen.findByText('slow-gone')).closest('.session-card') as HTMLElement;
+    fireEvent.click(within(card).getByRole('button', { name: 'Delete' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => assert.equal(screen.queryAllByText('slow-gone').length, 0));
+    screen.getByText(/did not answer in time/);
+  } finally {
+    leave();
+  }
 });
 
 test('Enter in the name field follows the same gate as the Create button', async () => {
@@ -2598,6 +2652,20 @@ test('a rejected write reverts the toggle instead of leaving it showing a state 
   // are being auto-rejected when the gateway still has it off.
   await rtl.waitFor(() => assert.equal((rtl.screen.getByRole('checkbox') as HTMLInputElement).checked, false));
   configPatchFails = false;
+});
+
+test('a toggle whose write got no answer shows what the gateway stored', async () => {
+  resetFetchCalls();
+  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000, linkPreview: null };
+  unanswered = () => (sessionConfig.autoRejectCalls = true);
+  renderSessions();
+
+  rtl.fireEvent.click(await openDetailFor('new-device'));
+  await rtl.screen.findByText(/did not answer in time/);
+  await rtl.waitFor(() => {
+    const toggle = rtl.screen.getByRole<HTMLInputElement>('checkbox');
+    assert.deepEqual([toggle.checked, toggle.disabled], [true, false]);
+  });
 });
 
 // Close stays enabled while a toggle is saving, so another session's modal can be open by the time the

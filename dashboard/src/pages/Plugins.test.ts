@@ -52,6 +52,9 @@ let pluginListFails = false;
 const UNINSTALLED = `Plugin ${PLUGIN.id} uninstalled successfully`;
 let deleteReply: { success: boolean; message: string } = { success: true, message: UNINSTALLED };
 let configUiHtml: string | null = null;
+// Whether a request that changes something gets no answer: the gateway may have done it or not.
+let changesUnanswered = false;
+const NO_ANSWER = 'The gateway did not answer in time';
 // Every path the page asked for, in order.
 const requested: string[] = [];
 
@@ -61,6 +64,7 @@ function installFetchStub(): void {
     const path = url.replace(/^https?:\/\/[^/]+/, '');
     const method = init?.method ?? 'GET';
     requested.push(path);
+    if (method !== 'GET' && changesUnanswered) return Promise.reject(new DOMException(NO_ANSWER, 'TimeoutError'));
     if (method === 'GET' && path === `/api/plugins/${PLUGIN.id}/config-ui` && configUiHtml !== null) {
       return Promise.resolve(new Response(configUiHtml, { status: 200, headers: { 'Content-Type': 'text/html' } }));
     }
@@ -145,6 +149,7 @@ afterEach(() => {
   pluginListFails = false;
   deleteReply = { success: true, message: UNINSTALLED };
   configUiHtml = null;
+  changesUnanswered = false;
   requested.length = 0;
   document.head.querySelectorAll('meta[name="openwa-csp-nonce"]').forEach(el => el.remove());
   rtl.cleanup();
@@ -657,3 +662,74 @@ test('same-tick double-click on plugin toggle fires only one disable request', a
   await waitFor(() => assert.equal((toggleBtn as HTMLButtonElement).disabled, false));
   assert.equal(requested.filter(p => p === `/api/plugins/${PLUGIN.id}/disable`).length, 1);
 });
+
+const ECHO = { id: 'echo', name: 'Echo', version: '1.0.0', installed: false, download: 'https://example.invalid/echo' };
+const OUTDATED = {
+  ...ECHO,
+  id: PLUGIN.id,
+  name: 'Welcome',
+  installed: true,
+  installedVersion: '1',
+  updateAvailable: true,
+};
+async function openCatalog(): Promise<void> {
+  rtl.fireEvent.click(await rtl.screen.findByRole('button', { name: /^Install plugin/ }));
+  rtl.fireEvent.click(document.querySelectorAll<HTMLButtonElement>('.install-tab')[1]);
+  await rtl.screen.findByText('Echo');
+}
+const press = async (name: string): Promise<void> => {
+  rtl.fireEvent.click(await rtl.screen.findByRole('button', { name }));
+};
+const configure = async (tab?: string) => {
+  rtl.fireEvent.click(await rtl.screen.findByTitle('Configure'));
+  if (tab) rtl.fireEvent.click(await rtl.screen.findByRole('tab', { name: tab }));
+};
+const overrideMain = async () => {
+  await configure('Sessions');
+  const select = await rtl.screen.findByRole('combobox', { name: 'Select a session…' });
+  await rtl.findByText(select, 'Main');
+  rtl.fireEvent.change(select, { target: { value: SESSION.id } });
+};
+const changes: Record<string, () => Promise<void>> = {
+  'Disabling a plugin': () => press('Disable'),
+  'Saving its configuration': () => configure().then(() => press('Save Configuration')),
+  'Saving the sessions it runs for': () => configure('Sessions').then(() => press('Save activation')),
+  'Saving an override': () => overrideMain().then(() => press('Save override')),
+  'Clearing an override': () => overrideMain().then(() => press('Clear override')),
+  'Uninstalling a plugin': async () => {
+    window.confirm = () => true;
+    rtl.fireEvent.click(await rtl.screen.findByTitle('Uninstall'));
+  },
+  'Uploading a plugin': async () => {
+    await press('Install plugin1');
+    const file = new File(['zip'], 'greeter.zip', { type: 'application/zip' });
+    rtl.fireEvent.change(document.querySelector('.install-drop input')!, { target: { files: [file] } });
+    await rtl.screen.findByText('greeter.zip');
+    rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Install plugin' }));
+  },
+  'Installing from the catalog': () => openCatalog().then(() => press('Install')),
+  'Updating from the catalog': () => openCatalog().then(() => press('Update')),
+};
+// What the page shows may be out of date by a change nobody answered for, as by one that went through.
+for (const [change, make] of Object.entries(changes)) {
+  test(`${change} without an answer reads the plugins again`, async () => {
+    const realConfirm = window.confirm;
+    catalogReply = () => Promise.resolve(jsonResponse([ECHO, OUTDATED]));
+    changesUnanswered = true;
+    renderPlugins();
+    await rtl.waitFor(() => assert.equal(catalogReads, 1));
+    await rtl.screen.findByTitle('Configure');
+    const lists = () => requested.filter(path => path === '/api/plugins').length;
+    assert.equal(lists(), 1);
+    try {
+      await make();
+      await rtl.waitFor(() => assert.equal(lists(), 2));
+      // Whether a plugin is installed, and in which version, is a part of what the catalog answers.
+      const flags = /install|uploading|updating/i.test(change);
+      await rtl.waitFor(() => assert.equal(catalogReads, flags ? 2 : 1));
+      await rtl.waitFor(() => assert.equal(queryClient?.isFetching(), 0));
+    } finally {
+      window.confirm = realConfirm;
+    }
+  });
+}

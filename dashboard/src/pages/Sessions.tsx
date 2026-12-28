@@ -54,6 +54,7 @@ import { Modal } from '../components/Modal';
 import './Sessions.css';
 import { formatLastActive, formatSessionStatus } from '../utils/sessionDisplay';
 import { normalizePhoneText } from '../utils/phone';
+import { isUncertainSendOutcome } from '../utils/composerSend';
 import { isComposingKey } from '../utils/composition';
 import { onTabListKeyDown } from '../utils/tabKeys';
 
@@ -340,9 +341,10 @@ export function Sessions() {
       void invalidateSessionQueries(queryClient, queryKeys.sessions);
     },
     // The hook's toast reports the refusal; a failed list read keeps the banner, since it still
-    // describes the list on screen.
-    onFailed: msg => {
-      if (!listReadFailed.current) setError(msg);
+    // describes the list on screen. A create that may have been made all the same reads the list instead.
+    onFailed: (msg, err) => {
+      if (isUncertainSendOutcome(err)) void fetchSessions();
+      else if (!listReadFailed.current) setError(msg);
     },
   });
 
@@ -525,6 +527,8 @@ export function Sessions() {
       const msg = err instanceof Error ? err.message : t('sessions.delete.errorDefault');
       console.error('Failed to delete:', err);
       toast.error(t('sessions.delete.errorTitle'), msg);
+      // It may be gone all the same. Not waited for: the dialog would stay for as long as this read takes.
+      void fetchSessions();
     } finally {
       deletingRef.current = false;
       setDeletingId(null);
@@ -660,6 +664,9 @@ export function Sessions() {
       // when the gateway never accepted the change.
       if (configSessionId.current === id) setSessionConfig(previous);
       toast.error(t('sessions.details.autoRejectCalls'), err instanceof Error ? err.message : t('common.unknownError'));
+      // A write that got no answer can have been stored all the same.
+      const stored = await sessionApi.getConfig(id).catch(() => null);
+      if (stored && configSessionId.current === id) setSessionConfig(stored);
     } finally {
       savingConfigIdsRef.current.delete(id);
       setSavingConfigIds(current => {

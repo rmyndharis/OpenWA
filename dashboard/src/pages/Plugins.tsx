@@ -368,7 +368,6 @@ function PluginConfigUi({
               ? await pluginsApi.updateSessionConfig(plugin.id, sessionId, sparseSessionOverride(rawConfig, plugin))
               : await pluginsApi.updateConfig(plugin.id, rawConfig);
             if (!res.success) throw new Error(res.message);
-            void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
             if (!mountedRef.current) return;
             post({ type: 'config:saved' });
             toast.success(t('plugins.toasts.savedTitle'), t('plugins.toasts.savedDesc'));
@@ -378,6 +377,7 @@ function PluginConfigUi({
             post({ type: 'config:error', message: wordTimeout(message, t) });
             toast.error(t('plugins.toasts.saveFailed'), message);
           } finally {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
             savingRef.current = false;
             onBusyDeltaRef.current?.(-1);
           }
@@ -447,13 +447,13 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
     onBusyDeltaRef.current?.(1);
     try {
       await pluginsApi.setSessions(plugin.id, mode === 'all' ? ['*'] : Array.from(picked));
-      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
       if (mountedRef.current) toast.success(t('plugins.toasts.savedTitle'), t('plugins.toasts.savedDesc'));
     } catch (err) {
       if (mountedRef.current) {
         toast.error(t('plugins.toasts.saveFailed'), err instanceof Error ? err.message : t('common.unknownError'));
       }
     } finally {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
       savingActRef.current = false;
       if (mountedRef.current) setSavingAct(false);
       onBusyDeltaRef.current?.(-1);
@@ -517,13 +517,13 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
         sparseSessionOverride(overrideCfg, plugin),
       );
       if (!res.success) throw new Error(res.message);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
       if (mountedRef.current) toast.success(t('plugins.toasts.savedTitle'), t('plugins.toasts.savedDesc'));
     } catch (err) {
       if (mountedRef.current) {
         toast.error(t('plugins.toasts.saveFailed'), err instanceof Error ? err.message : t('common.unknownError'));
       }
     } finally {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
       savingOverrideRef.current = false;
       if (mountedRef.current) setSavingOverride(false);
       onBusyDeltaRef.current?.(-1);
@@ -550,13 +550,13 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
           ),
         );
       }
-      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
       if (mountedRef.current) toast.success(t('plugins.toasts.savedTitle'), t('plugins.toasts.savedDesc'));
     } catch (err) {
       if (mountedRef.current) {
         toast.error(t('plugins.toasts.saveFailed'), err instanceof Error ? err.message : t('common.unknownError'));
       }
     } finally {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
       savingOverrideRef.current = false;
       if (mountedRef.current) setSavingOverride(false);
       onBusyDeltaRef.current?.(-1);
@@ -750,6 +750,7 @@ export default function Plugins() {
   const installModalBusy = installing || installingId !== null;
   const configModalBusy = savingConfig || childBusyCount > 0;
 
+  // After a change that failed as well: one that got no answer can have been made all the same.
   const refetchAll = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
   };
@@ -786,13 +787,13 @@ export default function Plugins() {
           res.message,
         );
       }
-      refetchAll();
     } catch (err) {
       toast.error(
         t('plugins.toasts.errorTitle'),
         err instanceof Error ? err.message : t('plugins.toasts.errorDefault'),
       );
     } finally {
+      refetchAll();
       endAction(plugin.id);
     }
   };
@@ -842,12 +843,12 @@ export default function Plugins() {
         fillClearedFields(schemaConfig, configPlugin.config, configPlugin.configSchema?.properties ?? {}),
       );
       if (!res.success) throw new Error(res.message);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
       toast.success(t('plugins.toasts.savedTitle'), t('plugins.toasts.savedDesc'));
       setShowConfigModal(false);
     } catch (err) {
       toast.error(t('plugins.toasts.saveFailed'), err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
+      refetchAll();
       savingConfigRef.current = false;
       setSavingConfig(false);
     }
@@ -867,15 +868,15 @@ export default function Plugins() {
     setInstalling(true);
     try {
       const installed = await pluginsApi.install(installFile);
-      refetchAll();
-      // The catalog's installed and update flags are computed per request, so they changed too.
-      void loadCatalog();
       toast.success(t('plugins.toasts.installed', 'Plugin installed'), installed.name);
       setShowInstallModal(false);
       setInstallFile(null);
     } catch (err) {
       toast.error(t('plugins.toasts.installFailed', 'Install failed'), err instanceof Error ? err.message : '');
     } finally {
+      refetchAll();
+      // The catalog's installed and update flags are computed per request, so they changed too.
+      void loadCatalog();
       installBusyRef.current = false;
       setInstalling(false);
     }
@@ -927,6 +928,8 @@ export default function Plugins() {
       toast.success(t('plugins.toasts.installed', 'Plugin installed'), installed.name);
     } catch (err) {
       toast.error(t('plugins.toasts.installFailed', 'Install failed'), err instanceof Error ? err.message : '');
+      refetchAll();
+      void loadCatalog();
     } finally {
       installBusyRef.current = false;
       setInstallingId(null);
@@ -951,6 +954,8 @@ export default function Plugins() {
       toast.success(t('plugins.catalog.updated', 'Plugin updated'), `${updated.name} v${updated.version}`);
     } catch (err) {
       toast.error(t('plugins.toasts.updateFailed', 'Update failed'), err instanceof Error ? err.message : '');
+      refetchAll();
+      void loadCatalog();
     } finally {
       installBusyRef.current = false;
       setInstallingId(null);
@@ -963,8 +968,6 @@ export default function Plugins() {
     startAction(plugin.id);
     try {
       const res = await pluginsApi.uninstall(plugin.id);
-      refetchAll();
-      void loadCatalog();
       // The server ships with this page, so any answer but its plain one reports work left behind (a registry entry
       // the uninstall could not drop), and with the card gone the answer is all that is left to say so. It stays until
       // closed: it names the call left to make, and is too long to read before a timed toast leaves.
@@ -984,6 +987,8 @@ export default function Plugins() {
     } catch (err) {
       toast.error(t('plugins.toasts.uninstallFailed', 'Uninstall failed'), err instanceof Error ? err.message : '');
     } finally {
+      refetchAll();
+      void loadCatalog();
       endAction(plugin.id);
     }
   };
