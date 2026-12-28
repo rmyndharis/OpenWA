@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.1] - 2026-12-28
+
 ### Added
 
 - Chat list: `lastMessageFromMe` tells whether the account sent the message a chat is previewed with, so finding the
