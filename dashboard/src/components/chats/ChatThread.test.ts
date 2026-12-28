@@ -2172,6 +2172,17 @@ test('the reaction popover opens below its icon when it would lie above the thre
   assert.match(css, /\.reaction-quick-popover\[data-below\] \{[^}]*top:\s*100%;/);
 });
 
+// It opened the moment a pointer crossed the icon, over the button that pointer was on its way to, and the click sent a
+// reaction. Hidden it takes no click, but a focused emoji would lose the focus.
+test('the reaction popover waits for a pointer that stays on its icon, and not for the keyboard', () => {
+  const css = readFileSync(new URL('../../pages/Chats.css', import.meta.url), 'utf8');
+  const wait = /\.reaction-trigger-wrapper:hover:not\(:focus-within\) \.reaction-quick-popover \{([^}]*)\}/.exec(
+    css,
+  )?.[1];
+  assert.match(wait ?? '', /animation:\s*reactionPopoverReveal 1ms 250ms backwards;/);
+  assert.match(css, /@keyframes reactionPopoverReveal \{\s*from \{\s*visibility:\s*hidden;\s*\}\s*\}/);
+});
+
 test('the scroll-to-bottom button is the last child of the scroller and jumps without animating', async () => {
   const messages: ChatMessageView[] = ['1', '2'].map(n => ({
     ...PROMPT,

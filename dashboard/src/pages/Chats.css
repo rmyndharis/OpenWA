@@ -2977,6 +2977,18 @@
   display: flex;
 }
 
+/* Only a pointer that stays on the icon opens it. Opened at once, it lay over what a pointer passing the icon was on its
+   way to, and the click sent a reaction. The keyboard opens it at once: a hidden emoji would lose the focus. */
+.chats-page .reaction-trigger-wrapper:hover:not(:focus-within) .reaction-quick-popover {
+  animation: reactionPopoverReveal 1ms 250ms backwards;
+}
+
+@keyframes reactionPopoverReveal {
+  from {
+    visibility: hidden;
+  }
+}
+
 .chats-page .reaction-quick-popover button {
   background: transparent;
   border: none;
