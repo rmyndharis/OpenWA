@@ -557,9 +557,10 @@ describe('downloading the file of a message found on whatsapp-web.js', () => {
     );
 
     it.each([
-      ['of one session', '0', 1],
-      ['of two sessions while INBOUND_MEDIA_GLOBAL_CONCURRENCY is set', '4', 2],
-    ])('is fetched after the other files asked for, %s', async (_which, ceiling, count) => {
+      ['after the others of its session', '0', 1, 1],
+      ['after those of every session while INBOUND_MEDIA_GLOBAL_CONCURRENCY is set', '4', 2, 1],
+      ['beside those of another session while it is not', '0', 2, 2],
+    ])('is fetched %s', async (_which, ceiling, count, atOnce) => {
       process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY = ceiling;
       const sessions = Array.from({ length: count }, () => wire());
       const answers: Array<(file: unknown) => void> = [];
@@ -570,10 +571,26 @@ describe('downloading the file of a message found on whatsapp-web.js', () => {
 
       for (const started of [1, 2]) {
         await turn();
-        expect(answers).toHaveLength(started);
+        expect(answers).toHaveLength(Math.max(started, atOnce));
         answers[started - 1](FILE);
       }
       await expect(Promise.all(requests)).resolves.toHaveLength(2);
+    });
+
+    it('keeps only its own session waiting when its page never answers', async () => {
+      process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY = '4';
+      process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = '100';
+      const frozen = wire();
+      let thaw!: (file: unknown) => void;
+      frozen.page.evaluate.mockImplementationOnce(() => new Promise(resolve => (thaw = resolve)));
+
+      await failureOf(request(frozen, IN));
+      await expect(request(wire(), IN)).resolves.toMatchObject({ data: FILE.data });
+      await failureOf(request(frozen, OLDER));
+      expect(frozen.page.evaluate).toHaveBeenCalledTimes(1);
+
+      thaw(FILE);
+      await expect(request(frozen, OLDER)).resolves.toMatchObject({ data: FILE.data });
     });
 
     it('leaves one whose file expired its turn to have the phone upload it again', async () => {

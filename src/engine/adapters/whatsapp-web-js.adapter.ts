@@ -484,9 +484,17 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       );
     };
     // Per-session slot first, then the process-wide one, so a session parks at most its own
-    // INBOUND_MEDIA_CONCURRENCY waiters on the shared gate. Both are held until the download settles.
+    // INBOUND_MEDIA_CONCURRENCY waiters on the shared gate. Both are held until the download settles, save that a file
+    // asked for keeps the one slot of the process to its deadline: a frozen page would refuse those of every session.
     const slotHeld = onUnavailable
-      ? this.requestedLimiter.run(() => runRequestedMediaDownload(downloadInSlot))
+      ? this.requestedLimiter.run(async () => {
+          let settled: Promise<void> | undefined;
+          await runRequestedMediaDownload(() => {
+            settled = downloadInSlot();
+            return Promise.allSettled([boundedReady]);
+          });
+          await settled;
+        })
       : this.inboundLimiter.run(() => runUnderGlobalMediaGate(downloadInSlot));
     // The payload can reach Node after the wait below gave up on it: keep the room until it settles.
     ticket?.holdUntil(slotHeld);
