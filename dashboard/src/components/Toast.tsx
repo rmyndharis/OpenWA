@@ -47,8 +47,11 @@ export function ToastProvider({ children }: ToastProviderProps) {
   );
 
   const error = useCallback(
-    (title: string, message?: string) => {
-      const detail = message === REQUEST_TIMEOUT_MESSAGE ? t('toast.requestTimeout') : message;
+    (heading: string, message?: string) => {
+      // Many pages put the reason into the title, so it is worded there too.
+      const worded = (text: string) => text.replace(REQUEST_TIMEOUT_MESSAGE, () => t('toast.requestTimeout'));
+      const title = worded(heading);
+      const detail = message && worded(message);
       // Browser fetch rejections: Chromium 'Failed to fetch', Firefox 'NetworkError ...', WebKit exactly
       // 'Load failed' (compared whole, so 'download failed ...' keeps its own toast). A proxy answering
       // 502/503 with a non-JSON body surfaces as exactly 'HTTP <status>' (see handleErrorResponse). A 504
