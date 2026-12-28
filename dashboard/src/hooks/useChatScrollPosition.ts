@@ -355,8 +355,8 @@ export function useChatScrollPosition(
   // document order, each element is read, re-seeded and corrected for before the next, so every one is classified
   // against a layout in which the growth above it is already corrected. With an older page out, what is corrected for here
   // is added to the landing's anchor too, so the landing does not count the same pixels again; this runs before the
-  // anchor is taken and before the landing measures it. Once rows have landed above, where an element is says no more
-  // whether it was in view: what is not corrected for here is left to the landing.
+  // anchor is taken and before the landing measures it. Rows can have landed above by then, so whether an element was
+  // above the reader is told by how far the row they are on moved.
   const applyMediaGrowth = useCallback(() => {
     const batch = decodedMediaRef.current
       .splice(0)
@@ -364,7 +364,9 @@ export function useChatScrollPosition(
     const cur = containerRef.current;
     if (!cur || batch.length === 0) return;
     const containerTop = cur.getBoundingClientRect().top;
-    const anchor = olderAnchorRef.current;
+    const anchor = awaitingOlderRowsRef.current ? olderAnchorRef.current : null;
+    const rows = anchorRows(cur);
+    const held = heldRow(rows, anchor);
     let moved = false;
     for (const grown of batch) {
       const seeded = mediaHeights.current.get(grown);
@@ -373,12 +375,15 @@ export function useChatScrollPosition(
       // The element has finished growing, so its current box is the baseline for any later change (a re-decode
       // on a src swap, a lazy dimension arriving).
       mediaHeights.current.set(grown, rect.height);
-      const grew = correctionForMediaGrowth(seeded, rect.height, rect.bottom, containerTop);
+      const shift = anchor && held ? contentTop(cur, rows[held.at]) - anchor.scrollTop - held.row.top : 0;
+      const grew = correctionForMediaGrowth(seeded, rect.height, rect.bottom, containerTop + shift);
       if (grew === null) continue;
       // Added to the LIVE scrollTop, so each correction stacks on the ones applied above it.
       writeScrollTop(cur, cur.scrollTop + grew);
       moved = true;
       if (anchor) anchor.scrollTop += grew;
+      // Growth inside the row they are on leaves the top of that row where it was.
+      if (held && rows[held.at].contains(grown)) held.row.top -= grew;
       prevScrollHeightRef.current += grew;
     }
     if (moved && prevChatIdRef.current !== null) rememberPosition(prevChatIdRef.current, cur);

@@ -1506,6 +1506,16 @@ for (const scenario of [
     order: ['request', 'grow', 'commit', 'decode', 'land', 'frame'],
   },
   { name: 'when the image is in the row the reader is on', order: ['request', 'decode', 'frame', 'land'], inRow: true },
+  {
+    name: 'when the image is in the row the reader is on and a commit comes before its frame',
+    order: ['request', 'decode', 'commit', 'frame', 'land'],
+    inRow: true,
+  },
+  {
+    name: 'when the image is in the row the reader is on and the page lands before its frame',
+    order: ['request', 'decode', 'land', 'frame'],
+    inRow: true,
+  },
   { name: 'when no message row is in view', order: ['request', 'decode', 'frame', 'land'], noAnchors: true },
 ]) {
   test(`an image that decodes above the reader while an older page is out holds them ${scenario.name}`, async () => {
