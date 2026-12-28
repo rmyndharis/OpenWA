@@ -1183,6 +1183,8 @@ function ChatThread({
                         className="reaction-trigger-wrapper"
                         onMouseEnter={fitReactionPopover}
                         onFocus={fitReactionPopover}
+                        onMouseDown={event => event.currentTarget.setAttribute('data-open', '')}
+                        onMouseLeave={event => event.currentTarget.removeAttribute('data-open')}
                       >
                         <button type="button" className="action-btn reaction-btn" title={t('chats.actions.react')}>
                           <Smile size={14} />

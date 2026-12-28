@@ -2181,14 +2181,28 @@ test('the reaction popover opens below its icon when it would lie above the thre
 });
 
 // It opened the moment a pointer crossed the icon, over the button that pointer was on its way to, and the click sent a
-// reaction. Hidden it takes no click, but a focused emoji would lose the focus.
-test('the reaction popover waits for a pointer that stays on its icon, and not for the keyboard', () => {
+// reaction. Hidden it takes no click, but a focused emoji would lose the focus. A press opens it at once and holds it
+// open: Safari gives a pressed button no focus, and the row it hid in the middle of a press took no click.
+test('the reaction popover waits for a pointer that stays on its icon, and not for the keyboard or a press', () => {
   const css = readFileSync(new URL('../../pages/Chats.css', import.meta.url), 'utf8');
-  const wait = /\.reaction-trigger-wrapper:hover:not\(:focus-within\) \.reaction-quick-popover \{([^}]*)\}/.exec(
-    css,
-  )?.[1];
-  assert.match(wait ?? '', /animation:\s*reactionPopoverReveal 1ms 250ms backwards;/);
+  const [, selector, wait] = /\n([^\n{}]+) \{\s*(animation:\s*reactionPopoverReveal[^}]*)\}/.exec(css) ?? [];
+  assert.match(wait ?? '', /reactionPopoverReveal 1ms 250ms backwards;/);
   assert.match(css, /@keyframes reactionPopoverReveal \{\s*from \{\s*visibility:\s*hidden;\s*\}\s*\}/);
+
+  // jsdom has no pointer to hover with, so the rest of the selector is asked of the popover.
+  const { container } = renderThread('operator');
+  const popover = container.querySelector<HTMLElement>('.reaction-quick-popover');
+  const wrapper = popover?.parentElement;
+  assert.ok(popover && wrapper);
+  assert.match(selector, /:hover/);
+  const waits = () => popover.matches(selector.replace('.chats-page ', '').replace(':hover', ''));
+  assert.equal(waits(), true);
+  rtl.fireEvent.mouseDown(wrapper.querySelector('.reaction-btn') as Element);
+  assert.equal(waits(), false, 'a pressed icon still waits');
+  rtl.fireEvent.mouseLeave(wrapper);
+  assert.equal(waits(), true, 'the next pointer that passes the icon opens it');
+  wrapper.querySelector<HTMLElement>('.reaction-btn')?.focus();
+  assert.equal(waits(), false, 'the keyboard waits');
 });
 
 test('the scroll-to-bottom button is the last child of the scroller and jumps without animating', async () => {
