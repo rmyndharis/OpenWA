@@ -461,9 +461,13 @@ export function useChatScrollPosition(
       const ours = el.scrollTop === programmaticTopRef.current;
       programmaticTopRef.current = null;
       if (ours) return;
+      const atBottom = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+      // Near the end an image that got lower, as one whose download breaks off, takes the reader to the new bottom. That
+      // is not a scroll of theirs either: the image's own observer reports next, and puts them back (see measureMedia).
+      const lower = (media: Element) => grownBy(media, mediaHeights.current) < 0;
+      if (atBottom && mediaObserverRef.current && [...loadingMediaRef.current].some(lower)) return;
       // A genuine user scroll: cancels any pending restore, then updates pin + position map.
       pendingRestoreRef.current = null;
-      const atBottom = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
       pinnedRef.current = atBottom;
       // With older rows due, the landing holds the reader where they are now, not where they were when it began.
       const due = awaitingOlderRowsRef.current;

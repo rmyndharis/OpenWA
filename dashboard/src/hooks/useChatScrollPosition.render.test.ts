@@ -1606,7 +1606,7 @@ test('an image that grows in view while a page is out does not count in how far 
 // A browser tells of an element that changed size in the frame in which it did, before that is drawn. jsdom has no
 // ResizeObserver; `draw` below hands the reports of one frame over, the last watched first: an older page, whose images
 // are above the others, is the last to come.
-function installObserver(): { draw: () => void; watched: () => number; restore: () => void } {
+function installObserver(t: Thread): { draw: () => void; watched: () => number; restore: () => void } {
   const observers: Array<{ report: (entries: Array<{ target: Element }>) => void; heights: Map<Element, number> }> = [];
   class Observer {
     private readonly heights = new Map<Element, number>();
@@ -1626,6 +1626,11 @@ function installObserver(): { draw: () => void; watched: () => number; restore: 
   (globalThis as Record<string, unknown>).ResizeObserver = Observer;
   return {
     draw: () => {
+      // A thread that is too short now for where it was has been moved to its end, and that event comes first.
+      if (t.top > rowsMax(t)) {
+        t.top = rowsMax(t);
+        rtl.fireEvent.scroll(rtl.screen.getByTestId('thread'));
+      }
       for (const { report, heights } of observers) {
         const changed: Array<{ target: Element }> = [];
         for (const [target, height] of heights) {
@@ -1662,7 +1667,7 @@ for (const { where, due, inRow } of [
       );
     t.rows = grown(0);
     const restore = installRows(t);
-    const browser = installObserver();
+    const browser = installObserver(t);
     try {
       const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
       const el = screen.getByTestId('thread');
@@ -1695,38 +1700,66 @@ for (const { where, due, inRow } of [
   });
 }
 
-// A download that breaks off leaves an image the height of its text, and no load event says so. A connection that is lost
-// ends all of them at once, and near the end the browser moves the reader too: to the new bottom, which is not their place.
-for (const near of [false, true]) {
+// A download that breaks off leaves an image the height of its text, and no load event says so. Near the end the browser
+// moves the reader too: to the new bottom, which is not their place. A second download can break off later.
+for (const { who, rows, at } of [
+  { who: 'further back', rows: 60, at: 4050 },
+  { who: 'near the end', rows: 46, at: 4140 },
+  { who: 'on a message the page went to near the end', rows: 46, at: 4150 },
+  { who: 'back in the chat at a place near its end', rows: 46, at: 4140 },
+]) {
   for (const due of [false, true]) {
-    test(`images whose download breaks off right above a reader ${near ? 'near the end' : 'further back'} do not move them${due ? ', with a page on its way' : ''}`, () => {
+    test(`images whose download breaks off above a reader ${who} do not move them${due ? ', with a page on its way' : ''}`, () => {
       const { render, screen, fireEvent, cleanup } = rtl;
       cleanup();
-      const withImages = (img: number): Row[] =>
-        textRows('a', near ? 46 : 60).map((r, i) => (i === 38 || i === 39 ? { ...r, img } : r));
-      const t: Thread = { rows: withImages(0), top: 0 };
+      const withImages = (first: number, second: number): Row[] =>
+        textRows('a', rows).map((r, i) => (i === 38 ? { ...r, img: first } : i === 39 ? { ...r, img: second } : r));
+      const t: Thread = { rows: withImages(0, 0), top: 0 };
       const restore = installRows(t);
-      const browser = installObserver();
+      const browser = installObserver(t);
       try {
         const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
         const el = screen.getByTestId('thread');
         browser.draw();
         fireEvent.scroll(el);
-        readerScrollsTo(el, 4050);
+        if (who.startsWith('on a message')) {
+          pageGoesTo(t, 'a43');
+          fireEvent.scroll(el);
+        } else readerScrollsTo(el, at);
+        if (who.startsWith('back')) {
+          for (const [chatId, its] of [
+            ['B', textRows('b', 30)],
+            ['A', withImages(0, 0)],
+          ] as const) {
+            t.rows = [...its];
+            rerender(createElement(RowsProbe, { chatId, rows: t.rows }));
+            browser.draw();
+            fireEvent.scroll(el);
+          }
+        }
+        assert.equal(el.scrollTop, at);
         if (due) {
           hook().onOlderMessagesRequested();
           rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
         }
-        for (const img of [200, 20]) {
-          t.rows = withImages(img);
+        for (const [first, second] of [
+          [200, 200],
+          [20, 200],
+          [20, 20],
+        ]) {
+          t.rows = withImages(first, second);
           browser.draw();
-          assert.equal(el.scrollTop, 4050 + 2 * img, `the thread was drawn with the reader moved, at ${img} px`);
+          assert.equal(
+            el.scrollTop,
+            at + first + second,
+            `the thread was drawn with them moved, at ${first} and ${second} px`,
+          );
           fireEvent.scroll(el);
         }
         if (due) {
           t.rows = [...textRows('p', 10), ...t.rows];
           rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
-          assert.equal(el.scrollTop, 4050 + 40 + 1000);
+          assert.equal(el.scrollTop, at + 40 + 1000);
         }
       } finally {
         restore();
@@ -1742,7 +1775,7 @@ test('a reader who scrolls back in the frame in which an image above them grows 
   const t: Thread = { rows: textRows('a', 46), top: 0 };
   t.rows[2] = { id: 'a2', h: 100, img: 0 };
   const restore = installRows(t);
-  const browser = installObserver();
+  const browser = installObserver(t);
   try {
     render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
     const el = screen.getByTestId('thread');
@@ -1759,6 +1792,63 @@ test('a reader who scrolls back in the frame in which an image above them grows 
   }
 });
 
+// Not every scroll in the frame in which a download breaks off is the browser's.
+test('a reader who scrolls back from a found message as a download above it breaks off is held where they are', () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46), top: 0 };
+  t.rows[2] = { id: 'a2', h: 100, img: 200 };
+  const restore = installRows(t);
+  const browser = installObserver(t);
+  try {
+    render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    browser.draw();
+    fireEvent.scroll(el);
+    pageGoesTo(t, 'a20');
+    fireEvent.scroll(el);
+    t.rows[2] = { id: 'a2', h: 100, img: 20 };
+    readerScrollsTo(el, 1300);
+    browser.draw();
+    assert.equal(el.scrollTop, 1300 - 180);
+  } finally {
+    restore();
+    browser.restore();
+  }
+});
+
+// What the observer is left to handle is that one scroll. The next is theirs, and so is one no observer tells of after it:
+// an image is not watched once it is loaded, and an old browser has none.
+for (const what of ['breaks off', 'gets lower that was loaded a moment before', 'breaks off, without an observer']) {
+  test(`a reader who scrolls to the end as an image above them ${what} is followed there`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const t: Thread = { rows: textRows('a', 46), top: 0 };
+    t.rows[2] = { id: 'a2', h: 100, img: 200 };
+    const restore = installRows(t);
+    const browser = what.endsWith('observer') ? null : installObserver(t);
+    try {
+      const { container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      browser?.draw();
+      fireEvent.scroll(el);
+      readerScrollsTo(el, 1500);
+      if (what.includes('loaded')) hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+      t.rows[2] = { id: 'a2', h: 100, img: 20 };
+      readerScrollsTo(el, rowsMax(t));
+      await nextFrame();
+      browser?.draw();
+      if (what === 'breaks off') readerScrollsTo(el, rowsMax(t));
+      t.client = CLIENT_HEIGHT - 60;
+      fireEvent.scroll(el);
+      assert.equal(el.scrollTop, rowsMax(t), 'the newest message is under the composer');
+    } finally {
+      restore();
+      browser?.restore();
+    }
+  });
+}
+
 // One below them brings the end of the thread nearer, at times to where the thread is too short for their place.
 for (const [from, to] of [
   [4600, 4240],
@@ -1771,7 +1861,7 @@ for (const [from, to] of [
       textRows('a', 46).map((r, i) => (i === 38 || i === 39 || i === 45 ? { ...r, img } : r));
     const t: Thread = { rows: withImages(0), top: 0 };
     const restore = installRows(t);
-    const browser = installObserver();
+    const browser = installObserver(t);
     try {
       render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
       const el = screen.getByTestId('thread');
@@ -1810,7 +1900,7 @@ for (const [who, top] of [
         textRows('a', 46).map((r, i) => (i === 2 || i === 3 ? { ...r, img } : r));
       const t: Thread = { rows: withImages(0), top: 0 };
       const restore = installRows(t);
-      const browser = installObserver();
+      const browser = installObserver(t);
       try {
         const { container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
         const el = screen.getByTestId('thread');
@@ -1850,7 +1940,7 @@ test('a thread at its bottom is there before a grown image is drawn, and a reade
   const t: Thread = { rows: textRows('a', 46), top: 0 };
   t.rows[2] = { id: 'a2', h: 100, img: 0 };
   const restore = installRows(t);
-  const browser = installObserver();
+  const browser = installObserver(t);
   try {
     const { container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
     const el = screen.getByTestId('thread');
@@ -1877,7 +1967,7 @@ test('a reader is on their saved spot before a grown image is drawn, and is held
   const rowsOfA = (img: number): Row[] => textRows('a', 46).map(r => (r.id === 'a2' ? { ...r, img } : r));
   const t: Thread = { rows: rowsOfA(300), top: 0 };
   const restore = installRows(t);
-  const browser = installObserver();
+  const browser = installObserver(t);
   try {
     const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
     const el = screen.getByTestId('thread');
@@ -1920,7 +2010,7 @@ test('an image that is loaded does not move the reader when the width of the roo
   const t: Thread = { rows: textRows('a', 46), top: 0 };
   t.rows[2] = { id: 'a2', h: 100, img: 200 };
   const restore = installRows(t);
-  const browser = installObserver();
+  const browser = installObserver(t);
   try {
     const { container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
     const el = screen.getByTestId('thread');
@@ -1948,7 +2038,7 @@ test('a saved spot further down than the thread reaches is there before the imag
   const rowsOfA = (img: number): Row[] => textRows('a', 46).map(r => (r.id === 'a45' ? { ...r, img } : r));
   const t: Thread = { rows: rowsOfA(300), top: 0 };
   const restore = installRows(t);
-  const browser = installObserver();
+  const browser = installObserver(t);
   try {
     const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
     const el = screen.getByTestId('thread');
@@ -1973,7 +2063,7 @@ test('a thread at its bottom is there before a grown image is drawn, also when a
   const t: Thread = { rows: textRows('a', 5), top: 0 };
   t.rows[4] = { id: 'a4', h: 100, img: 0 };
   const restore = installRows(t);
-  const browser = installObserver();
+  const browser = installObserver(t);
   try {
     render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
     browser.draw();
@@ -2020,7 +2110,7 @@ for (const player of [false, true]) {
     const t: Thread = { rows: textRows('a', 46), top: 0 };
     t.rows[2] = { id: 'a2', h: 100, img: 200 };
     const restore = installRows(t);
-    const browser = installObserver();
+    const browser = installObserver(t);
     try {
       const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
       const el = screen.getByTestId('thread');
@@ -2059,7 +2149,7 @@ for (const { also, commit = false, observed = false } of [
     const grown = (img: number) => t.rows.map((r, i) => (i === 2 || i === 18 ? { ...r, img } : r));
     t.rows = grown(0);
     const restore = installRows(t);
-    const browser = observed ? installObserver() : null;
+    const browser = observed ? installObserver(t) : null;
     try {
       const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
       const el = screen.getByTestId('thread');
