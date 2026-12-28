@@ -17,6 +17,7 @@ import {
 import { API_BASE_URL, infraApi, type SavedConfig, type SaveConfigPayload } from '../services/api';
 import { copyToClipboard } from '../utils/clipboard';
 import { CONTAINER_OF, namesBundledContainer, sameHost } from '../utils/bundledHost';
+import { wordRequestError } from '../utils/timeoutText';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useInfraStatusQuery, useInfraConfigQuery, useEnginesQuery, useCurrentEngineQuery } from '../hooks/queries';
 import { savedBuiltIn, useInfraConfigForm } from '../hooks/useInfraConfigForm';
@@ -1237,7 +1238,11 @@ export function Infrastructure() {
 
           {restartFlow.restartStatus === 'error' && (
             <>
-              <p className="restart-error-msg">{restartFlow.restartError ?? t('infrastructure.restart.errorMsg')}</p>
+              <p className="restart-error-msg">
+                {restartFlow.restartError
+                  ? wordRequestError(restartFlow.restartError, t)
+                  : t('infrastructure.restart.errorMsg')}
+              </p>
               {restartWarningBox}
               <button className="btn-primary" onClick={() => window.location.reload()}>
                 {t('infrastructure.restart.reload')}

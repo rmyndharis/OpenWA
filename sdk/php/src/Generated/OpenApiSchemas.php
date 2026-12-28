@@ -296,6 +296,8 @@ namespace OpenWA\Generated;
  * @psalm-type StatusMediaInput = array{url?: string, base64?: string, mimetype?: string}
  * @phpstan-type StatusResultDto array{statusId: string, timestamp: string, expiresAt: string}
  * @psalm-type StatusResultDto = array{statusId: string, timestamp: string, expiresAt: string}
+ * @phpstan-type StoreMessageMediaResponseDto array{mimetype: string, sizeBytes?: int|float, filename?: string, fetched: bool}
+ * @psalm-type StoreMessageMediaResponseDto = array{mimetype: string, sizeBytes?: int|float, filename?: string, fetched: bool}
  * @phpstan-type SubscribeChannelDto array{inviteCode: string}
  * @psalm-type SubscribeChannelDto = array{inviteCode: string}
  * @phpstan-type SubscribePresenceDto array{chatId: string}

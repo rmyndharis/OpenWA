@@ -4,19 +4,18 @@ import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialE
 import { warmFind } from '../../database/off-thread-reads';
 
 /**
- * Apply a metadata change to the current row without restoring a concurrent archive or revoke. `stopped` is read after
- * each read ahead: once it is true, nothing more is read or written, and null is returned.
+ * Apply a metadata change to the current row without restoring a concurrent archive or revoke. `columns` are written in
+ * the same statement.
  */
 export async function updateMessageMetadata(
   repository: Repository<Message>,
   where: FindOptionsWhere<Message>,
   change: (metadata: Record<string, unknown>) => Record<string, unknown>,
-  stopped?: () => boolean,
+  columns?: QueryDeepPartialEntity<Message>,
 ): Promise<Record<string, unknown> | null> {
   const target = { ...where, type: Not('revoked') };
   for (let attempt = 0; attempt < 3; attempt++) {
     await warmFind(repository, { where: target });
-    if (stopped?.()) return null;
     const row = await repository.findOne({ where: target });
     if (!row) return null;
     const snapshot = row.metadata;
@@ -27,7 +26,7 @@ export async function updateMessageMetadata(
         metadata:
           snapshot == null ? IsNull() : Raw(column => `${column} = :snapshot`, { snapshot: JSON.stringify(snapshot) }),
       },
-      { metadata: metadata as QueryDeepPartialEntity<Record<string, unknown>> },
+      { ...columns, metadata: metadata as QueryDeepPartialEntity<Record<string, unknown>> },
     );
     if (result.affected) return metadata;
     // Another metadata writer won. Read its result before applying this change again.

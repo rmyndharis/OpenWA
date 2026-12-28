@@ -4,6 +4,7 @@
       "title": "服务器连接已断开",
       "message": "无法连接到后端服务器。请检查服务器是否正在运行。"
     },
+    "noAnswer": "网关未及时响应。",
     "requestTimeout": "网关未及时响应。更改可能仍已应用：重试前请先检查。"
   },
   "common": {
@@ -84,7 +85,15 @@
       "callVideo": "视频通话",
       "callVideoMissed": "未接视频通话",
       "omitted": "媒体",
-      "image": "图片"
+      "download": "下载",
+      "image": "图片",
+      "refused": {
+        "gone": "WhatsApp 已不再保留此文件",
+        "tooLarge": "此文件超过网关的大小限制",
+        "setting": "网关设置不允许此文件：{{setting}}",
+        "unknown": "会话中没有此消息，因此无法获取其文件",
+        "later": "无法获取文件。点按重试。"
+      }
     },
     "noSessionsTitle": "没有已连接的会话",
     "noSessionsDesc": "请先从 <1>会话</1> 菜单连接一个 WhatsApp 会话，才能使用聊天功能。",

@@ -32,6 +32,7 @@ import { keepsSameKey } from '../utils/authLifecycle';
 import { isComposingKey } from '../utils/composition';
 import { onTabListKeyDown } from '../utils/tabKeys';
 import { scheduleObjectUrlRevoke } from '../utils/objectUrl';
+import { wordReadError } from '../utils/timeoutText';
 import './NumberChecker.css';
 
 // Every lookup is an outbound WhatsApp query that counts against the gateway's per-IP limit on this route
@@ -328,7 +329,7 @@ export function NumberChecker() {
         <div className="error-banner" role="alert">
           <AlertCircle size={20} />
           <span className="error-banner-text">
-            {t('dashboard.loadError')}: {sessionsError.message}
+            {t('dashboard.loadError')}: {wordReadError(sessionsError.message, t)}
           </span>
         </div>
       )}
@@ -937,7 +938,9 @@ export function NumberChecker() {
                             <div style={{ display: 'inline-flex', flexDirection: 'column', gap: '0.25rem' }}>
                               <span
                                 className="nc-status-badge error"
-                                title={item.error || t('numberChecker.toast.lookupFailed')}
+                                title={
+                                  item.error ? wordReadError(item.error, t) : t('numberChecker.toast.lookupFailed')
+                                }
                               >
                                 <AlertCircle size={13} /> {t('numberChecker.status.failed')}
                               </span>
@@ -950,7 +953,7 @@ export function NumberChecker() {
                                     wordBreak: 'break-word',
                                   }}
                                 >
-                                  {item.error}
+                                  {wordReadError(item.error, t)}
                                 </span>
                               )}
                             </div>

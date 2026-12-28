@@ -30,6 +30,8 @@ const ALICE: Chat = {
   pinned: false,
   muted: false,
 };
+/** The id WhatsApp keeps Alice's chat by. */
+const ALICE_LID = '262813461250071@lid';
 const AT = 1_700_000_000;
 const storedRow = (n: number): ChatMessage => ({
   id: `db-${n}`,
@@ -128,6 +130,9 @@ before(async () => {
     if (/\/chats\?/.test(path)) return Promise.resolve(json([ALICE]));
     if (path.includes('/contacts/profile-pictures')) return Promise.resolve(json({ pictures: {} }));
     if (/\/profile-picture$/.test(path)) return Promise.resolve(json({ url: null }));
+    if (/\/contacts\/[^/]+\/phone$/.test(path)) {
+      return Promise.resolve(json({ contactId: ALICE_LID, phone: '15550001111' }));
+    }
     if (path.includes('/contacts')) return Promise.resolve(json([]));
     if (path.includes('/templates')) return Promise.resolve(json([]));
     if (/\/messages\/[^/]+\/history/.test(path)) {
@@ -200,7 +205,7 @@ const showPage = (cache: QueryClient) =>
   );
 
 /** The nth message of Alice that comes while the page is open. */
-function receive(n: number): void {
+function receive(n: number, chatId = ALICE.id): void {
   const socket = lastSocket();
   assert.ok(socket);
   const timestamp = AT + 60 * n;
@@ -213,8 +218,8 @@ function receive(n: number): void {
         sessionId: SESSION.id,
         data: {
           id: `wamid.live${n}`,
-          chatId: ALICE.id,
-          from: ALICE.id,
+          chatId,
+          from: chatId,
           to: 'me',
           body: `news ${n} from alice`,
           type: 'text',
@@ -274,6 +279,24 @@ for (const [what, first, again] of [
     assert.equal(thread.scrollTop, maxTop(thread), 'the next message was not followed');
   });
 }
+
+test('a reader further back stays where they are as the room goes on under the lid the answer names', async () => {
+  const { fireEvent, waitFor } = rtl;
+  refusal = { message: 'not ready' }; // what the gateway stored is all there is
+  storedCount = 30;
+  const { cache, thread } = await openAlice(30);
+  thread.scrollTop = 550;
+  fireEvent.scroll(thread);
+
+  receive(1, ALICE_LID);
+  await waitFor(() => {
+    const read = cache.getQueryState(['messages', SESSION.id, ALICE_LID]);
+    assert.ok(read && read.dataUpdateCount > 1 && read.fetchStatus === 'idle', 'the thread was not read under the lid');
+  });
+  const room = document.querySelector('.room-messages') as HTMLElement;
+  assert.equal(rowCount(room), 30);
+  assert.equal(room.scrollTop, 550);
+});
 
 // WhatsApp's own copy took the place of a message the chat was read with while it was being sent, and more were sent
 // since. Their events can name the chat by its other id, so nothing tells this thread of them.

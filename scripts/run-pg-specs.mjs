@@ -26,6 +26,7 @@ export const PG_SPECS = [
   'src/modules/infra/infra-data.import.pg.spec.ts',
   'src/modules/infra/infra-data.optional-tables.pg.spec.ts',
   'src/modules/message/message-selection-restore.pg.spec.ts',
+  'src/modules/message/message-media-fetch.pg.spec.ts',
   'src/database/migrations/__tests__/scoped-backup-schema-owner.pg.spec.ts',
   'src/modules/session/session-ownership.pg.spec.ts',
   'src/modules/session/session-content-lifetime.spec.ts',

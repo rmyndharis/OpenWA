@@ -4,6 +4,7 @@
       "title": "Conexión con el servidor perdida",
       "message": "No se puede acceder al servidor backend. Comprueba si el servidor está en ejecución."
     },
+    "noAnswer": "La puerta de enlace no respondió a tiempo.",
     "requestTimeout": "La puerta de enlace no respondió a tiempo. Es posible que el cambio se haya aplicado igualmente: compruébalo antes de volver a intentarlo."
   },
   "common": {
@@ -86,7 +87,15 @@
       "callVideo": "Videollamada",
       "callVideoMissed": "Videollamada perdida",
       "omitted": "Multimedia",
-      "image": "Imagen"
+      "download": "Descargar",
+      "image": "Imagen",
+      "refused": {
+        "gone": "WhatsApp ya no tiene este archivo",
+        "tooLarge": "Este archivo supera el límite de tamaño del gateway",
+        "setting": "La configuración del gateway no permite este archivo: {{setting}}",
+        "unknown": "La sesión no tiene este mensaje, así que no se puede obtener su archivo",
+        "later": "No se pudo obtener el archivo. Toca para reintentar."
+      }
     },
     "noSessionsTitle": "Sin sesiones conectadas",
     "noSessionsDesc": "Conecta primero una sesión de WhatsApp desde el menú <1>Sesiones</1> para usar el chat.",

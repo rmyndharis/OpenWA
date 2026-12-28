@@ -4,6 +4,7 @@
       "title": "Connexion au serveur perdue",
       "message": "Le serveur backend est injoignable. Veuillez vérifier qu'il est en cours d'exécution."
     },
+    "noAnswer": "La passerelle n'a pas répondu à temps.",
     "requestTimeout": "La passerelle n'a pas répondu à temps. Une modification a peut-être tout de même été appliquée : vérifiez avant de réessayer."
   },
   "common": {
@@ -86,7 +87,15 @@
       "callVideo": "Appel vidéo",
       "callVideoMissed": "Appel vidéo manqué",
       "omitted": "Média",
-      "image": "Image"
+      "download": "Télécharger",
+      "image": "Image",
+      "refused": {
+        "gone": "WhatsApp n'a plus ce fichier",
+        "tooLarge": "Ce fichier dépasse la taille maximale de la passerelle",
+        "setting": "Un paramètre de la passerelle n'autorise pas ce fichier : {{setting}}",
+        "unknown": "La session n'a pas ce message, son fichier ne peut donc pas être récupéré",
+        "later": "Impossible de récupérer le fichier. Touchez pour réessayer."
+      }
     },
     "noSessionsTitle": "Aucune session connectée",
     "noSessionsDesc": "Veuillez d'abord connecter une session WhatsApp depuis le menu <1>Sessions</1> pour utiliser la fonction de discussion.",

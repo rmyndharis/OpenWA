@@ -1,5 +1,6 @@
 import {
   focusManager,
+  infiniteQueryOptions,
   useInfiniteQuery,
   useQueryClient,
   type InfiniteData,
@@ -10,6 +11,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo } from 'react';
 import {
   byMessageId,
+  byMessageIdIn,
   mergeChatMessages,
   mergeOrAppend,
   mapEngineHistoryMessage,
@@ -141,29 +143,9 @@ export function refreshFailed(query: Pick<UseInfiniteQueryResult, 'isRefetchErro
   return query.isRefetchError && !query.isFetchNextPageError;
 }
 
-/**
- * Fetch a chat's messages a page at a time, newest page first, cached at staleTime: Infinity;
- * realtime updates flow through useChatMessagesActions, not refetches.
- *
- * Engine history comes with the first page only — it is a one-shot backfill of a thread the gateway
- * never captured, with no cursor to page through. Fetched without media to keep the cache small; the
- * DB copy wins in mergeChatMessages, so recent media still renders.
- *
- * Base64 media payloads are bounded twice: `mergeOrAppend` caps each page's `db` as messages land
- * in it (so a media-heavy page 0 can't grow the cache unbounded), and `select` caps the flattened,
- * correctly-ordered thread again for what actually renders — the two bounds cover the cache and the
- * viewport respectively, and neither alone would cover both.
- *
- * `historySupported` is false for an engine that answers 501 to the history read (Baileys): the request is
- * never sent, so every chat opened there does not log a failed call in the browser console.
- */
-export function useChatMessages(
-  sessionId: string,
-  chatId: string | null,
-  historySupported = true,
-): UseInfiniteQueryResult<ChatMessageView[], Error> {
-  const queryClient = useQueryClient();
-  const query = useInfiniteQuery<MessagePage, Error, ChatMessageView[], MessagesQueryKey, number>({
+/** How a chat's messages are read (see useChatMessages). */
+function messagesQuery(queryClient: QueryClient, sessionId: string, chatId: string | null, historySupported: boolean) {
+  return infiniteQueryOptions<MessagePage, Error, ChatMessageView[], MessagesQueryKey, number>({
     queryKey: messagesQueryKey(sessionId, chatId ?? ''),
     initialPageParam: 0,
     queryFn: async ({ pageParam }) => {
@@ -201,6 +183,31 @@ export function useChatMessages(
     staleTime: Infinity,
     gcTime: 5 * 60 * 1000,
   });
+}
+
+/**
+ * Fetch a chat's messages a page at a time, newest page first, cached at staleTime: Infinity;
+ * realtime updates flow through useChatMessagesActions, not refetches.
+ *
+ * Engine history comes with the first page only — it is a one-shot backfill of a thread the gateway
+ * never captured, with no cursor to page through. Fetched without media to keep the cache small; the
+ * DB copy wins in mergeChatMessages, so recent media still renders.
+ *
+ * Base64 media payloads are bounded twice: `mergeOrAppend` caps each page's `db` as messages land
+ * in it (so a media-heavy page 0 can't grow the cache unbounded), and `select` caps the flattened,
+ * correctly-ordered thread again for what actually renders — the two bounds cover the cache and the
+ * viewport respectively, and neither alone would cover both.
+ *
+ * `historySupported` is false for an engine that answers 501 to the history read (Baileys): the request is
+ * never sent, so every chat opened there does not log a failed call in the browser console.
+ */
+export function useChatMessages(
+  sessionId: string,
+  chatId: string | null,
+  historySupported = true,
+): UseInfiniteQueryResult<ChatMessageView[], Error> {
+  const queryClient = useQueryClient();
+  const query = useInfiniteQuery(messagesQuery(queryClient, sessionId, chatId, historySupported));
 
   // What the open thread was read too early for is asked for on its own, while what was read shows. Reading the thread
   // again would bring it too, with every loaded page and up to 8 MiB of inline media in each.
@@ -229,10 +236,10 @@ export function useChatMessages(
   // remount would stomp that newer write with the stale queued one. This effect stays as a second
   // chance for the same key in case the fetch had already settled before any write ever queued for
   // it — a normal case, and a no-op here since the queue is empty by then.
-  // Gated on `idle`, not on `isFetching`. A fetch the browser parks when it goes offline reports
-  // fetchStatus 'paused', which makes `isFetching` false while the request is still going to land:
-  // draining here would hand the resumed page a queue that no longer exists to replay. The writer
-  // and the settle subscription key on the same value for the same reason.
+  // Gated on `idle`, not on `isFetching`. A fetch that is parked, such as a retry that waits while
+  // the tab is hidden, reports fetchStatus 'paused', which makes `isFetching` false while the page is
+  // still going to land: draining here would hand the resumed page a queue that no longer exists to
+  // replay. The writer and the settle subscription key on the same value for the same reason.
   const { fetchStatus } = query;
   useEffect(() => {
     if (fetchStatus !== 'idle') return;
@@ -240,6 +247,31 @@ export function useChatMessages(
   }, [queryClient, fetchStatus, sessionId, chatId]);
 
   return query;
+}
+
+/**
+ * Goes on with an open thread under another id of the chat: what it shows stays while the messages of that id are read,
+ * and a refused send, which no read brings, stays after it. The message that named the id comes with that read, or by
+ * itself when it fails.
+ */
+export function moveThreadCache(
+  queryClient: QueryClient,
+  sessionId: string,
+  from: string,
+  to: string,
+  historySupported: boolean,
+  arrived: ChatMessageView,
+): void {
+  const held = queryClient.getQueryData<MessagesData>(messagesQueryKey(sessionId, from));
+  if (!held) return;
+  const key = messagesQueryKey(sessionId, to);
+  queryClient.setQueryData<MessagesData>(key, held);
+  void queryClient
+    .fetchInfiniteQuery({ ...messagesQuery(queryClient, sessionId, to, historySupported), staleTime: 0 })
+    .catch(() => upsertCachedMessage(queryClient, key, arrived));
+  for (const row of held.pages[0]?.db ?? []) {
+    if (row.id.startsWith('temp_') && row.status === 'failed') upsertCachedMessage(queryClient, key, row);
+  }
 }
 
 /**
@@ -289,9 +321,9 @@ function scheduleReplayOnSettle(queryClient: QueryClient, key: MessagesQueryKey)
       writesLostToFetch.delete(id);
       return;
     }
-    // Settled means `idle`, not merely "not fetching". A fetch the browser pauses when it goes
-    // offline reports `paused` and resumes later, so treating that as a settle would drain the
-    // queue, unsubscribe, and leave the resumed page free to overwrite those writes for good.
+    // Settled means `idle`, not merely "not fetching". A retry that waits while the tab is hidden
+    // reports `paused` and resumes later, so treating that as a settle would drain the queue,
+    // unsubscribe, and leave the resumed page free to overwrite those writes for good.
     if (event.query.state.fetchStatus !== 'idle') return;
     settleSubscriptions.delete(id);
     unsubscribe();
@@ -323,8 +355,8 @@ function writeMessagesCache(
   // all) or whose refresh failed stays so, or the messages of the gap would never be asked for.
   if (state.isInvalidated) query?.setState({ status: state.status, error: state.error, isInvalidated: true });
   // Anything but `idle` still has a page coming that will overwrite this write when it lands, so
-  // it has to be queued. `paused` is the case a bare `=== 'fetching'` test misses: the browser
-  // parks the fetch when it goes offline and resumes it later.
+  // it has to be queued. `paused` is the case a bare `=== 'fetching'` test misses: a retry that
+  // waits while the tab is hidden is parked, and resumes later.
   if (state.fetchStatus === 'idle') return;
   const id = pendingKey(key);
   const queued = writesLostToFetch.get(id) ?? [];
@@ -498,21 +530,25 @@ export function hasCachedSessionMessage(
 }
 
 /**
- * The cached chats under one session that hold a matching message, as [key, flat thread] pairs.
+ * The cached chats under one session that hold the message one of `messageIds` names (see byMessageIdIn), as
+ * [key, flat thread] pairs.
  *
- * `matches` is applied to the raw pages first so only a thread that actually holds the message pays
+ * It is looked for in the raw pages first so only a thread that actually holds the message pays
  * for the merge — a realtime event concerns one chat, and flattening every open one per event would
  * sort and cap them all to throw the result away.
  */
 export function cachedSessionThreads(
   queryClient: QueryClient,
   sessionId: string,
-  matches: (message: ChatMessageView) => boolean,
+  messageIds: string[],
 ): Array<[MessagesQueryKey, ChatMessageView[]]> {
   const threads: Array<[MessagesQueryKey, ChatMessageView[]]> = [];
   for (const [key, data] of queryClient.getQueriesData<MessagesData>({ queryKey: ['messages', sessionId] })) {
     if (data === undefined) continue;
-    const holds = data.pages.some(page => page.db.some(matches) || page.history.some(matches));
+    const holds = messageIds.some(id => {
+      const matches = byMessageIdIn((key as MessagesQueryKey)[2], id);
+      return data.pages.some(page => page.db.some(matches) || page.history.some(matches));
+    });
     if (holds) threads.push([key as MessagesQueryKey, flattenMessagePages(data)]);
   }
   return threads;

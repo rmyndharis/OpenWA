@@ -4,6 +4,7 @@
       "title": "Serververbindung unterbrochen",
       "message": "Der Backend-Server ist nicht erreichbar. Bitte prüfe, ob der Server läuft."
     },
+    "noAnswer": "Das Gateway hat nicht rechtzeitig geantwortet.",
     "requestTimeout": "Das Gateway hat nicht rechtzeitig geantwortet. Eine Änderung wurde möglicherweise trotzdem angewendet: prüfe dies, bevor du es erneut versuchst."
   },
   "common": {
@@ -84,7 +85,15 @@
       "callVideo": "Videoanruf",
       "callVideoMissed": "Verpasster Videoanruf",
       "omitted": "Medien",
-      "image": "Bild"
+      "download": "Herunterladen",
+      "image": "Bild",
+      "refused": {
+        "gone": "WhatsApp hat diese Datei nicht mehr",
+        "tooLarge": "Diese Datei überschreitet die Größengrenze des Gateways",
+        "setting": "Eine Einstellung des Gateways lässt diese Datei nicht zu: {{setting}}",
+        "unknown": "Die Sitzung hat diese Nachricht nicht, daher lässt sich ihre Datei nicht abrufen",
+        "later": "Die Datei konnte nicht abgerufen werden. Zum erneuten Versuch tippen."
+      }
     },
     "noSessionsTitle": "Keine verbundenen Sitzungen",
     "noSessionsDesc": "Bitte verbinde zuerst im Menü <1>Sitzungen</1> eine WhatsApp-Sitzung, um die Chat-Funktion zu verwenden.",

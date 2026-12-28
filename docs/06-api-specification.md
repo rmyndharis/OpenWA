@@ -124,6 +124,9 @@ A few refusals add a stable machine-readable `code`, so a client can branch with
 | `IDEMPOTENCY_OUTCOME_UNKNOWN`       | `409`  | A failure may have sent the message; check the chat before sending again with a new key                                                              |
 | `ALBUM_PARTIALLY_SENT`              | `409`  | `send-album` failed after the album header went out; the body carries `albumId` and `sent`. Check the chat; do not resend the whole album            |
 | `POLL_OPTION_NOT_FOUND`             | `400`  | None of the option texts match the poll; the body also carries `validOptions`, the texts it offers                                                   |
+| `NO_MEDIA`                          | `400`  | The message has no file to fetch, so a repeat gets the same answer. The `400` of a session that is not started has no `code`                         |
+| `MEDIA_GONE`                        | `404`  | The message is there, and WhatsApp no longer has its file, nor does the phone                                                                        |
+| `REFUSED_BY_SETTING`                | `422`  | A setting of the gateway refuses the request, so a repeat gets the same answer; the body also carries `setting`, its name                            |
 
 `ENGINE_PAGE_RELOADING` on a channel delete or a channel unsubscription does not rule out that the call was applied before the reload cut it. A repeated delete or unsubscription of what the first attempt already removed answers `403`.
 
@@ -1525,7 +1528,7 @@ GET /api/sessions/:sessionId/messages?since=1789855200000&until=1789941600000&or
 
 Each `Message`: `{ id (uuid), sessionId, waMessageId (string|null), chatId, from, to, chatName (string|null; the sender's push name, or their saved contact name when no push name was reported), author (string|null; the real sender of a group, status or broadcast-list message, where from holds the group, status@broadcast or list id; on Baileys a list message the account received is filed under the sender, so from is the sender too), body (string|null), type, direction ('incoming'|'outgoing'), timestamp (number|null), metadata (object|null), mediaPath (string|null; storage key of archived media), mediaMimetype (string|null), status ('pending'|'sent'|'delivered'|'read'|'failed'), createdAt (ISO date) }`. By default, ordered by `createdAt` DESC, then by a dialect-dependent second key. The tiebreaker matters: `createdAt` is not unique (SQLite stores whole seconds, a PostgreSQL bulk write ties every row it inserts, and a history backfill carries WhatsApp's own second-resolution timestamp), and without a total order two pages of one walk can repeat a row and omit another. On SQLite the second key is `rowid`, the stored insertion sequence, so messages sharing a second come back in the order they arrived. PostgreSQL has no equivalent (`ctid` moves on every ack update), so it keeps `id`, a random uuid: the walk is equally correct there, but a same-second group is not in arrival order. Note that `offset` still addresses a position by count, so a list taking concurrent writes can shift under a walk: a message arriving mid-walk pushes every older row down one, and the next page re-serves a row the previous one already returned. Pass `after` instead to walk a live chat safely; it anchors on the last row you received, which an arriving message cannot move. The response is the raw service object (no envelope). Unlike the live `IncomingMessage` shape below, this persisted `Message` does **not** carry `kind` — re-derive the chat kind from `chatId` (see `ChatKind` / `chatKind()`) if needed. When present, `metadata` may include `media`, `quotedMessage`, `call`, `reactions`, `poll { name, options, allowMultipleAnswers }` for a poll creation message, `adReferral` for a message sent from a Click-to-WhatsApp ad (Baileys, as its sender's client reported it; see [Webhook events](#event-catalog)), `isAiGenerated: true` for a message the AI agent of a business wrote (see there too), and, for Baileys inbound business prompts, `buttons: [{ id, text }, …]` so a client (including the dashboard Chats thread) can re-render the choices after reload and tap them via [`POST .../click-button`](#post-apisessionssessionidmessagesclick-button).
 
-For messages whose edits the gateway observes, `metadata.edited` is `true`. An edit event that repeats the text the message already carries changes nothing and does not set it, while a message edited and then edited back to its earlier text is still marked. Chats displays a localized edited indicator for these messages, including after reloading. Existing messages are not retroactively marked, and a deleted message keeps its deleted placeholder instead. The `message.edited` event payload is unchanged. On Baileys a message the history sync of a new link brings already edited is stored marked, with its latest text; a sync does not change the text of a message stored before it, and the reactions it carries are not imported.
+For messages whose edits the gateway observes, `metadata.edited` is `true`. An edit event that repeats the text the message already carries changes nothing and does not set it (it does where only a request for the file had stored the message, as the text read for that request can be the edited one), while a message edited and then edited back to its earlier text is still marked. Chats displays a localized edited indicator for these messages, including after reloading. Existing messages are not retroactively marked, and a deleted message keeps its deleted placeholder instead. The `message.edited` event payload is unchanged. On Baileys a message the history sync of a new link brings already edited is stored marked, with its latest text; a sync does not change the text of a message stored before it, and the reactions it carries are not imported.
 
 > **Inline media is carried up to a budget, then omitted.** `MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES` (8 MiB of encoded base64 by default) bounds how much inline media one response may hold across its rows. A row is not a bounded object, `limit` is clamped to `[1,100]` but each row can carry its base64 in `metadata.media.data`, so a page of media rows could otherwise reach hundreds of megabytes and fail the read outright. The budget is spent newest-first, matching the selected descending order, so a page that cannot carry everything keeps the most recent media. Past it a payload is replaced with `{ mimetype, filename?, omitted: true, sizeBytes }`, the same marker the engine emits for inbound media over `MEDIA_DOWNLOAD_MAX_BYTES`, and the bytes remain available from [`GET /messages/:chatId/:messageId/media`](#get-apisessionssessionidmessageschatidmessageidmedia). Two rules bound the edges: the newest payload is always inlined even when it alone exceeds the budget (otherwise a single large photo would be permanently unreadable through this route), and a budget of `0` means "never inline" and grants no such allowance. The knob is validated at boot, `8MiB` would parse to 8 bytes, and is forwarded by both compose files. The MCP `MessageList` tool shares this path and the same budget. A row stored under `MESSAGE_INLINE_MEDIA=archive` arrives with the marker already in place, plus `archived: true`, its bytes live only in the chat-media archive, behind the same media route (see that route for the mode).
 
@@ -1811,6 +1814,12 @@ keeps its download button.
 A revoked message (deleted for everyone, or through `POST /messages/delete`) has no media: its row is
 cleared on revoke, and this route answers `404` for it.
 
+This route serves what is stored and never asks WhatsApp. For a message whose file is not stored, the `POST` on the
+same path fetches it.
+
+On whatsapp-web.js a message from before WhatsApp moved the chat of its contact to the lid is stored under an id that
+names the phone number, and has one that names the lid by now. Both routes on this path take either.
+
 **Auth:** API key
 
 **Path parameters**
@@ -1839,6 +1848,75 @@ backfill, which is media-free) · `503` with `Retry-After: 1` on S3, 50 media do
 
 Note: this is a three-path-segment route, so it never collides with the two-segment
 `GET /messages/:chatId/history` regardless of declaration order.
+
+#### POST /api/sessions/:sessionId/messages/:chatId/:messageId/media
+
+Fetch the file of one message from WhatsApp and store it with the message, after which the `GET` on this path serves its
+bytes. It is for a message whose file the gateway does not hold: it arrived while `MEDIA_DOWNLOAD_ENABLED` was `false`,
+its file was over `MEDIA_DOWNLOAD_MAX_BYTES` or did not download in time, or, on whatsapp-web.js, it came with a history
+sync. A message the gateway has no row of yet, as `GET .../messages/:chatId/history` lists it, is stored first, as a
+history sync stores it: no webhook or WebSocket event is raised.
+
+**Auth:** API key (OPERATOR)
+
+**Path parameters**
+
+| Name      | Type   | Description                             |
+| --------- | ------ | --------------------------------------- |
+| sessionId | string | Session ID                              |
+| chatId    | string | Chat ID containing the message          |
+| messageId | string | WhatsApp message ID whose file to fetch |
+
+**Response** `200`
+
+```json
+{
+  "mimetype": "image/jpeg",
+  "sizeBytes": 48213,
+  "filename": "holiday.jpg",
+  "fetched": true
+}
+```
+
+`fetched` is `false` when the file was stored already, in which case WhatsApp is not asked, or when the delivery of the
+message or another request stored it in the meantime. `filename` is there when the sender gave one, and `sizeBytes` is
+left out for a file stored already when the storage does not tell its size.
+
+The file goes where that of a message that just arrived goes: into the row, and into the archive when
+`CHAT_MEDIA_ARCHIVE_ENABLED=true` and the archive takes it (`CHAT_MEDIA_ARCHIVE_MAX_BYTES`, and
+`CHAT_MEDIA_ARCHIVE_OUTBOUND` for a message the account sent), which with `MESSAGE_INLINE_MEDIA=archive` then holds the
+only copy. With the archive off the row keeps it. A reaction, an edit or a deletion that lands during the download is
+kept, and a message deleted meanwhile gets no file.
+
+Nothing is stored that the next cleanup would delete again. A message older than `MESSAGE_RETENTION_DAYS` is refused. The
+file of one older than `CHAT_MEDIA_ARCHIVE_TTL_DAYS` is kept in the row and not archived, or refused with
+`MESSAGE_INLINE_MEDIA=archive`, where the archive would hold the only copy. The age counts as it does for the cleanup:
+from the arrival of a message, or from the time it was sent for one that came from the history.
+
+whatsapp-web.js finds any message WhatsApp Web holds, not only the 600 newest entries of the chat that react, delete and
+edit reach. Baileys finds it in the adapter's message store, which holds the newest `BAILEYS_MESSAGE_STORE_LIMIT`
+messages the session received or sent and none of a history sync. WhatsApp keeps a file on its servers for a limited
+time. After that the phone is asked once to upload it again, so it has to be online and still hold the file. Baileys
+leaves at most two such requests unanswered, even when both are for the same file: until the phone answers one or the
+session reconnects, the next request for an expired file gets a `503` that says so, and the phone is not asked.
+
+The answer comes when the file is stored. Finding the message and downloading its file can take up to
+`MEDIA_DOWNLOAD_TIMEOUT_MS` each. A client or a reverse proxy that waits less than both together can give up first, while
+the gateway goes on: the same request again joins the download under way, or finds the file stored. A session downloads
+the files asked for one after the other, beside those of the messages that arrive. The wait for the others counts toward
+the time of the download, so ask for the next file once the last one is answered.
+
+**Errors:** `400` session not active, or a status, whose file is served by
+`GET /api/sessions/:sessionId/status/:statusId/media` · `400` with `code` `NO_MEDIA`: the message has no file · `401`
+missing/invalid API key · `403` key role below OPERATOR, or key not scoped to this session or chat · `404` no such
+message in this chat, or it was deleted for everyone · `404` with `code` `MEDIA_GONE`: the message is there, and
+WhatsApp no longer has its file · `409` engine not ready or WhatsApp Web reloaded its page (retryable) · `413` the file
+is over `MEDIA_DOWNLOAD_MAX_BYTES` · `422` with `code` `REFUSED_BY_SETTING`: the setting named in `setting` refuses it,
+so a repeat gets the same answer
+(`MEDIA_DOWNLOAD_ENABLED`, `MESSAGE_RETENTION_DAYS`, `CHAT_MEDIA_ARCHIVE_TTL_DAYS`, or `STORE_EPHEMERAL_MESSAGES` for a
+disappearing message) · `503` WhatsApp did not find the message in time, the download failed or timed out, the phone has
+not uploaded the file again yet, or a restore of the database is running (retryable), and with `Retry-After: 1` on S3,
+50 media downloads already open
 
 #### GET /api/sessions/:sessionId/messages/batch/:batchId
 
@@ -7967,7 +8045,7 @@ Existing stored mappings from older releases have mixed origins, so an upgrade r
 
 > **`contact` on `message.received` is minimal unless you opt in (`WEBHOOK_CONTACT_DETAILS`).** By default the payload carries only `contact { name?, pushName? }`. Setting `WEBHOOK_CONTACT_DETAILS=true` adds `id`, `number`, `shortName`, `type`, `isMyContact`, `isWAContact`, `isBusiness`, `isEnterprise`, `verifiedName`, `verifiedLevel`, `isBlocked` and `labels`, each present only when the engine has a value for it. Every field is copied from the contact record the engine has already loaded for the message, so opting in costs no extra WhatsApp lookup and cannot add rate-limiting pressure. The same enrichment reaches the websocket event, since both are dispatched from one payload. `contact` itself is omitted entirely when the engine has no value for any of its fields, so treat the whole object as optional rather than just its members. **whatsapp-web.js only** — the Baileys path emits `contact { pushName }` when a push name is available, and never reads this flag.
 
-> **`edited` on `message.received` and `message.sent`.** When an edit reached a message before the gateway stored it, the message is announced with the edited `body` and `edited: true`, as its stored row carries `metadata.edited`. This holds when a later edit restored the text it arrived with too, and the `body` is then that text; edit events that each repeat the text set neither. Its `message.edited` can arrive before the message itself, so a client that holds no copy of it yet reads the mark from here. An own message the engine delivers again after an edit marked its stored row is announced in `message.sent` with `edited: true` too, after the `message.edited` of an edit that reached the gateway first (it remembers up to 500 marked messages per session, the oldest forgotten first, while the session has an engine). A message announced deleted (`type: 'revoked'`) carries an empty `body` and never the field. The field is absent otherwise.
+> **`edited` on `message.received` and `message.sent`.** When an edit reached a message before the gateway stored it, or while only a request for its file had stored it, the message is announced with the edited `body` and `edited: true`, as its stored row carries `metadata.edited`. This holds when a later edit restored the text it arrived with too, and the `body` is then that text; edit events that each repeat the text set neither, except on a message only a request for its file had stored. Its `message.edited` can arrive before the message itself, so a client that holds no copy of it yet reads the mark from here. An own message the engine delivers again after an edit marked its stored row is announced in `message.sent` with `edited: true` too, after the `message.edited` of an edit that reached the gateway first (it remembers up to 500 marked messages per session, the oldest forgotten first, while the session has an engine). A message announced deleted (`type: 'revoked'`) carries an empty `body` and never the field. The field is absent otherwise.
 
 > **A message delivered already deleted.** whatsapp-web.js raises its message events for a message that WhatsApp Web adds already deleted for everyone, with no revoke before it (not yet seen on a live session). Its `message.sent`, and its `message.received` when it is the first delivery of the id, carry `type: 'revoked'` and an empty `body`; the `message:sent` and `message:received` plugin hooks get it with no content, and it is stored as a deleted message. The message already stored under its id, unless it is of another chat or sender, is cleared as a revoke clears it; no `message.revoked` goes out for that.
 

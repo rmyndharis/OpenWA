@@ -4,6 +4,7 @@
       "title": "Koneksi Server Terputus",
       "message": "Server backend tidak dapat dijangkau. Pastikan server sedang berjalan."
     },
+    "noAnswer": "Gateway tidak menjawab tepat waktu.",
     "requestTimeout": "Gateway tidak menjawab tepat waktu. Perubahan mungkin tetap telah diterapkan: periksa sebelum mencoba lagi."
   },
   "common": {
@@ -84,7 +85,15 @@
       "callVideo": "Panggilan video",
       "callVideoMissed": "Panggilan video tak terjawab",
       "omitted": "Media",
-      "image": "Gambar"
+      "download": "Unduh",
+      "image": "Gambar",
+      "refused": {
+        "gone": "WhatsApp sudah tidak memiliki berkas ini",
+        "tooLarge": "Berkas ini melebihi batas ukuran gateway",
+        "setting": "Pengaturan gateway tidak mengizinkan berkas ini: {{setting}}",
+        "unknown": "Sesi tidak memiliki pesan ini, jadi berkasnya tidak bisa diambil",
+        "later": "Gagal mengambil berkas. Ketuk untuk mencoba lagi."
+      }
     },
     "noSessionsTitle": "Tidak ada sesi terhubung",
     "noSessionsDesc": "Hubungkan sesi WhatsApp dari menu <1>Sesi</1> terlebih dahulu untuk menggunakan fitur obrolan.",

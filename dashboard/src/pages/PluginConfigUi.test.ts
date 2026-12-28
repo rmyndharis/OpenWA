@@ -21,6 +21,7 @@ let putBodies: unknown[] = [];
 let putUnanswered: Error | null = null;
 // How often the plugin list was read.
 let listReads = 0;
+let editorUnanswered = false;
 
 function installFetchStub(): void {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -35,7 +36,10 @@ function installFetchStub(): void {
       listReads++;
       return Promise.resolve(jsonResponse(pluginsList));
     }
-    if (path.startsWith('/api/plugins/p1/config-ui')) return Promise.resolve(new Response(pluginHtml, { status: 200 }));
+    if (path.startsWith('/api/plugins/p1/config-ui')) {
+      if (editorUnanswered) return Promise.reject(new TypeError('Failed to fetch'));
+      return Promise.resolve(new Response(pluginHtml, { status: 200 }));
+    }
     if (path === '/api/plugins/catalog') return Promise.resolve(jsonResponse([]));
     return Promise.resolve(jsonResponse({ message: `unstubbed ${path}` }, 404));
   }) as typeof fetch;
@@ -167,8 +171,7 @@ test('PluginConfigUi localizes its frame title and replies to config:get with lo
   assert.equal(msg.schema?.properties.field1.title, 'Spanish Title', 'schema was not localized in config:value');
 });
 
-// The editor runs in a sandboxed frame; the bridge answers only that frame, because a save carries the operator's key.
-async function openConfigUi(): Promise<{ iframe: HTMLIFrameElement; posted: Record<string, unknown>[] }> {
+async function pressConfigure(): Promise<void> {
   await i18next.changeLanguage('en');
   pluginsList = [
     {
@@ -182,6 +185,11 @@ async function openConfigUi(): Promise<{ iframe: HTMLIFrameElement; posted: Reco
   ];
   renderPlugins();
   rtl.fireEvent.click(await rtl.screen.findByTitle('Configure'));
+}
+
+// The editor runs in a sandboxed frame; the bridge answers only that frame, because a save carries the operator's key.
+async function openConfigUi(): Promise<{ iframe: HTMLIFrameElement; posted: Record<string, unknown>[] }> {
+  await pressConfigure();
   const iframe = await rtl.waitFor(() => {
     const el = document.querySelector('iframe');
     assert.ok(el, 'ConfigUi iframe not found in DOM');
@@ -196,6 +204,16 @@ async function openConfigUi(): Promise<{ iframe: HTMLIFrameElement; posted: Reco
 
 const messageFrom = (source: Window, data: unknown) =>
   window.dispatchEvent(new window.MessageEvent('message', { source, data }));
+
+test('PluginConfigUi says that the server cannot be reached when the editor does not load', async () => {
+  editorUnanswered = true;
+  try {
+    await pressConfigure();
+    await rtl.screen.findByText(i18next.t('toast.connectionLost.message'), { selector: '.config-ui-error' });
+  } finally {
+    editorUnanswered = false;
+  }
+});
 
 test('PluginConfigUi ignores a save that does not come from its own frame', async () => {
   const { iframe, posted } = await openConfigUi();

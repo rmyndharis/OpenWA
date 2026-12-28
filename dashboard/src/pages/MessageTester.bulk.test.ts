@@ -784,6 +784,16 @@ test('a key that may not read messages is shown no rows, and its cancel starts n
   assert.deepEqual(batchReads(gateway.requests), []);
 });
 
+test('a cancel that gets no answer says that the server cannot be reached, and can be tried again', async t => {
+  const gateway = stubGateway({ batch: [batch('processing', 2, [])] });
+  await renderBulk();
+  await sendBatch(t, gateway, [ANN, BEN]);
+  globalThis.fetch = () => Promise.reject(new TypeError('Failed to fetch'));
+  rtl.fireEvent.click(cancelButtons()[0]);
+  await rtl.screen.findByText(/^The backend server is unreachable\./);
+  assert.equal(cancelButtons().length, 1);
+});
+
 test('the failed recipients can be copied for the recipients box, and an uncertain one is left out', async t => {
   const copied: string[] = [];
   let refuse = false;

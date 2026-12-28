@@ -82,6 +82,7 @@ describe('whatsapp-web.js ids WhatsApp Web builds no wid from', () => {
       reactToMessage: (a, id) => a.reactToMessage(id, 'M1', 'x'),
       getMessageReactions: (a, id) => a.getMessageReactions(id, 'M1'),
       getMessageReceipts: (a, id) => a.getMessageReceipts(id, 'M1'),
+      findMessageMedia: (a, id) => a.findMessageMedia(id, 'M1'),
       getChatHistory: (a, id) => a.getChatHistory(id, 10),
       starMessage: (a, id) => a.starMessage(id, 'M1', true),
       pinMessage: (a, id) => a.pinMessage(id, 'M1', 86400),

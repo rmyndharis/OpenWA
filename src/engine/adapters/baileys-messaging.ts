@@ -19,9 +19,11 @@ import {
   ChatState,
   ContactCard,
   EngineEventCallbacks,
+  FoundMessageMedia,
   IncomingMessage,
   LocationInput,
   MediaInput,
+  MessageMediaFile,
   MessageResult,
   MessageType,
   PollInput,
@@ -36,10 +38,12 @@ import {
   BAILEYS_NON_CONTENT_TYPES,
   PROTOCOL_NOISE_KEYS,
   baileysChatJid,
+  contentTypeOf,
   extractBaileysContext,
   isBaileysAlbumHeader,
   isBaileysCatalogShare,
   mapBaileysMessageType,
+  mapBaileysStatus,
   normalizeBaileysContent,
   UNOPENED_WRAPPERS,
   resolveBaileysButtonClick,
@@ -55,7 +59,8 @@ import {
   PayloadTooLargeException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { inboundMediaMaxBytes } from './inbound-media-cap';
+import { isBaileysMediaType } from './baileys-inbound-media';
+import { inboundMediaMaxBytes, noFileError } from './inbound-media-cap';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
@@ -158,6 +163,8 @@ export interface BaileysMessagingHost {
     contentType: string | undefined,
     opts?: { skipMediaDownload?: boolean },
   ): Promise<IncomingMessage>;
+  /** Download the file of a stored message (see BaileysInboundMedia.downloadFile). */
+  downloadFile(msg: WAMessage, declared: IncomingMessage['media']): Promise<MessageMediaFile>;
 }
 
 /** RIFF….WEBP magic. Sniffed from the bytes, because the declared label may be the DTO's placeholder. */
@@ -2183,6 +2190,30 @@ export class BaileysMessaging {
       }
     }
     throw markNothingSent(new MessageNotFoundError(messageId, chatId));
+  }
+
+  /** One message with a file, found where every action on a message finds it: in the messages this session keeps. */
+  async findMessageMedia(chatId: string, messageId: string): Promise<FoundMessageMedia> {
+    this.host.ensureReady();
+    const socket = this.sock();
+    const stored = await this.requireStored(messageId);
+    await this.assertStoredInChat(stored, chatId, messageId, socket);
+    const { getContentType, normalizeMessageContent } = await this.host.loadLib();
+    const contentType = contentTypeOf(normalizeBaileysContent(stored.message, normalizeMessageContent), getContentType);
+    if (!isBaileysMediaType(contentType)) throw noFileError(messageId);
+    const message = await this.host.mapMessage(stored, contentType, { skipMediaDownload: true });
+    if (message.fromMe) message.deliveryStatus = mapBaileysStatus(stored.status) ?? undefined;
+    const download = async (): Promise<MessageMediaFile> => {
+      this.host.ensureReady();
+      try {
+        return await this.host.downloadFile(stored, message.media);
+      } catch (error) {
+        // A connection that closed or was replaced ends a download too, and says nothing of the message.
+        this.sock(socket);
+        throw error;
+      }
+    };
+    return { message, download };
   }
 
   async starMessage(chatId: string, messageId: string, star: boolean): Promise<void> {

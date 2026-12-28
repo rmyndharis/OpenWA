@@ -4,6 +4,7 @@
       "title": "Server Connection Lost",
       "message": "The backend server is unreachable. Please check if the server is running."
     },
+    "noAnswer": "The gateway did not answer in time.",
     "requestTimeout": "The gateway did not answer in time. A change may still have been applied: check before trying again."
   },
   "common": {
@@ -84,7 +85,15 @@
       "callVideo": "Video call",
       "callVideoMissed": "Missed video call",
       "omitted": "Media",
-      "image": "Image"
+      "download": "Download",
+      "image": "Image",
+      "refused": {
+        "gone": "WhatsApp no longer has this file",
+        "tooLarge": "This file is over the gateway's size limit",
+        "setting": "A gateway setting doesn't allow this file: {{setting}}",
+        "unknown": "The session doesn't have this message, so its file can't be fetched",
+        "later": "Couldn't fetch the file. Tap to retry."
+      }
     },
     "noSessionsTitle": "No connected sessions",
     "noSessionsDesc": "Please connect a WhatsApp session from the <1>Sessions</1> menu first to use the chat feature.",

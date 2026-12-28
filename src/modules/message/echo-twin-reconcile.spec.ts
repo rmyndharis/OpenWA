@@ -286,6 +286,25 @@ describe('a sent row the own-send echo row took the id from, kept as its twin un
     expect(await twins()).toEqual([]);
   });
 
+  // The changes of a row that a plugin filed in another chat are judged by what the engine reported.
+  it('leaves what the engine reported on an echo row that a plugin filed elsewhere', async () => {
+    const engineRef = { chatId: PHONE, direction: MessageDirection.OUTGOING };
+    echoChat = '628222@c.us';
+    await echo();
+    await messages.update({ waMessageId: ID }, { engineRef });
+
+    await sender.saveOutgoingMessage('s1', {
+      waMessageId: ID,
+      chatId: PHONE,
+      type: 'image',
+      status: MessageStatus.SENT,
+      metadata: { media: { mimetype: 'image/jpeg', data: BYTES } },
+    });
+
+    expect(await rows()).toEqual([expect.objectContaining({ waMessageId: ID, chatId: echoChat, bytes: true })]);
+    expect(await messages.findOne({ where: { waMessageId: ID }, select: { engineRef: true } })).toEqual({ engineRef });
+  });
+
   it('stops a sweep at the next twin when the module is destroyed during it, and is awaited', async () => {
     for (const id of ['E1', 'E2']) {
       const row = {

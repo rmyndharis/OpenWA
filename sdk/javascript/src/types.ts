@@ -815,6 +815,16 @@ export interface MessageReceiptsResponse {
   playedRemaining?: number;
 }
 
+/** The stored file of a message, as `messages.storeMedia` answers it. */
+export interface StoreMessageMediaResponse {
+  mimetype: string;
+  /** Left out for a file stored already when the storage does not tell its size. */
+  sizeBytes?: number;
+  filename?: string;
+  /** `true` when the file was fetched from WhatsApp now, `false` when it was stored already. */
+  fetched: boolean;
+}
+
 // ── Bulk ──────────────────────────────────────────────────────────
 
 export type BulkMessageType = 'text' | 'image' | 'video' | 'audio' | 'document';

@@ -1,4 +1,6 @@
+import { BadRequestException, PayloadTooLargeException } from '@nestjs/common';
 import type { InboundTicket, IncomingMessage } from '../interfaces/whatsapp-engine.interface';
+import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { resolvePositiveIntEnv } from '../../common/utils/env-int';
 import { MAX_TIMER_MS } from '../../common/services/shutdown-budget';
@@ -61,9 +63,23 @@ export function runUnderGlobalMediaGate<T>(task: () => Promise<T>): Promise<T> {
   return gate ? gate.run(task) : task();
 }
 
-/** Forget the built gate so the next call reads INBOUND_MEDIA_GLOBAL_CONCURRENCY again. Tests only. */
+let requestedGate: ConcurrencyLimiter | undefined;
+
+/**
+ * Run the download of a file somebody asked for, beside that gate and one at a time in the process while the gate is on.
+ * Each engine also runs one at a time per session, beside its own slots: a live message waits for a slot within its
+ * deadline, so requests in the slots would cost it its file.
+ */
+export function runRequestedMediaDownload<T>(task: () => Promise<T>): Promise<T> {
+  if (!globalInboundMediaGate()) return task();
+  requestedGate ??= new ConcurrencyLimiter(1);
+  return requestedGate.run(task);
+}
+
+/** Forget the built gates so the next call reads INBOUND_MEDIA_GLOBAL_CONCURRENCY again. Tests only. */
 export function __resetGlobalInboundMediaGate(): void {
   globalGate = undefined;
+  requestedGate = undefined;
 }
 
 /** Default inbound media download timeout: 30s. Shares MEDIA_DOWNLOAD_TIMEOUT_MS with the outbound download. */
@@ -226,6 +242,30 @@ export function capInboundMedia(args: {
     return { mimetype: args.mimetype, filename: args.filename, omitted: true, sizeBytes: args.sizeBytes };
   }
   return { mimetype: args.mimetype, filename: args.filename, data: args.toBase64() };
+}
+
+/** The 400 of a file asked for on a message that has none. Its `code` tells it from that of a session not started. */
+export function noFileError(messageId: string): BadRequestException {
+  return new BadRequestException({
+    statusCode: 400,
+    error: 'Bad Request',
+    message: `Message ${messageId} has no file`,
+    code: 'NO_MEDIA',
+  });
+}
+
+/** The 413 of a file asked for by its message that is over the cap. */
+export function fileOverCapError(messageId: string): PayloadTooLargeException {
+  return new PayloadTooLargeException(
+    `The file of message ${messageId} is over MEDIA_DOWNLOAD_MAX_BYTES (${inboundMediaMaxBytes()} bytes)`,
+  );
+}
+
+/** The 503 of a file asked for by its message whose download brought nothing and proved nothing. */
+export function downloadFailedError(messageId: string): EngineTransportError {
+  return new EngineTransportError(
+    `The download of the file of message ${messageId} failed or passed MEDIA_DOWNLOAD_TIMEOUT_MS; ask again`,
+  );
 }
 
 const NO_ROOM: InboundTicket = {

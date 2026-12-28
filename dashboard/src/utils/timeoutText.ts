@@ -19,3 +19,7 @@ export const wordRequestError = (text: string, t: TFunction): string =>
   isConnectionLost(text)
     ? t('toast.connectionLost.message')
     : text.replace(REQUEST_TIMEOUT_MESSAGE, () => t('toast.requestTimeout'));
+
+/** The same for a read, which changes nothing, and for a page that says itself what may have been done. */
+export const wordReadError = (text: string, t: TFunction): string =>
+  text === REQUEST_TIMEOUT_MESSAGE ? t('toast.noAnswer') : wordRequestError(text, t);

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Copy } from 'lucide-react';
 import { messageApi, type BatchMessageResult, type BatchStatus, type BatchStatusResponse } from '../services/api';
 import { copyToClipboard } from '../utils/clipboard';
+import { wordRequestError } from '../utils/timeoutText';
 
 // Batch statuses that stop the progress polling (mirrors the backend BatchStatus enum).
 const TERMINAL_BATCH_STATUSES: readonly BatchStatus[] = ['completed', 'cancelled', 'failed'];
@@ -253,7 +254,7 @@ export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelP
       ) : (
         <div className="batch-progress-line">{t('messageTester.batch.progressUnavailable')}</div>
       )}
-      {error && <div className="batch-error">{error}</div>}
+      {error && <div className="batch-error">{wordRequestError(error, t)}</div>}
     </div>
   );
 }

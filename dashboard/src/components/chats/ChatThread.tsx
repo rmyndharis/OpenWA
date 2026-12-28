@@ -30,12 +30,13 @@ import {
   User,
 } from 'lucide-react';
 import { useRole } from '../../hooks/useRole';
-import type { ButtonPromptState } from '../../hooks/useChatMessageActions';
-import { sessionApi, type Chat } from '../../services/api';
+import type { ButtonPromptState, MediaFetchState, MediaRefusal } from '../../hooks/useChatMessageActions';
+import { sessionApi, type Chat, type StoreMessageMediaResponse } from '../../services/api';
 import {
   buildMentionNameMap,
   getMediaSrc,
   inlineMediaToBlob,
+  isIdOf,
   isPictureBody,
   isRenderableMessage,
   resolveMentions,
@@ -51,6 +52,7 @@ import { keepsSameKey } from '../../utils/authLifecycle';
 import { retryThrottled } from '../../utils/fetchAllPages';
 import { scheduleObjectUrlRevoke } from '../../utils/objectUrl';
 import ArchivedMediaPreview, { type ArchivedMediaKind } from './ArchivedMediaPreview';
+import MediaSaveLink from './MediaSaveLink';
 import MessageBody from './MessageBody';
 
 // Stable per-sender colour for group message labels, like WhatsApp gives each participant a colour.
@@ -75,6 +77,21 @@ const STATUS_ICONS: Record<NonNullable<ChatMessageView['status']>, ReactElement>
   read: <CheckCheck size={16} />,
   failed: <AlertCircle size={14} />,
 };
+
+function mediaRefusalOf(error: unknown): MediaRefusal {
+  const { status, code, setting, message } = error as {
+    status?: number;
+    code?: string;
+    setting?: string;
+    message?: string;
+  };
+  // The key may not have the file, the message has none, or the gateway is older than the route that fetches it.
+  if (status === 403 || code === 'NO_MEDIA' || message?.startsWith('Cannot POST ')) return { reason: 'unavailable' };
+  if (status === 404) return { reason: code === 'MEDIA_GONE' ? 'gone' : 'unknown' };
+  if (status === 413) return { reason: 'tooLarge' };
+  if (status === 422) return { reason: 'setting', setting };
+  return { reason: 'later' };
+}
 
 interface ChatThreadProps {
   /** Needed to fetch a message's media on demand; null before a session is chosen. */
@@ -101,15 +118,20 @@ interface ChatThreadProps {
   onDelete: (message: ChatMessageView) => void;
   /** Tap a choice on an inbound business button/list prompt (Baileys click-button). */
   onClickButton: (message: ChatMessageView, button: { id: string; text: string }) => Promise<void>;
+  /** Has the gateway fetch a file it does not hold from WhatsApp. Rejects with the gateway's refusal. */
+  onStoreMedia?: (messageId: string) => Promise<StoreMessageMediaResponse>;
+  /** What the presses on a message's left out file came to, owned by useChatMessageActions as the prompt states are. */
+  mediaFetchOf?: (messageId: string) => MediaFetchState | undefined;
+  onMediaFetch?: (messageId: string, status?: MediaFetchState['status'], found?: boolean) => void;
   /** Lifted per-message prompt states for the active (sessionId, activeChat.id), owned by useChatMessageActions. */
   buttonPromptState?: Record<string, ButtonPromptState>;
 }
 
 /**
- * How long after the pointer last went down or came up a focus that is not :focus-visible still counts as the
- * pointer's. A click focuses its target in the same task as its pointerdown, and the lightbox's close button
+ * How long after the pointer last went down or came up a focus that is not :focus-visible, or a click, still counts as
+ * the pointer's. A click focuses its target in the same task as its pointerdown, and the lightbox's close button
  * gives focus back to the bubble that opened it as it goes away, on the release of the press however long it
- * was held; a focus long after the pointer's last event is a script's or an assistive technology's.
+ * was held; one long after the pointer's last event is a script's or an assistive technology's.
  */
 const POINTER_FOCUS_WINDOW_MS = 1000;
 const MAX_TRACKED_BUTTON_PROMPTS = 500;
@@ -151,6 +173,9 @@ function ChatThread({
   onReact,
   onDelete,
   onClickButton,
+  onStoreMedia,
+  mediaFetchOf,
+  onMediaFetch,
   buttonPromptState,
 }: ChatThreadProps) {
   const { t } = useTranslation();
@@ -230,9 +255,12 @@ function ChatThread({
   // focus it gives back is one. The release counts as well as the press: a click acts on release, so a press
   // that was held for longer than the window would otherwise be over before its own focus arrived.
   const pointerAtRef = useRef<number>(Number.NEGATIVE_INFINITY);
+  // What the pointer last went down on, for the actions menu.
+  const pressedRef = useRef<EventTarget | null>(null);
   useEffect(() => {
-    const notePointer = () => {
+    const notePointer = (event: PointerEvent) => {
       pointerAtRef.current = performance.now();
+      if (event.type === 'pointerdown') pressedRef.current = event.target;
     };
     const types = ['pointerdown', 'pointerup'] as const;
     for (const type of types) document.addEventListener(type, notePointer, true);
@@ -256,8 +284,9 @@ function ChatThread({
       messagesContainerRef.current?.querySelectorAll<HTMLElement>('[data-roving-message]') ?? [],
     );
     // A bubble that left the document may be the same message under a new key (a refetch replaces the
-    // live copy of a message with its stored row): the WhatsApp id on its wrapper says so.
-    const byWa = (wa: string | null) => (wa ? stops.find(stop => waIdOf(stop) === wa) : undefined);
+    // live copy of a message with its stored row): the WhatsApp id on its wrapper says so. A row stored before
+    // WhatsApp moved the chat has the other form of that id.
+    const byWa = (wa: string | null) => (wa ? stops.find(stop => isIdOf(wa)(waIdOf(stop) ?? '')) : undefined);
     // The control alone may have gone (a link an edit removed, a media control swapped for its marker): the
     // message it belonged to is still a stop, and keeps the focus.
     const target =
@@ -277,7 +306,8 @@ function ChatThread({
               )
               .find(Boolean));
     target?.focus({ preventScroll: true });
-  }, [visibleMessages, hasActions, messagesContainerRef]);
+    // mediaFetchOf: a picture that a press found takes the place of its button, and no message changes with it.
+  }, [visibleMessages, hasActions, messagesContainerRef, mediaFetchOf]);
 
   // "@<digits>" in a message body only ever means something once resolved against a participant
   // this thread has already seen post (see buildMentionNameMap) — recomputed only when the message
@@ -293,7 +323,7 @@ function ChatThread({
   // first resolves, and each download owns its own lifecycle. Sharing one slot let the second click
   // overwrite the first, after which whichever settled first cleared the other's state — re-enabling
   // a button whose fetch was still open, and landing a failure marker on the wrong bubble.
-  const [mediaFetch, setMediaFetch] = useState<Record<string, 'loading' | 'failed'>>({});
+  // The page keeps the state (mediaFetchOf), so it outlives the thread when the chat is closed.
   // In-flight / completed taps on inbound prompt buttons. Keyed by waMessageId so a second click on
   // another choice of the same prompt is blocked while one request is open, and after success the
   // row reads as answered (WhatsApp treats a prompt as single-choice once answered).
@@ -309,17 +339,21 @@ function ChatThread({
   const buttonScopeRef = useRef(`${sessionId}\u0000${activeChat?.id ?? ''}`);
   const activeButtonClick = buttonPromptState ?? buttonClick;
 
+  const storeMedia = canWrite ? onStoreMedia : undefined;
+  // What the last press read, for the preview that takes the button's place: it is read once, not twice.
+  const [lastRead, setLastRead] = useState<{ chatId: string; messageId: string; blob: Blob } | null>(null);
   const downloadMedia = useCallback(
-    async (message: ChatMessageView) => {
+    async (message: ChatMessageView, previews: boolean) => {
       const messageId = message.waMessageId;
       if (!sessionId || !messageId) return;
-      setMediaFetch(prev => ({ ...prev, [messageId]: 'loading' }));
+      onMediaFetch?.(messageId, 'loading');
       let objectUrl: string | null = null;
       let handedOff = false;
+      let stored = false;
       const sameKey = keepsSameKey();
-      try {
-        // A 429 and the 503 of a full S3 download pool are refusals to try again, as the archived previews do.
-        const blob = await retryThrottled(
+      // A 429 and the 503 of a full S3 download pool are refusals to try again, as the archived previews do.
+      const readFile = () =>
+        retryThrottled(
           () => {
             if (!sameKey()) throw new DOMException('Aborted', 'AbortError');
             return sessionApi.getMessageMediaBlob(sessionId, activeChat.id, messageId);
@@ -327,31 +361,41 @@ function ChatThread({
           1000,
           [429, 503],
         );
-        if (!sameKey()) return;
-        objectUrl = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = objectUrl;
-        // The stored filename when there is one; the message id is a unique fallback that keeps two
-        // downloads from the same thread apart.
-        link.download = message.metadata?.media?.filename || messageId;
-        link.click();
-        handedOff = true;
-        scheduleObjectUrlRevoke(objectUrl);
-        setMediaFetch(prev => {
-          const next = { ...prev };
-          delete next[messageId];
-          return next;
+      try {
+        let filename = message.metadata?.media?.filename;
+        const blob = await readFile().catch(async (error: { status?: number }) => {
+          // Only a 404 says that the gateway has no file.
+          if (error.status !== 404 || !storeMedia || !sameKey()) throw error;
+          filename = (await storeMedia(messageId)).filename || filename;
+          stored = true;
+          // The preview that takes the place of the button reads the file itself.
+          return previews ? null : readFile();
         });
-      } catch {
         if (!sameKey()) return;
-        // 404 covers every "there are no bytes" case the route documents (URL-based send, media
-        // download disabled, over the inbound cap). Say so on the bubble rather than failing mutely.
-        setMediaFetch(prev => ({ ...prev, [messageId]: 'failed' }));
+        if (previews) {
+          setLastRead(blob && { chatId: activeChat.id, messageId, blob });
+        } else if (blob) {
+          objectUrl = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = objectUrl;
+          // The stored filename when there is one; the message id is a unique fallback that keeps two
+          // downloads from the same thread apart. A dot in it would pass for a file ending (see MediaSaveLink).
+          link.download = filename || messageId.replaceAll('.', '_');
+          link.click();
+          handedOff = true;
+          scheduleObjectUrlRevoke(objectUrl);
+        }
+        onMediaFetch?.(messageId, undefined, previews);
+      } catch (error) {
+        if (!sameKey()) return;
+        // Say so on the bubble rather than failing mutely. A stored file that could not be read is no refusal.
+        const refusal: MediaRefusal = stored ? { reason: 'later' } : mediaRefusalOf(error);
+        onMediaFetch?.(messageId, storeMedia ? refusal : 'unavailable');
       } finally {
         if (objectUrl && !handedOff) URL.revokeObjectURL(objectUrl);
       }
     },
-    [sessionId, activeChat.id],
+    [sessionId, activeChat.id, storeMedia, onMediaFetch],
   );
 
   const downloadInlineDocument = useCallback((media: MessageMedia, fallbackName: string) => {
@@ -773,14 +817,31 @@ function ChatThread({
               mediaInfo.mimetype === 'application/pdf' ||
               Boolean(mediaInfo.filename && /\.pdf$/i.test(mediaInfo.filename));
             // The bytes of a document the list left out are fetched when its card is pressed.
-            const fetchState = mediaInfo.omitted && msg.waMessageId ? mediaFetch[msg.waMessageId] : undefined;
+            const pressed = mediaInfo.omitted && msg.waMessageId ? mediaFetchOf?.(msg.waMessageId) : undefined;
+            const fetchState = pressed?.status;
+            const refusal = typeof fetchState === 'object' ? fetchState : undefined;
+            const failure =
+              fetchState === 'unavailable' || refusal?.reason === 'unavailable'
+                ? t('chats.status.mediaUnavailable')
+                : refusal && t(`chats.media.refused.${refusal.reason}`, { setting: refusal.setting });
+            // Asking again would get the same answer, so the bubble offers no second try.
+            const isFinal = refusal !== undefined && refusal.reason !== 'later';
+            const isInert = fetchState === 'loading' || isFinal;
             // What a document is called and how large it is; a click on the card downloads it. The card stays whole
             // while it fetches and after a fetch that found nothing: a spinner takes the place of the download mark,
             // the failure the place of the size.
-            const documentName = mediaInfo.filename || t('chats.downloadDocument');
+            const documentName =
+              mediaInfo.filename || (isFinal ? t('chats.messageType.document') : t('chats.downloadDocument'));
             const documentMeta = [mediaInfo.sizeBytes ? formatFileSize(mediaInfo.sizeBytes) : '', isPdf ? 'PDF' : '']
               .filter(Boolean)
               .join(' \u2022 ');
+            // Read out as a word: the spinner alone would leave a busy button without a name.
+            const busyMark = (size: number) => (
+              <>
+                <Loader2 size={size} className="animate-spin" />
+                <span className="visually-hidden">{t('common.loading')}</span>
+              </>
+            );
             const documentCard = (
               <span className="chat-document-card-content">
                 <span className={`chat-document-icon-box ${isPdf ? 'pdf' : ''}`}>
@@ -799,43 +860,18 @@ function ChatThread({
                   <span className="chat-document-title" title={documentName}>
                     {documentName}
                   </span>
-                  {fetchState === 'failed' ? (
-                    <span className="chat-document-meta">{t('chats.status.mediaUnavailable')}</span>
+                  {failure ? (
+                    <span className="chat-document-meta">{failure}</span>
                   ) : (
                     documentMeta && <span className="chat-document-meta">{documentMeta}</span>
                   )}
                 </span>
                 <span className="chat-document-action">
-                  {fetchState === 'loading' ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+                  {fetchState === 'loading' ? busyMark(16) : !isFinal && <Download size={16} />}
                 </span>
               </span>
             );
             if (mediaInfo.omitted) {
-              // Not a plain label: the bytes exist behind the per-message media route, so this is the
-              // only handle the viewer has on them.
-              const downloadButton = (
-                <button
-                  type="button"
-                  className={`message-media-omitted ${msg.type === 'document' ? 'chat-document-card' : ''}`}
-                  onClick={() => void downloadMedia(msg)}
-                  disabled={!sessionId || !msg.waMessageId || fetchState === 'loading'}
-                >
-                  {msg.type === 'document' ? (
-                    documentCard
-                  ) : fetchState === 'loading' ? (
-                    <Loader2 size={14} className="animate-spin" />
-                  ) : fetchState === 'failed' ? (
-                    <>📎 {t('chats.status.mediaUnavailable')}</>
-                  ) : (
-                    <>📎 {t('chats.media.omitted')}</>
-                  )}
-                </button>
-              );
-              // `archived` marks a copy MESSAGE_INLINE_MEDIA=archive moved off the row once the archive
-              // store held it: the bubble rendered inline before, so it previews inline still, fetched
-              // lazily from the same route. Documents keep the button (there is nothing to preview),
-              // and so does a plain over-budget marker, see ArchivedMediaPreview for why. So does a marker
-              // with no `mediaPath`: retention deleted the archived copy, and the fetch would only 404.
               const previewKind: ArchivedMediaKind | null =
                 msg.type === 'image' || msg.type === 'sticker'
                   ? 'image'
@@ -844,13 +880,54 @@ function ChatThread({
                     : msg.type === 'audio' || msg.type === 'voice'
                       ? 'audio'
                       : null;
+              // Not a plain label: the bytes exist behind the per-message media route, or WhatsApp may still have
+              // them, so this is the only handle the viewer has on them.
+              const downloadButton = (
+                <button
+                  type="button"
+                  className={`message-media-omitted ${msg.type === 'document' ? 'chat-document-card' : ''}`}
+                  onClick={event => {
+                    if (isInert) return;
+                    // The file opens in this place. Partly above the edge of the thread it would count as above the
+                    // reader, who is held through all that grows there, and end out of sight.
+                    if (previewKind) event.currentTarget.scrollIntoView({ block: 'nearest' });
+                    void downloadMedia(msg, previewKind !== null);
+                  }}
+                  disabled={!sessionId || !msg.waMessageId}
+                  // Not disabled, so the keyboard stays on the button. A fetch from WhatsApp can take a minute: a
+                  // screen reader hears how it ended.
+                  aria-disabled={isInert}
+                  aria-busy={fetchState === 'loading'}
+                  aria-live="polite"
+                >
+                  {msg.type === 'document' ? (
+                    documentCard
+                  ) : fetchState === 'loading' ? (
+                    busyMark(14)
+                  ) : (
+                    <>📎 {failure ?? t('chats.media.omitted')}</>
+                  )}
+                </button>
+              );
+              // `archived` marks a copy MESSAGE_INLINE_MEDIA=archive moved off the row once the archive
+              // store held it: the bubble rendered inline before, so it previews inline still, fetched
+              // lazily from the same route. Documents keep the button (there is nothing to preview),
+              // and so does a plain over-budget marker, see ArchivedMediaPreview for why. So does a marker
+              // with no `mediaPath`: retention deleted the archived copy, and the fetch would only 404. What a press
+              // found previews as well.
               const waMessageId = msg.waMessageId;
-              if (mediaInfo.archived && msg.mediaPath && previewKind && sessionId && waMessageId) {
+              const found = pressed?.found ?? 0;
+              if (((mediaInfo.archived && msg.mediaPath) || found > 0) && previewKind && sessionId && waMessageId) {
                 return (
                   <ArchivedMediaPreview
-                    key={`${sessionId}:${activeChat.id}:${waMessageId}`}
+                    // A preview that got no file leaves the button, and starts anew once a press has found it.
+                    key={`${sessionId}:${activeChat.id}:${waMessageId}:${found}`}
                     kind={previewKind}
-                    load={signal => sessionApi.getMessageMediaBlob(sessionId, activeChat.id, waMessageId, signal)}
+                    load={async signal =>
+                      lastRead?.chatId === activeChat.id && lastRead.messageId === waMessageId
+                        ? lastRead.blob
+                        : sessionApi.getMessageMediaBlob(sessionId, activeChat.id, waMessageId, signal)
+                    }
                     alt={mediaInfo.filename || t('chats.media.image')}
                     filename={mediaInfo.filename}
                     id={msg.id}
@@ -902,6 +979,7 @@ function ChatThread({
                       className="chat-video-media"
                       onLoadedData={onMediaLoad}
                     />
+                    <MediaSaveLink url={mediaSrc} filename={mediaInfo.filename} fallbackName={`video-${msg.id}`} />
                   </div>
                 );
               case 'audio':
@@ -909,6 +987,7 @@ function ChatThread({
                 return (
                   <div className="message-media-audio">
                     <audio src={mediaSrc} controls className="chat-audio-media" />
+                    <MediaSaveLink url={mediaSrc} filename={mediaInfo.filename} fallbackName={`audio-${msg.id}`} />
                   </div>
                 );
               case 'document':
@@ -974,6 +1053,7 @@ function ChatThread({
               >
                 <div
                   className="message-bubble-container"
+                  data-fetched={mediaFetchOf?.(msg.waMessageId ?? '')?.found ? '' : undefined}
                   {...(hasActions(msg)
                     ? {
                         'data-roving-message': '',
@@ -1115,7 +1195,18 @@ function ChatThread({
                     id, so an optimistic bubble still on its local temp_ id (pending, or failed for
                     good) offers none: the gateway could never resolve it. */}
                   {canWrite && !isRevoked && Boolean(msg.waMessageId) && (
-                    <div className="message-actions-menu">
+                    <div
+                      className="message-actions-menu"
+                      // A tap opens the menu under the finger, and its click lands on what is there by then: Delete,
+                      // where the ticks were. A pointer's click counts only when its press began in the menu. A key's
+                      // has detail 0, and a screen reader's in Firefox detail 1 with no pointer just before it.
+                      onClickCapture={event => {
+                        const pressed = pressedRef.current as Node | null;
+                        const byPointer =
+                          event.detail > 0 && performance.now() - pointerAtRef.current < POINTER_FOCUS_WINDOW_MS;
+                        if (byPointer && !event.currentTarget.contains(pressed)) event.stopPropagation();
+                      }}
+                    >
                       <button
                         type="button"
                         className="action-btn"
@@ -1129,6 +1220,8 @@ function ChatThread({
                         className="reaction-trigger-wrapper"
                         onMouseEnter={fitReactionPopover}
                         onFocus={fitReactionPopover}
+                        onMouseDown={event => event.currentTarget.setAttribute('data-open', '')}
+                        onMouseLeave={event => event.currentTarget.removeAttribute('data-open')}
                       >
                         <button type="button" className="action-btn reaction-btn" title={t('chats.actions.react')}>
                           <Smile size={14} />

@@ -1,17 +1,23 @@
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
-import { Injectable, OnModuleDestroy, Optional } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { Session } from './entities/session.entity';
 import { Message } from '../message/entities/message.entity';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { KeyedMutationQueue } from '../../common/utils/keyed-mutation-queue';
 import { SessionLidResolver } from './session-lid-resolver.service';
 import { SessionOwnershipService, nodeOwnsSession } from './session-ownership.service';
-import { MessageMutationProjector, ownRowVerdict } from './message-mutation-projector';
+import { MessageMutationProjector, ownRowVerdict, unreadRowError } from './message-mutation-projector';
 import type { OwnRow } from './message-change-park';
-import { RecoveryQueue, isDatabaseUnavailable, recoveryQueueOptions } from '../../common/utils/recovery-queue';
+import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import {
+  HeldWriteError,
+  RecoveryQueue,
+  isDatabaseUnavailable,
+  recoveryQueueOptions,
+} from '../../common/utils/recovery-queue';
 import type { KeptInboundKind } from './received-row';
 import { resolveWebhookReconcilerOptions } from '../webhook/webhook-reconciler.service';
 import type { MutationSource } from './message-mutation-guard';
@@ -39,8 +45,9 @@ import { type PreparedWebhookDelivery, WebhookService } from '../webhook/webhook
 import { HookManager } from '../../core/hooks';
 import {
   LAST_ACTIVE_WRITE_WINDOW_MS,
+  claimOf,
   holdEdit,
-  noteMarkedEdited,
+  noteMessageId,
   type EngineIdentity,
   type InFlightEntry,
   type InboundMessageData,
@@ -97,7 +104,7 @@ export class MessageProjector implements OnModuleDestroy {
 
   // Ids whose row was marked edited, by session, while it has an engine: an own message delivered again loses its
   // insert to that row, and is announced with the mark without reading it (see commitOwnSendEcho). Never stored; past
-  // EDITED_MARKS_KEPT_PER_SESSION the oldest is forgotten, and a repeat of it goes out unmarked.
+  // MESSAGE_IDS_KEPT_PER_SESSION the oldest is forgotten, and a repeat of it goes out unmarked.
   private readonly markedEdited = new Map<string, Set<string>>();
 
   // When each engine last stamped its session's lastActiveAt. By engine, not session, so a replacement engine stamps
@@ -200,10 +207,14 @@ export class MessageProjector implements OnModuleDestroy {
         advanceKeptAcks: (sessionId, waMessageId, slot) => this.ackRevoke.advanceKeptAcks(sessionId, waMessageId, slot),
         writeEdit: (sessionId, waMessageId, slot, announce) =>
           this.mutationProjector.writeEdit(sessionId, waMessageId, slot, announce),
+        changeCopies: (sessionId, waMessageId, body, source) =>
+          this.mutationProjector.changeCopies(sessionId, waMessageId, body, source),
         storeReactions: (sessionId, waMessageId, changes, judge, own) =>
           this.storeReactions(sessionId, waMessageId, changes, judge, own),
         replaceForwardPlaceholderOnce: (sessionId, echo, source) =>
           this.persistOutbox.replaceForwardPlaceholderOnce(sessionId, echo, source),
+        takeOverRequestedRow: (sessionId, delivered, claim) =>
+          this.persistOutbox.takeOverRequestedRow(sessionId, delivered, claim),
         storeHistory: (sessionId, messages, isLive) => this.storeHistory(sessionId, messages, isLive),
         enqueueMessageMutation: (sessionId, waMessageId, work) =>
           this.enqueueMessageMutation(sessionId, waMessageId, work),
@@ -217,7 +228,7 @@ export class MessageProjector implements OnModuleDestroy {
       this.webhookService,
       this.messageMutations,
       this.logger,
-      (sessionId, waMessageId) => noteMarkedEdited(this.markedEdited, sessionId, waMessageId),
+      (sessionId, waMessageId) => noteMessageId(this.markedEdited, sessionId, waMessageId),
       this.lidMappingStore ? jid => this.lidMappingStore!.findPhoneForLid(jid) : undefined,
       (sessionId, waMessageId) => this.persistOutbox.announceChangedRow(sessionId, waMessageId),
       (sessionId, waMessageId, slots, error) => this.recoveryPark.parkChange(sessionId, waMessageId, slots, error),
@@ -226,6 +237,7 @@ export class MessageProjector implements OnModuleDestroy {
       this.lidMappingStore ? () => this.lidMappingStore!.rowVetoes() : undefined,
       (sessionId, waMessageId) => this.recoveryPark.rowPending(sessionId, waMessageId),
       this.ownership,
+      (sessionId, waMessageId) => this.turns.inboundInFlight.has(`${sessionId}:${waMessageId}`),
     );
 
     this.ackRevoke = new MessageAckRevokeProjector(
@@ -354,6 +366,11 @@ export class MessageProjector implements OnModuleDestroy {
     return this.recoveryPark.isMessageKept(sessionId, messageId);
   }
 
+  /** Whether a change of message `messageId` that the database refused is kept to be written. */
+  isRowChangeKept(sessionId: string, messageId: string): boolean {
+    return this.recoveryPark.changePending(sessionId, messageId);
+  }
+
   /** Run `listener` for each session whose row is gone (see forgetSession). */
   onForgetSession(listener: (sessionId: string) => void): void {
     this.forgetListeners.add(listener);
@@ -400,7 +417,7 @@ export class MessageProjector implements OnModuleDestroy {
     return this.recoveryPark.recovery;
   }
 
-  /** Run the kept changes now: a test's clock, and the shutdown pass, do not wait for the timer. */
+  /** Run the kept changes now: a test's clock, and a request that finds the database back, do not wait for the timer. */
   retryParkedChanges(): Promise<void> {
     return this.recoveryPark.retryParkedChanges();
   }
@@ -538,8 +555,9 @@ export class MessageProjector implements OnModuleDestroy {
     messageId: string,
     status: DeliveryStatus,
     chatId?: string,
+    earlierChatId?: string,
   ): void {
-    this.ackRevoke.handleMessageAck(id, engine, messageId, status, chatId);
+    this.ackRevoke.handleMessageAck(id, engine, messageId, status, chatId, earlierChatId);
   }
 
   /** Engine callback body for one recipient's receipt (Baileys group and status messages). */
@@ -577,7 +595,45 @@ export class MessageProjector implements OnModuleDestroy {
     }
   }
 
-  private storeHistory(id: string, messages: IncomingMessage[], isLive: () => boolean): Promise<IncomingMessage[]> {
+  /**
+   * Store one message of the chat history whose file was asked for, as a history sync stores it: nothing is announced.
+   * What keeps the row from being written is thrown, where a sync keeps the message to store it later, as a request can
+   * be made again. The row is noted as a request's (see REQUESTED_ROW): a live delivery of the message, still on
+   * its way as its file is downloaded or its hooks run, or handed over again after a restart, loses its insert to the
+   * row and is no repeat.
+   *
+   * `storedIds`: the ids the message can have a row under, which then stays the only one.
+   */
+  async storeOnRequest(
+    id: string,
+    engine: IWhatsAppEngine,
+    message: IncomingMessage,
+    storedIds = [message.id],
+  ): Promise<void> {
+    const isOwnedLive = (): boolean => this.engines.isLive(id, engine) && nodeOwnsSession(this.ownership, id);
+    if (await this.messageRepository.existsBy({ sessionId: id, waMessageId: In(storedIds) })) return;
+    // WhatsApp answers with the text of an edit held for the message on its way, and does not say that it is one. The
+    // row does: a restart loses the held edit, and hands the message over again with the text from before it.
+    const held = this.inboundInFlight.get(`${id}:${message.id}`);
+    const edited = held && (held.edited || (held.editedBody !== undefined && held.body === undefined));
+    try {
+      await this.storeHistory(id, [edited ? { ...message, edited } : message], isOwnedLive, true);
+    } catch (error) {
+      if (!(error instanceof HeldWriteError)) throw error;
+      throw new ServiceUnavailableException(
+        `Message ${message.id} was not stored: a restore of the database is running. Retry once it has ended.`,
+      );
+    }
+    // An engine retired meanwhile can have left no row.
+    if (!isOwnedLive()) throw new EngineNotReadyError();
+  }
+
+  private storeHistory(
+    id: string,
+    messages: IncomingMessage[],
+    isLive: () => boolean,
+    requested = false,
+  ): Promise<IncomingMessage[]> {
     return persistHistoryMessages(
       this.messageRepository,
       this.configService,
@@ -592,6 +648,7 @@ export class MessageProjector implements OnModuleDestroy {
           .catch(() => undefined);
       },
       this.lidMappingStore ? jid => this.lidMappingStore!.findPhoneForLid(jid) : undefined,
+      requested,
     );
   }
 
@@ -630,6 +687,19 @@ export class MessageProjector implements OnModuleDestroy {
   /** Queue a message-scoped mutation. A failed operation is isolated so later events still run. */
   enqueueMessageMutation(id: string, messageId: string, work: () => Promise<void>): void {
     this.mutationProjector.enqueueMessageMutation(id, messageId, work);
+  }
+
+  /** Whether a message the engine found is another one than the row under its id is of, as a repeat is judged. */
+  async isAnotherMessage(id: string, message: IncomingMessage, callerChatId: string): Promise<boolean> {
+    const source = { ...claimOf(message), callerChatId };
+    const verdict = await this.mutationProjector.storedRowVerdict(id, message.id, source);
+    if (verdict.unread) throw unreadRowError(verdict);
+    return verdict.reason !== null;
+  }
+
+  /** Run `work` in the message's turn: an edit, a reaction or a deletion that comes meanwhile waits for its end. */
+  inMessageTurn<T>(id: string, messageId: string, work: () => Promise<T>): Promise<T> {
+    return this.mutationProjector.inMessageTurn(id, messageId, work);
   }
 
   /** Stored-row update for a REST outbound edit, on the same mutation chain (see MessageMutationProjector). */

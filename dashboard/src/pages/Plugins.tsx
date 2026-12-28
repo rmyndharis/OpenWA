@@ -35,7 +35,7 @@ import { pluginsApi } from '../services/api';
 import type { Plugin, CatalogPlugin, PluginConfigField } from '../services/api';
 import { hardenConfigUiHtml } from '../utils/pluginFrameSecurity';
 import { onTabListKeyDown } from '../utils/tabKeys';
-import { wordRequestError } from '../utils/timeoutText';
+import { wordReadError, wordRequestError } from '../utils/timeoutText';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useTheme } from '../hooks/useTheme';
 import { usePluginsQuery, useSessionsQuery, queryKeys } from '../hooks/queries';
@@ -388,7 +388,7 @@ function PluginConfigUi({
     return () => window.removeEventListener('message', onMessage);
   }, [plugin, sessionId, queryClient, t, i18n.language, toast, resolvedTheme]);
 
-  if (error) return <div className="config-ui-status config-ui-error">{error}</div>;
+  if (error) return <div className="config-ui-status config-ui-error">{wordReadError(error, t)}</div>;
   if (hardenedHtml === null)
     return (
       <div className="config-ui-status">
@@ -1061,7 +1061,7 @@ export default function Plugins() {
       {error && (
         <div className="error-banner">
           <AlertCircle size={20} />
-          <span className="error-banner-text">{error}</span>
+          <span className="error-banner-text">{wordReadError(error, t)}</span>
         </div>
       )}
 
@@ -1375,7 +1375,7 @@ export default function Plugins() {
               </p>
               {catalogError && (
                 <div className="catalog-empty catalog-error">
-                  <AlertCircle size={16} /> {catalogError}
+                  <AlertCircle size={16} /> {wordReadError(catalogError, t)}
                   <button className="btn-secondary" onClick={() => void loadCatalog()} disabled={installModalBusy}>
                     {t('plugins.refresh', 'Refresh')}
                   </button>

@@ -56,7 +56,7 @@ import { formatLastActive, formatSessionStatus } from '../utils/sessionDisplay';
 import { normalizePhoneText } from '../utils/phone';
 import { isUncertainSendOutcome } from '../utils/composerSend';
 import { isComposingKey } from '../utils/composition';
-import { isConnectionLost, wordRequestError } from '../utils/timeoutText';
+import { isConnectionLost, wordReadError, wordRequestError } from '../utils/timeoutText';
 import { onTabListKeyDown } from '../utils/tabKeys';
 
 /**
@@ -272,7 +272,7 @@ export function Sessions() {
       if (request < listApplied.current) return sessionsRef.current;
       listReadFailed.current = true;
       listRetryAfterMs.current = ((err as { retryAfterSeconds?: number }).retryAfterSeconds ?? 0) * 1000;
-      setError(err instanceof Error ? err.message : t('sessions.create.errorDefault'));
+      setError(err instanceof Error ? wordReadError(err.message, t) : t('sessions.create.errorDefault'));
       setListFailed(true);
       return [];
     } finally {

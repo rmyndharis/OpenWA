@@ -331,6 +331,10 @@ test('a gateway that does not answer stops the run, and the notice says so', asy
   await sendTextToAllGroups();
 
   await rtl.screen.findByText('1, stopped: the gateway did not answer');
+  assert.match(
+    document.querySelector('.group-failures li')?.textContent ?? '',
+    /^Family: The backend server is unreach/,
+  );
   assert.deepEqual(gateway.textSends, ['g1@g.us']);
 });
 
@@ -1494,6 +1498,25 @@ test('phone fields are tel inputs and id fields are left to right', async () => 
   for (const id of ['mt-17', 'mt-9', 'mt-10']) assert.equal(attr(id, 'dir'), 'ltr', id);
   rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Bulk' }));
   assert.equal(attr('mt-11', 'dir'), 'ltr');
+});
+
+test('a send that gets no answer in time says so in the words of the page', async () => {
+  const { REQUEST_TIMEOUT_MESSAGE } = await import('../services/api.ts');
+  globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+    const url = String(input);
+    if (url.endsWith('/messages/send-text')) {
+      return Promise.reject(new DOMException(REQUEST_TIMEOUT_MESSAGE, 'TimeoutError'));
+    }
+    const sessions = [{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }];
+    return Promise.resolve(jsonResponse(url.endsWith('/sessions') ? sessions : []));
+  }) as typeof fetch;
+  renderTesterAsWriter();
+  await rtl.screen.findByRole('option', { name: /Main/ });
+  rtl.fireEvent.change(byId('mt-13'), { target: { value: '15550000001@c.us' } });
+  rtl.fireEvent.change(byId('mt-2'), { target: { value: 'order #7' } });
+  rtl.fireEvent.click(sendButton());
+  // Alone: the note beside it says what may have been done.
+  await rtl.screen.findByText('The gateway did not answer in time.');
 });
 
 test('MessageTester reuses Idempotency-Key on failed retry, mints fresh keys after success or edit, and warns on 503/408', async () => {

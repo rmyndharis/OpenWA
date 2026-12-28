@@ -840,6 +840,17 @@ class MessageReceiptsResponse(TypedDict):
     playedRemaining: NotRequired[int]
 
 
+class StoreMessageMediaResponse(TypedDict):
+    """The stored file of a message, as messages.store_media answers it."""
+
+    mimetype: str
+    # Left out for a file stored already when the storage does not tell its size.
+    sizeBytes: NotRequired[int]
+    filename: NotRequired[str]
+    # True when the file was fetched from WhatsApp now, False when it was stored already.
+    fetched: bool
+
+
 # ── Bulk ──────────────────────────────────────────────────────────
 
 

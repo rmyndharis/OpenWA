@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, Index, ValueTransformer } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, Index, Raw, ValueTransformer } from 'typeorm';
 import { jsonColumnType } from '../../../common/utils/column-types';
 import { NulFreeTransformer } from '../../../common/transformers/nul-free.transformer';
 
@@ -36,6 +36,17 @@ export interface MessageEngineRef {
    */
   addressed?: true;
 }
+
+/**
+ * The note on a row that a request for the file of its message wrote: nothing was announced for it, and the message's
+ * own delivery is still written onto it (see MessagePersistOutbox.takeOverRequestedRow), which takes the note away. It
+ * is the JSON null in {@link Message.engineRef}, which reads as null like the NULL of any other row: only SQL tells
+ * them apart.
+ */
+export const REQUESTED_ROW = "'null'";
+
+/** The condition on `engineRef` that a row carries the note {@link REQUESTED_ROW}. */
+export const isRequestedRow = () => Raw(column => `${column} = ${REQUESTED_ROW}`);
 
 export enum MessageStatus {
   PENDING = 'pending',
@@ -102,7 +113,7 @@ export class Message {
    * by them, never by what the handler chose. Kept as well, `addressed`, when an API send was delivered to another
    * chat than the one its caller addressed, which the row is filed under: a change is then judged by both. Null on
    * every other row and on rows of earlier releases, which are judged by their own columns (a whatsapp-web.js one
-   * also by the chat its id names).
+   * also by the chat its id names). The JSON null, which reads as null too, is the note {@link REQUESTED_ROW}.
    * Never selected by default, so no API read returns the chat a handler moved the message away from.
    */
   @Column({ type: jsonColumnType(), nullable: true, select: false })

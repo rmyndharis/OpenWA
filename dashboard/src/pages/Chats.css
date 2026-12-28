@@ -2667,24 +2667,33 @@
   margin-bottom: 0.25rem;
   cursor: pointer;
   text-decoration: underline dotted;
+  text-align: start;
+  overflow-wrap: anywhere;
 }
 
-.chats-page .message-media-omitted:disabled {
+.chats-page .message-media-omitted:disabled,
+.chats-page .message-media-omitted[aria-disabled='true'] {
   cursor: default;
   text-decoration: none;
 }
 
-/* The archived audio and video placeholders hold the height of the element that replaces them, so the
-   bubble does not grow when the bytes land and move a thread that was pinned to the bottom or being read.
-   The element's own bottom margin is 0.5rem and the placeholder's 0.25rem, so the quarter rem that is
-   missing from the margin is added to the box: a native audio player is 54px tall, and a video element
-   that has no metadata yet has the default 150px replaced-element height. */
+/* Saves the file of the player above it. The placeholders below count its line, so its height is fixed. */
+.chats-page .message-media-save {
+  width: fit-content;
+  height: 1.25rem;
+}
+
+/* The archived audio and video placeholders hold the height of what replaces them, so the bubble does not
+   grow when the bytes land and move a thread that was pinned to the bottom or being read: the player, its
+   bottom margin of 0.5rem and the 1.25rem of the link that saves the file, which has the margin of the
+   placeholder. An audio player is 54px tall (.chat-audio-media), and a video element that has no metadata
+   yet has the default 150px replaced-element height. */
 .chats-page .message-media-archived-loading-audio {
-  min-height: calc(54px + 0.25rem);
+  min-height: calc(54px + 1.75rem);
 }
 
 .chats-page .message-media-archived-loading-video {
-  min-height: calc(150px + 0.25rem);
+  min-height: calc(150px + 1.75rem);
 }
 
 /* The map preview keeps its own modest cap, but bounded by the bubble the way every other media type
@@ -2704,8 +2713,10 @@
   margin-bottom: 0.5rem;
 }
 
+/* The height Chrome gives it: Firefox draws it 40px tall and Safari 31px, and its placeholder is of one height. */
 .chats-page .chat-audio-media {
   max-width: 100%;
+  height: 54px;
   display: block;
   margin-bottom: 0.5rem;
 }
@@ -2836,6 +2847,7 @@
   font-size: 0.725rem;
   color: var(--chat-meta);
   margin-top: 2px;
+  overflow-wrap: anywhere;
 }
 
 .chats-page .chat-document-action {
@@ -2864,6 +2876,18 @@
   padding-block: 2px;
   padding-inline: 4px;
   z-index: 5;
+}
+
+/* What a click fetches, downloads or plays is at the top of its bubble, and a message whose file is not here is no
+   wider than the menu: there it opens in the bottom corner, over the time, and leaves that to the pointer. It stays
+   there once a press has brought the file: at the top its smiley came under the resting pointer and opened the
+   emojis. */
+.chats-page .message-bubble-container:has(button.message-media-omitted) .message-actions-menu,
+.chats-page .message-bubble-container[data-fetched] .message-actions-menu,
+.chats-page .message-bubble-container:has(.chat-document-card) .message-actions-menu,
+.chats-page .message-bubble-container:has(.chat-audio-media) .message-actions-menu {
+  top: auto;
+  bottom: 0;
 }
 
 .chats-page .message-bubble-container:hover .message-actions-menu,
@@ -2970,6 +2994,20 @@
 .chats-page .reaction-trigger-wrapper:hover .reaction-quick-popover,
 .chats-page .room-messages:not([data-pointer]) .reaction-trigger-wrapper:focus-within .reaction-quick-popover {
   display: flex;
+}
+
+/* Only a pointer that stays on the icon opens it. Opened at once, it lay over what a pointer passing the icon was on its
+   way to, and the click sent a reaction. The keyboard opens it at once: a hidden emoji would lose the focus. So does a
+   press (ChatThread sets data-open), as Safari gives a pressed button no focus and takes it from the one that had
+   it. */
+.chats-page .reaction-trigger-wrapper:hover:not(:focus-within):not([data-open]) .reaction-quick-popover {
+  animation: reactionPopoverReveal 1ms 250ms backwards;
+}
+
+@keyframes reactionPopoverReveal {
+  from {
+    visibility: hidden;
+  }
 }
 
 .chats-page .reaction-quick-popover button {

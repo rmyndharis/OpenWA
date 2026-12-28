@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { isIdOf } from '../utils/chatMessages.ts';
 import { decideScroll, type ScrollDirection, type ScrollGeometry } from '../utils/scrollDecision.ts';
 
 /**
@@ -151,9 +152,18 @@ const waIdOf = (row: Element): string | null => row.getAttribute('data-wa-messag
 const contentTop = (container: HTMLElement, row: Element): number =>
   row.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
 
-/** Where a row of an anchor is among the rows now, -1 when it is gone. */
-const indexOfRow = (rows: Element[], { key, wa }: AnchorRow): number =>
-  rows.findIndex(row => row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE) === key || (wa !== null && waIdOf(row) === wa));
+/**
+ * Where a row of an anchor is among the rows now, -1 when it is gone. A history read since WhatsApp moved the chat to the
+ * lid names its message by that.
+ */
+const indexOfRow = (rows: Element[], { key, wa }: AnchorRow): number => {
+  const at = rows.findIndex(
+    row => row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE) === key || (wa !== null && waIdOf(row) === wa),
+  );
+  if (at !== -1 || wa === null) return at;
+  const isRow = isIdOf(wa);
+  return rows.findIndex(row => isRow(waIdOf(row) ?? ''));
+};
 
 /** What a reader is held by: the first row of the anchor that is still there, and where it is among the rows now. */
 function heldRow(rows: Element[], anchor: ScrollAnchor | null): { row: AnchorRow; at: number } | null {
@@ -237,6 +247,8 @@ export function useChatScrollPosition(
    * from where the jump left them, and the row stays in view until they scroll.
    */
   showRow: (row: Element) => void;
+  /** The open chat goes on as `chatId`: the reader is to be found there where they are now, or where they are held. */
+  keepPlaceAs: (chatId: string) => void;
 } {
   const containerRef = useRef<HTMLDivElement | null>(null);
   // Each chat's saved offset, with the rows the reader was on (see savedSpotTop).
@@ -361,6 +373,18 @@ export function useChatScrollPosition(
       media => !(held && rows[held.at].compareDocumentPosition(media) & Node.DOCUMENT_POSITION_PRECEDING),
     );
   }, []);
+
+  const keepPlaceAs = useCallback(
+    (chatId: string) => {
+      const el = containerRef.current;
+      if (!el || !loadedRef.current) return;
+      const spot = pendingRestoreRef.current;
+      // On the way to it the thread can be at its bottom only for now, too short until its images load.
+      if (spot && onItsWay(el)) scrollMap.current.set(chatId, spot);
+      else rememberPosition(chatId, el, spot);
+    },
+    [onItsWay, rememberPosition],
+  );
 
   // Puts the reader back where they are kept after something moved the thread: on their spot, else at its bottom. A thread
   // at its bottom that a message the page went to has kept from the new one, with that message at the top edge, is not at
@@ -798,5 +822,5 @@ export function useChatScrollPosition(
     [onOlderMessagesRequested, rememberPosition],
   );
 
-  return { containerRef, onMessageAppended, onMediaLoad, measureMedia, onOlderMessagesRequested, showRow };
+  return { containerRef, onMessageAppended, onMediaLoad, measureMedia, onOlderMessagesRequested, showRow, keepPlaceAs };
 }

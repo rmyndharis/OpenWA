@@ -27,6 +27,7 @@ import {
   ContactCard,
   EngineEventCallbacks,
   EngineStatus,
+  FoundMessageMedia,
   Group,
   GroupInfo,
   GroupMemberAddMode,
@@ -318,6 +319,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
       recordLidMapping: (lid, pn, isReported = true) =>
         this.sessionStore.addLidMappings([{ lid: `${userPart(lid)}@lid`, pn }], isReported),
       mapMessage: (msg, contentType, opts) => this.events.mapMessage(msg, contentType, opts),
+      downloadFile: (msg, declared) => this.events.downloadFile(msg, declared),
       listContacts: () => this.sessionStore.listContacts(),
       contactCount: () => this.sessionStore.listContacts().length,
       findContact: contactId => this.sessionStore.findContact(contactId),
@@ -571,6 +573,10 @@ export class BaileysAdapter implements IWhatsAppEngine {
 
   async deleteMessage(chatId: string, messageId: string, forEveryone = true): Promise<{ engineChatId: string }> {
     return this.messaging.deleteMessage(chatId, messageId, forEveryone);
+  }
+
+  async findMessageMedia(chatId: string, messageId: string): Promise<FoundMessageMedia> {
+    return this.messaging.findMessageMedia(chatId, messageId);
   }
 
   async starMessage(chatId: string, messageId: string, star: boolean): Promise<void> {

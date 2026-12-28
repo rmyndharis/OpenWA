@@ -436,6 +436,16 @@ export interface ChatMessage {
   };
 }
 
+/** The stored file of a message, as `sessionApi.storeMessageMedia` answers it. */
+export interface StoreMessageMediaResponse {
+  mimetype: string;
+  /** Left out when the storage of a file stored already does not tell it. */
+  sizeBytes?: number;
+  filename?: string;
+  /** Fetched from WhatsApp for this answer, or stored already. */
+  fetched: boolean;
+}
+
 // Live WhatsApp message from the engine history endpoint (not a persisted DB row): it carries `fromMe`
 // instead of `direction`/`status`. Used to backfill a chat thread the gateway never captured live.
 export interface EngineHistoryMessage {
@@ -936,10 +946,13 @@ async function handleErrorResponse<T>(response: Response, sentActorId: string | 
   const err = new Error(error.message || `HTTP ${response.status}`) as Error & {
     status?: number;
     code?: string;
+    setting?: string;
     retryAfterSeconds?: number;
   };
   err.status = response.status;
   if (typeof error.code === 'string') err.code = error.code;
+  // The gateway setting a REFUSED_BY_SETTING refusal names.
+  if (typeof error.setting === 'string') err.setting = error.setting;
   // Retry-After in seconds (an HTTP date is ignored): the media loaders wait at least that long before retrying a 503.
   const retryAfter = Number(response.headers.get('Retry-After') ?? Number.NaN);
   if (retryAfter >= 0) err.retryAfterSeconds = retryAfter;
@@ -1458,6 +1471,13 @@ export const sessionApi = {
     signal?: AbortSignal,
     timeoutMs = LONG_REQUEST_TIMEOUT_MS,
   ) => requestBlob(`/sessions/${enc(id)}/messages/${enc(chatId)}/${enc(messageId)}/media`, signal, timeoutMs),
+  // Has the gateway fetch a file it does not hold from WhatsApp and store it with its message, for getMessageMediaBlob
+  // to read. Answers once the download has ended, which can wait for the phone to upload an expired file again.
+  storeMessageMedia: (id: string, chatId: string, messageId: string) =>
+    request<StoreMessageMediaResponse>(`/sessions/${enc(id)}/messages/${enc(chatId)}/${enc(messageId)}/media`, {
+      method: 'POST',
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+    }),
   getSubscribedChannels: (id: string) => request<Channel[]>(`/sessions/${enc(id)}/channels`),
   getChannelMessages: (id: string, channelId: string, limit = 50) =>
     request<ChannelMessage[]>(`/sessions/${enc(id)}/channels/${enc(channelId)}/messages?limit=${limit}`),

@@ -8,13 +8,15 @@ import {
   type EditedMessage,
   type PollVoteEvent,
 } from '../interfaces/whatsapp-engine.interface';
+import { earlierChatOf } from '../identity/wa-id';
 import { readWid, type SerializedWid } from '../types/whatsapp-web-js.types';
-import { toNeutralJid } from '../identity/wa-id';
 import {
   boundPollOptions,
   boundPollText,
   buildEditedMessage,
   buildIncomingMessageBase,
+  chatOf,
+  endsOf,
   hasAiMark,
   isMarkOfOwnAgent,
   mapContactFields,
@@ -446,14 +448,17 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
     if (typeof type === 'string' && type !== '' && isUnlistedContentless(msg)) return;
     // Map the whatsapp-web.js MessageAck integer to the neutral DeliveryStatus here, at the
     // adapter boundary, so no downstream consumer ever sees engine-specific ack codes. The chat is
-    // derived as Message._getChatId derives it (the same direction flag the revoked handler uses),
-    // so the ack's chatId matches the chatId of the message it belongs to.
-    const ackChatId = msg.fromMe ? msg.to : msg.from;
+    // the one the id of the message names, so the ack of an old message names it like the other
+    // events of the chat do.
+    const ackChatId = chatOf(msg) || undefined;
+    const earlierChatId = earlierChatOf(ackId, msg.from, msg.to);
     // An ack is told once, and one for an own message still being processed, while its media is fetched, would find
     // no row to advance: it follows the message, like the other changes that reach it meanwhile.
-    afterMessage(ackId, () =>
-      host.getCallbacks().onMessageAck?.(ackId, wwebjsAckToDeliveryStatus(ack), ackChatId || undefined),
-    );
+    afterMessage(ackId, () => {
+      const status = wwebjsAckToDeliveryStatus(ack);
+      if (earlierChatId) host.getCallbacks().onMessageAck?.(ackId, status, ackChatId, earlierChatId);
+      else host.getCallbacks().onMessageAck?.(ackId, status, ackChatId);
+    });
   });
 
   client.on('message_revoke_everyone', (after, before) => {
@@ -476,12 +481,7 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
       const payload: RevokedMessage = {
         id: readWid(afterId) ?? '',
         revokedId: readWid(beforeId),
-        // Direction flag, as Message._getChatId: an own message in a LID chat carries the own LID as
-        // `from`, which never equals the phone-dialect account wid.
-        chatId: after.fromMe ? after.to : after.from,
-        // The account's end can name one of its devices, as in the mapper: the neutral id is the account.
-        from: after.fromMe ? toNeutralJid(after.from) : after.from,
-        to: after.fromMe ? after.to : toNeutralJid(after.to),
+        ...endsOf(after),
         type: 'revoked',
         body: '',
         timestamp: after.timestamp,
@@ -549,8 +549,7 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
       const interactedAtMs = Math.floor(Number(vote.interractedAtTs) || Date.now());
       const event: PollVoteEvent = {
         pollMessageId: readWid(pollId) ?? readWid(raw.parentMsgKey) ?? '',
-        // Direction flag, as Message._getChatId (see message_revoke_everyone).
-        chatId: (poll?.from ? (poll.fromMe ? poll.to : poll.from) : readWid(raw.parentMsgKey?.remote)) ?? '',
+        chatId: (poll?.from ? chatOf(poll as Message) : readWid(raw.parentMsgKey?.remote)) ?? '',
         voterId: readWid(raw.voter) ?? '',
         selectedOptions: boundPollOptions(rawSelected),
         ...(poll?.pollName ? { pollName: boundPollText(poll.pollName) } : {}),

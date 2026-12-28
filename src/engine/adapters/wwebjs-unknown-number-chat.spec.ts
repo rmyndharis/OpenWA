@@ -34,6 +34,7 @@ describe('a chat of a number WhatsApp Web knows nothing of', () => {
   const onMessage: [string, Call][] = [
     ['the reactions to a message', a => a.getMessageReactions(CHAT, MESSAGE)],
     ['the receipts of a message', a => a.getMessageReceipts(CHAT, MESSAGE)],
+    ['the file of a message', a => a.findMessageMedia(CHAT, MESSAGE)],
     ['a reaction', a => a.reactToMessage(CHAT, MESSAGE, '👍')],
     ['a reply', a => a.replyToMessage(CHAT, MESSAGE, 'x')],
     ['a forward', a => a.forwardMessage(CHAT, '628222@c.us', MESSAGE)],

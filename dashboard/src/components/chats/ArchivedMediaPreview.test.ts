@@ -87,6 +87,27 @@ test('video and audio render their own elements', async () => {
   }
 });
 
+// Not every player can save its file, and that of Chrome cannot when it does not play it.
+test('a held video or voice note can be saved, whether the browser plays it or not', async () => {
+  for (const kind of ['video', 'audio'] as const) {
+    for (const filename of [undefined, 'holiday.mp4']) {
+      rtl.render(
+        createElement(ArchivedMediaPreview, {
+          kind,
+          id: 'msg-1',
+          filename,
+          fallback,
+          load: async () => new Blob(['x']),
+        }),
+      );
+      const link = await rtl.screen.findByRole('link', { name: 'Download' });
+      assert.equal(link.getAttribute('href'), created.at(-1));
+      assert.equal(link.getAttribute('download'), filename ?? `${kind}-msg-1`);
+      rtl.cleanup();
+    }
+  }
+});
+
 test('a failed fetch falls back to the download button instead of a broken preview', async () => {
   const { container } = rtl.render(
     createElement(ArchivedMediaPreview, {
@@ -209,6 +230,13 @@ test('the viewer downloads under the media file name, or one unique to the messa
   }
 });
 
+const css = readFileSync(new URL('../../pages/Chats.css', import.meta.url), 'utf8');
+/** The height a placeholder holds free. */
+const reserved = (kind: string) =>
+  css.match(new RegExp(`\\.message-media-archived-loading-${kind}\\s*\\{[^}]*min-height:\\s*calc\\(([^)]*)\\)`))?.[1];
+/** What follows a player: its bottom margin and the link. The margin of the link is that of the placeholder. */
+const underPlayer = () => 0.5 + Number(css.match(/\.message-media-save\s*\{[^}]*[^-]height:\s*([\d.]+)rem/)?.[1]);
+
 test('an archived audio placeholder reserves the height of the player that replaces it', async () => {
   const { container } = rtl.render(
     createElement(ArchivedMediaPreview, {
@@ -220,11 +248,11 @@ test('an archived audio placeholder reserves the height of the player that repla
   const placeholder = container.querySelector('.message-media-archived-loading');
   assert.ok(placeholder, 'the placeholder did not render');
   assert.ok(placeholder.classList.contains('message-media-archived-loading-audio'));
-  // The player has a fixed height, so a placeholder of that height means the bubble never grows when
-  // the bytes land (a reader scrolled up, or pinned to the bottom, would otherwise be moved by it). The
-  // player's bottom margin is 0.25rem larger than the placeholder's, which the box makes up.
-  const css = readFileSync(new URL('../../pages/Chats.css', import.meta.url), 'utf8');
-  assert.match(css, /\.message-media-archived-loading-audio\s*\{[^}]*min-height:\s*calc\(54px \+ 0\.25rem\)/);
+  // The player has a fixed height in every browser, so a placeholder of that height means the bubble never
+  // changes when the bytes land (a reader scrolled up, or pinned to the bottom, would otherwise be moved by it).
+  const player = css.match(/\.chat-audio-media\s*\{[^}]*[^-]height:\s*(\d+px)/)?.[1];
+  assert.ok(player, 'each browser draws the player at a height of its own');
+  assert.equal(reserved('audio'), `${player} + ${underPlayer()}rem`);
 });
 
 test('an archived video placeholder reserves the box a video element has before its metadata loads', async () => {
@@ -242,22 +270,25 @@ test('an archived video placeholder reserves the box a video element has before 
   assert.equal(placeholder.getAttribute('aria-busy'), 'true');
   // A video element is 150px tall until it knows its size. An 18px placeholder swapped for it pushed the
   // text a reader was on down by 140px for every video above them.
-  const css = readFileSync(new URL('../../pages/Chats.css', import.meta.url), 'utf8');
-  assert.match(css, /\.message-media-archived-loading-video\s*\{[^}]*min-height:\s*calc\(150px \+ 0\.25rem\)/);
+  assert.equal(reserved('video'), `150px + ${underPlayer()}rem`);
 });
 
-test('an archived audio player reports its arrival so a bottom-pinned thread stays pinned', async () => {
+test('an archived audio player and the placeholder before it report their arrival, so a pinned thread stays pinned', async () => {
   let reports = 0;
+  let bytes!: (blob: Blob) => void;
   const { container } = rtl.render(
     createElement(ArchivedMediaPreview, {
       kind: 'audio',
       fallback,
-      load: async () => new Blob(['x']),
+      load: () => new Promise<Blob>(resolve => (bytes = resolve)),
       onMediaLoad: () => void (reports += 1),
     }),
   );
+  await rtl.waitFor(() => assert.ok(bytes, 'the fetch did not start'));
+  assert.equal(reports, 1, 'the thread is told of the placeholder, which can take the place of a button');
+  bytes(new Blob(['x']));
   await rtl.waitFor(() => assert.ok(container.querySelector('audio.chat-audio-media'), 'audio did not render'));
-  await rtl.waitFor(() => assert.equal(reports, 1, 'the thread is told once that the placeholder became a player'));
+  await rtl.waitFor(() => assert.equal(reports, 2, 'the thread is told once that the placeholder became a player'));
 });
 
 test('previews mounted together start their fetches apart, so a burst stays under the gateway throttle', async () => {

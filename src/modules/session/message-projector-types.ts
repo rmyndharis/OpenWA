@@ -33,8 +33,8 @@ export const PERSIST_RETRY_DELAY_MS = 300;
  */
 export const LAST_ACTIVE_WRITE_WINDOW_MS = 30_000;
 
-/** How many of its messages marked edited a session remembers as marked (see markedEdited). */
-export const EDITED_MARKS_KEPT_PER_SESSION = 500;
+/** How many message ids a session remembers for one purpose (see markedEdited). */
+export const MESSAGE_IDS_KEPT_PER_SESSION = 500;
 
 /** Bounds of the changes kept while the database refuses them: per message id, and for how long one with content stays. */
 export const PARKED_CHANGES_MAX = RECOVERY_MAX_RECORDS.change;
@@ -153,13 +153,14 @@ export const refOfSource = (source: MutationSource): StoredMessageRef => ({
  * prepared outbox rows newly inserted in the transaction, or `rowOnly` when that transaction failed
  * and the row was then stored without any of them), `dup` a unique violation (`retried` says
  * whether it came from a later attempt, when an earlier one may have committed before its error),
- * `failed` a non-conflict error, `stale` the engine was retired while the retry waited.
+ * `failed` a non-conflict error, `stale` the engine was retired while the retry waited. `requested`: a request
+ * for the file of the message wrote the row it lost to, which stands for no delivery.
  */
 export type InsertOutcome =
   | { landed: 'yes'; openedDeliveries?: PreparedWebhookDelivery[]; rowOnly?: true }
   | { landed: 'failed'; error?: unknown }
   | { landed: 'stale' }
-  | { landed: 'dup'; retried: boolean };
+  | { landed: 'dup'; retried: boolean; requested?: true };
 
 /** Persist-stage outcome threaded into the inbound dispatch stage (was closure state in the hook continuation). */
 export interface InboundPersistOutcome {
@@ -292,10 +293,14 @@ export const engineRefFor = (
     ? null
     : { chatId: engine.chatId, direction: engine.direction, author: engine.author ?? null };
 
-/** A row as `message:persisted` hands it over: the engine ref of a moved message stays in the gateway. */
-export const persistedRow = (row: Message): Message => {
+/**
+ * A row as `message:persisted` hands it over: the engine ref of a moved message stays in the gateway. A change that
+ * reached the message (`entry`) since its row was written may have been handed over already, so it is in this one too.
+ */
+export const persistedRow = (row: Message, entry?: InFlightEntry): Message => {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { engineRef, ...rest } = row;
+  if (entry) applyHeldChanges(rest, entry);
   return rest;
 };
 
@@ -541,9 +546,10 @@ export function ownCopiesPredicate(
     : outboxPredicateFor(lidMappingStore, filed);
 }
 
-export function noteMarkedEdited(markedEdited: Map<string, Set<string>>, sessionId: string, waMessageId: string): void {
-  let marks = markedEdited.get(sessionId);
-  if (!marks) markedEdited.set(sessionId, (marks = new Set()));
-  marks.add(waMessageId);
-  if (marks.size > EDITED_MARKS_KEPT_PER_SESSION) marks.delete(marks.values().next().value!);
+/** Remember a message id of a session; past MESSAGE_IDS_KEPT_PER_SESSION the oldest is forgotten. */
+export function noteMessageId(noted: Map<string, Set<string>>, sessionId: string, waMessageId: string): void {
+  let ids = noted.get(sessionId);
+  if (!ids) noted.set(sessionId, (ids = new Set()));
+  ids.add(waMessageId);
+  if (ids.size > MESSAGE_IDS_KEPT_PER_SESSION) ids.delete(ids.values().next().value!);
 }

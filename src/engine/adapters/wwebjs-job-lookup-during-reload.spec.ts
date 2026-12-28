@@ -110,8 +110,8 @@ describe('a page that finds no job while a navigation lands on the call', () => 
 
 /**
  * The library looks the message up again for every action on it, and answers nothing when the page does not hold it: an
- * edit, a pin and the receipts read as refused or not found, and a reaction, a vote and a status deletion as done. A
- * document a reload has just opened holds no message yet either, so the answer is the retryable 409 then.
+ * edit, a pin, the receipts and the file read as refused or not found, and a reaction, a vote and a status deletion as
+ * done. A document a reload has just opened holds no message yet either, so the answer is the retryable 409 then.
  */
 describe('a message the page does not hold when a navigation lands on the call', () => {
   const CHAT = '628111@c.us';
@@ -193,6 +193,7 @@ describe('a message the page does not hold when a navigation lands on the call',
     ['a reaction', a => a.reactToMessage(CHAT, MESSAGE_ID, '+'), undefined, 1],
     ['the reactions', a => a.getMessageReactions(CHAT, MESSAGE_ID), [], 1],
     ['the receipts', a => a.getMessageReceipts(CHAT, MESSAGE_ID), MessageNotFoundError, 1],
+    ['the file of a message', a => a.findMessageMedia(CHAT, MESSAGE_ID), MessageNotFoundError, 1],
     ['a status deletion', a => a.deleteStatus('true_status@broadcast_ABC'), undefined, 3],
     ['a status deletion with no record', a => a.deleteStatus(OWN_STATUS), EngineNotSupportedError, 2],
   ];

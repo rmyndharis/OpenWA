@@ -160,6 +160,24 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
     return drafts;
   }, [chatDrafts, selectedSessionId]);
 
+  // The open chat goes on under another id of the same contact, with what was typed and staged in it.
+  const moveThread = useCallback(
+    (from: string, to: string) => {
+      const left = readKey(selectedSessionId, from);
+      const key = readKey(selectedSessionId, to);
+      lastRoomIdRef.current = to;
+      const text = draftsRef.current.get(left);
+      if (!text) return;
+      const retry = retryKeysRef.current.get(left);
+      draftsRef.current.delete(left);
+      draftsRef.current.set(key, text);
+      if (retry) retryKeysRef.current.set(key, retry);
+      setChatDrafts(drafts => withDraft(drafts, key, text));
+      setInsertedDrafts(inserted => (left in inserted ? { ...inserted, [key]: inserted[left] } : inserted));
+    },
+    [selectedSessionId],
+  );
+
   // A refused send gives back the text it took from the field, as the draft of its thread, unless something was typed
   // there since: its failed bubble lasts only until the thread is read again, and then the text was nowhere.
   const restoreRefusedDraft = useCallback(
@@ -251,6 +269,7 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
     composerHandleRef,
     chatDrafts,
     sessionDrafts,
+    moveThread,
     restoreRefusedDraft,
     imageMedia,
     lightboxIndex,

@@ -163,6 +163,7 @@ const MAPPINGS = {
     SetProfileStatusRequest: 'SetProfileStatusDto',
     StarMessageRequest: 'StarMessageDto',
     StatusResult: 'StatusResultDto',
+    StoreMessageMediaResponse: 'StoreMessageMediaResponseDto',
     TransferChannelOwnershipRequest: 'TransferChannelOwnershipDto',
     UnpinMessageRequest: 'UnpinMessageDto',
     UpdateSessionConfigRequest: 'UpdateSessionConfigDto',
@@ -235,6 +236,7 @@ const MAPPINGS = {
     Session: 'SessionResponseDto',
     SessionConfig: 'SessionConfigResponseDto',
     SessionProxy: 'SessionProxyResponseDto',
+    StoreMessageMediaResponse: 'StoreMessageMediaResponseDto',
     Webhook: 'WebhookResponseDto',
   },
 };
@@ -247,11 +249,11 @@ const MAPPINGS = {
  * not: a floor left below its mapping let that many pairs be dropped with nothing failing.
  */
 const MINIMUM_MAPPED = {
-  'sdk/javascript/src/types.ts': 129,
-  'dashboard/src/services/api.ts': 22,
-  'sdk/python/openwa/types.py': 140,
-  'sdk/go': 145,
-  'sdk/java': 146,
+  'sdk/javascript/src/types.ts': 130,
+  'dashboard/src/services/api.ts': 23,
+  'sdk/python/openwa/types.py': 141,
+  'sdk/go': 146,
+  'sdk/java': 147,
 };
 
 /** Known drift, deliberately not gated yet — each line is a to-adjudicate follow-up. */
@@ -465,6 +467,7 @@ const PYTHON_MAPPING = {
   SetProfileStatusRequest: 'SetProfileStatusDto',
   StarMessageRequest: 'StarMessageDto',
   StatusResult: 'StatusResultDto',
+  StoreMessageMediaResponse: 'StoreMessageMediaResponseDto',
   TransferChannelOwnershipRequest: 'TransferChannelOwnershipDto',
   UnpinMessageRequest: 'UnpinMessageDto',
   UpdateSessionConfigRequest: 'UpdateSessionConfigDto',
@@ -612,6 +615,7 @@ const GO_MAPPING = {
   SetProfileStatusRequest: 'SetProfileStatusDto',
   StarMessageRequest: 'StarMessageDto',
   StatusResult: 'StatusResultDto',
+  StoreMessageMediaResponse: 'StoreMessageMediaResponseDto',
   TransferChannelOwnershipRequest: 'TransferChannelOwnershipDto',
   UnpinMessageRequest: 'UnpinMessageDto',
   UpdateSessionConfigRequest: 'UpdateSessionConfigDto',
@@ -763,6 +767,7 @@ const JAVA_MAPPING = {
   SetProfileStatusRequest: 'SetProfileStatusDto',
   StarMessageRequest: 'StarMessageDto',
   StatusResult: 'StatusResultDto',
+  StoreMessageMediaResponse: 'StoreMessageMediaResponseDto',
   TransferChannelOwnershipRequest: 'TransferChannelOwnershipDto',
   UnpinMessageRequest: 'UnpinMessageDto',
   UpdateSessionConfigRequest: 'UpdateSessionConfigDto',

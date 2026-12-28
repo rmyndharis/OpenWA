@@ -101,11 +101,15 @@ export interface PendingRetryKey {
 /** Imperative handle for restoring a refused send's text without lifting live keystroke state to the page. */
 export interface ChatComposerHandle {
   restoreDraftIfEmpty: (threadKey: string, text: string, idempotencyKey?: string, quotedMessageId?: string) => boolean;
+  /** Ends with the send that is out in the open chat; undefined when there is none. */
+  sendUnderWay: () => Promise<void> | undefined;
 }
 
 interface ChatComposerProps {
   selectedSessionId: string;
   activeChat: Chat;
+  /** What the open chat was opened as: it stays when the chat goes on under another id. */
+  roomId?: string;
   replyingTo: ChatMessageView | null;
   setReplyingTo: Dispatch<SetStateAction<ChatMessageView | null>>;
   onMessageAppended: (direction: ScrollDirection) => void;
@@ -152,6 +156,7 @@ interface ChatComposerProps {
 function ChatComposer({
   selectedSessionId,
   activeChat,
+  roomId = activeChat.id,
   replyingTo,
   setReplyingTo,
   onMessageAppended,
@@ -186,7 +191,7 @@ function ChatComposer({
   const attachmentReadSeq = useRef(0);
 
   const [sendingByThread, setSendingByThread] = useState<Record<string, number>>({});
-  const sendingThreadsRef = useRef(new Set<string>());
+  const sendingThreadsRef = useRef(new Map<string, Promise<void>>());
   const activeThreadKey = selectedSessionId && activeChat?.id ? `${selectedSessionId}\u0000${activeChat.id}` : '';
   const sending = Boolean(activeThreadKey && (sendingByThread[activeThreadKey] ?? 0) > 0);
 
@@ -282,6 +287,7 @@ function ChatComposer({
         }
         return true;
       },
+      sendUnderWay: () => sendingThreadsRef.current.get(activeThreadKeyRef.current),
     }),
     [activeRetryKeysRef, controlled, controlledSetInput, writeDraft],
   );
@@ -427,7 +433,7 @@ function ChatComposer({
     return () => {
       attachmentReadSeq.current += 1;
     };
-  }, [selectedSessionId, activeChat.id]);
+  }, [selectedSessionId, roomId]);
 
   useLayoutEffect(() => {
     if (textInputRef.current) fitToDraft(textInputRef.current);
@@ -448,10 +454,10 @@ function ChatComposer({
   }, []);
 
   // A room reopened or switched onto a kept draft puts its caret at the end of the text; typing continues after it.
-  // Setting the selection moves no focus.
+  // Setting the selection moves no focus. Somebody typing keeps their own, as their chat can go on under another id.
   useLayoutEffect(() => {
     const field = textInputRef.current;
-    field?.setSelectionRange(field.value.length, field.value.length);
+    if (field !== document.activeElement) field?.setSelectionRange(field.value.length, field.value.length);
   }, [activeThreadKey]);
 
   // Typing replaces the first placeholder of the template that was just inserted. The field takes the focus from the
@@ -611,7 +617,8 @@ function ChatComposer({
 
     const tempId = `temp_${Date.now()}_${++tempSeqRef.current}`;
     let clearedSeq: number | undefined;
-    sendingThreadsRef.current.add(threadKey);
+    let settled!: () => void;
+    sendingThreadsRef.current.set(threadKey, new Promise(resolve => (settled = resolve)));
     try {
       if (!attachmentIsAudio) setMessageInput('');
       setSendingByThread(prev => ({ ...prev, [threadKey]: (prev[threadKey] ?? 0) + 1 }));
@@ -763,6 +770,7 @@ function ChatComposer({
       }
     } finally {
       sendingThreadsRef.current.delete(threadKey);
+      settled();
       setSendingByThread(prev => {
         const nextCount = (prev[threadKey] ?? 0) - 1;
         if (nextCount > 0) return { ...prev, [threadKey]: nextCount };

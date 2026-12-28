@@ -15,6 +15,7 @@ import {
   useHistoryPending,
   loadMoreOfThread,
   messagesQueryKey,
+  moveThreadCache,
   refreshFailed,
 } from '../hooks/useChatMessages';
 import { useChatScrollPosition } from '../hooks/useChatScrollPosition';
@@ -171,6 +172,7 @@ export function Chats() {
     measureMedia,
     onOlderMessagesRequested,
     showRow,
+    keepPlaceAs,
   } = useChatScrollPosition(
     activeChat ? `${selectedSessionId}:${activeChat.id}` : null,
     hasRenderableMessages,
@@ -215,20 +217,50 @@ export function Chats() {
     messagesError: threadQuery.isError,
   });
 
+  // The open chat goes on under the lid WhatsApp keeps it by, as it is on screen: with its messages and the place in
+  // them, its draft, its panel and its search. A send still out ends first, in the thread it was made in.
+  const [movedChat, setMovedChat] = useState<{ from: string; to: string } | null>(null);
+  const { moveThread, composerHandleRef } = draftsAndMedia;
+  const { selectedSessionRef, activeChatIdRef } = sessionList;
+  const handleChatMoved = useCallback(
+    async (sessionId: string, chatId: string, lid: string, arrived: ChatMessageView) => {
+      await composerHandleRef.current?.sendUnderWay();
+      if (selectedSessionRef.current !== sessionId || activeChatIdRef.current !== chatId) return;
+      moveThreadCache(queryClient, sessionId, chatId, lid, engineType !== 'baileys', arrived);
+      keepPlaceAs(`${sessionId}:${lid}`);
+      moveThread(chatId, lid);
+      setMovedChat({ from: chatId, to: lid });
+      setActiveChat(open => open && { ...open, id: lid });
+      setContactInfoFor(open => open && readKey(sessionId, lid));
+      setRoomSearchChatId(lid);
+    },
+    [queryClient, engineType, composerHandleRef, keepPlaceAs, moveThread, selectedSessionRef, activeChatIdRef],
+  );
+
   // 7. WebSocket realtime sync, message alerts, and reconnect recovery
   const openAlertRef = useRef<(sessionId: string, chatId: string, messageId: string) => void>(() => undefined);
   const realtime = useChatsRealtimeSync({
     sessionList,
     activeChat,
     canMarkRead,
+    canReadContacts,
     alertsAvailable,
     markChatRead: markRead.markChatRead,
     onMessageAppended,
+    onChatMoved: handleChatMoved,
     openAlertRef,
   });
 
   // 8. Message-level actions (react, delete, interactive button click)
-  const { handleReactMessage, handleDeleteMessage, handleClickButton, buttonPromptState } = useChatMessageActions({
+  const {
+    handleReactMessage,
+    handleDeleteMessage,
+    handleClickButton,
+    handleStoreMedia,
+    mediaFetchOf,
+    noteMediaFetch,
+    buttonPromptState,
+  } = useChatMessageActions({
     selectedSessionId,
     activeChatId: activeChat?.id,
     selectedSessionPhone: sessionList.selectedSessionPhone,
@@ -495,12 +527,16 @@ export function Chats() {
                   onReact={handleReactMessage}
                   onDelete={handleDeleteMessage}
                   onClickButton={handleClickButton}
+                  onStoreMedia={handleStoreMedia}
+                  mediaFetchOf={mediaFetchOf}
+                  onMediaFetch={noteMediaFetch}
                   buttonPromptState={buttonPromptState}
                 />
 
                 <ChatComposer
                   selectedSessionId={selectedSessionId}
                   activeChat={activeChat}
+                  roomId={movedChat?.to === activeChat.id ? movedChat.from : activeChat.id}
                   replyingTo={draftsAndMedia.replyingTo}
                   setReplyingTo={draftsAndMedia.setReplyingTo}
                   onMessageAppended={onMessageAppended}

@@ -749,6 +749,11 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
         h => messaging(h).getMessageReceipts(CHAT, MESSAGE),
         e => ({ getMessageById: failing(e) }),
       ],
+      [
+        'lookup of a message for its file',
+        h => messaging(h).findMessageMedia(CHAT, MESSAGE),
+        e => ({ getMessageById: failing(e) }),
+      ],
       ['history of a chat', h => messaging(h).getChatHistory(CHAT, 10), e => ({ getChatById: failing(e) })],
     ];
 

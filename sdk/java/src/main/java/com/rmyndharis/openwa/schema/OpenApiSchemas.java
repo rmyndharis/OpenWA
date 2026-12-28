@@ -983,6 +983,13 @@ public final class OpenApiSchemas {
         String expiresAt
     ) {}
 
+    public record StoreMessageMediaResponseDto(
+        String mimetype,
+        Double sizeBytes,
+        String filename,
+        Boolean fetched
+    ) {}
+
     public record SubscribeChannelDto(
         String inviteCode
     ) {}

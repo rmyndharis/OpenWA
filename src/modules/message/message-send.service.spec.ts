@@ -828,7 +828,7 @@ describe('MessageSendService', () => {
         { id: 'msg-uuid-1', status: MessageStatus.PENDING },
         expect.objectContaining({ status: MessageStatus.SENT, echoOf: 'wa-msg-1' }),
       ]);
-      expect(update.mock.calls[2]).toEqual([
+      expect(update.mock.calls[3]).toEqual([
         { sessionId: 'sess-1', waMessageId: 'wa-msg-1' },
         { timestamp: 1706868000 },
       ]);
@@ -2662,7 +2662,8 @@ describe('MessageSendService', () => {
        * when a `delivered` ack won the race, writing SENT here dragged the row back and the
        * dashboard showed one tick for a message the recipient already had.
        */
-      const [, sentPatch] = (repository.update as jest.Mock).mock.calls[2] as [unknown, object];
+      const [, sentPatch] = (repository.update as jest.Mock).mock.calls[3] as [unknown, object];
+      expect(sentPatch).toHaveProperty('timestamp');
       expect(sentPatch).not.toHaveProperty('status');
       expect(repository.delete).toHaveBeenCalledWith({ id: 'msg-uuid-1', echoOf: 'wa-msg-1' });
     });
@@ -2676,7 +2677,7 @@ describe('MessageSendService', () => {
       await service.sendImage('sess-1', { chatId: '621@c.us', base64: 'QUJD', mimetype: 'image/png' });
 
       // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-      const patch = (repository.update as jest.Mock).mock.calls[2]?.[1] as Record<string, unknown> | undefined;
+      const patch = (repository.update as jest.Mock).mock.calls[3]?.[1] as Record<string, unknown> | undefined;
       expect((patch?.metadata as { media?: { data?: string } } | undefined)?.media?.data).toBe('QUJD');
       expect(repository.delete).toHaveBeenCalledWith({ id: 'msg-uuid-1', echoOf: 'wa-msg-1' });
     });

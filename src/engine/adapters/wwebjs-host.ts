@@ -12,6 +12,7 @@ import { EngineThrottledError } from '../../common/errors/engine-throttled.error
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { KeyedMutationQueue } from '../../common/utils/keyed-mutation-queue';
 import { type WhatsAppWebJsConfig } from './whatsapp-web-js.adapter';
+import { type PageMediaUnavailable } from './wwebjs-messaging';
 import { isNavigationError, isProtocolTimeout, toCapturedPageError } from './wwebjs-lifecycle';
 
 /**
@@ -42,12 +43,17 @@ export interface WwebjsEngineHost {
   navigationCount?(): number;
   ensureNotChannelRecipient(chatId: string): void;
   getNumberId(number: string): Promise<string | null>;
-  /** `endsRead`: a download failure it accepts is thrown instead of answered with the omitted marker. */
+  /**
+   * `endsRead`: a download failure it accepts is thrown instead of answered with the omitted marker. `onUnavailable`,
+   * set for a file somebody asked for: told why the page had none to hand over, which the marker does not say. Such a
+   * download takes none of the slots of the live messages.
+   */
   capInboundMediaFor(
     msg: Message,
     maxBytesOverride?: number,
     ticket?: InboundTicket,
     endsRead?: (error: unknown) => boolean,
+    onUnavailable?: (exit: PageMediaUnavailable) => void,
   ): Promise<IncomingMessage['media'] | undefined>;
   readonly config: WhatsAppWebJsConfig;
   /** Live callbacks bag — read per event, since initialize() installs it after delegates are built. */

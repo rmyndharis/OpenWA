@@ -34,6 +34,7 @@ const REQUIRED_DYNAMIC_ENUM_KEYS = [
     (k) => `sessionStatus.${k}`,
   ),
   ...['pending', 'sent', 'delivered', 'read', 'failed'].map((k) => `chats.messageStatus.${k}`),
+  ...['gone', 'tooLarge', 'setting', 'unknown', 'later'].map((k) => `chats.media.refused.${k}`),
   ...['reachout_timelock', 'tos_block', 'proxy_block', 'passkey_required', 'passkey_required_note', 'until'].map(
     (k) => `sessions.restriction.${k}`,
   ),

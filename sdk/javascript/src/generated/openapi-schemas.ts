@@ -1115,6 +1115,13 @@ export interface StatusResultDto {
   expiresAt: string;
 }
 
+export interface StoreMessageMediaResponseDto {
+  mimetype: string;
+  sizeBytes?: number;
+  filename?: string;
+  fetched: boolean;
+}
+
 export interface SubscribeChannelDto {
   inviteCode: string;
 }

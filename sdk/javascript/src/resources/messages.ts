@@ -35,6 +35,7 @@ import type {
   SendAudioRequest,
   SendMediaRequest,
   StarMessageRequest,
+  StoreMessageMediaResponse,
   UnpinMessageRequest,
   VotePollRequest,
   SendPollRequest,
@@ -279,6 +280,19 @@ export class MessagesResource {
   media(sessionId: string, chatId: string, messageId: string): Promise<BinaryResponse> {
     return this.client.requestBytes({
       method: 'GET',
+      path: `/api/sessions/${encodeSegment(sessionId)}/messages/${encodeSegment(chatId)}/${encodeSegment(messageId)}/media`,
+    });
+  }
+
+  /**
+   * Fetch the file of an older message from WhatsApp and store it, after which {@link media} serves its bytes.
+   * A file stored already is answered without asking WhatsApp. A download can pass the client's default 30 s
+   * `timeoutMs`: raise it, or call again, which joins a download still running or finds the file stored.
+   * Requires an OPERATOR-level key.
+   */
+  storeMedia(sessionId: string, chatId: string, messageId: string): Promise<StoreMessageMediaResponse> {
+    return this.client.request<StoreMessageMediaResponse>({
+      method: 'POST',
       path: `/api/sessions/${encodeSegment(sessionId)}/messages/${encodeSegment(chatId)}/${encodeSegment(messageId)}/media`,
     });
   }

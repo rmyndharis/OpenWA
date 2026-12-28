@@ -6,6 +6,7 @@ import {
   receiptTargetsForeignRow,
   receiptTargetsForeignRowPersisted,
   phoneSpellings,
+  storedMessageIds,
   storedSpellings,
 } from './message-mutation-guard';
 
@@ -150,12 +151,20 @@ describe('mutationTargetsForeignRow', () => {
     const moved = { chatId: '628999@c.us', direction: OUT, engineRef: { chatId: direct, direction: IN } };
     expect(mutationTargetsForeignRow(moved, { kind: 'revoke', chatId: direct, fromMe: false })).toBeNull();
     expect(mutationTargetsForeignRow(moved, { kind: 'revoke', chatId: '628999@c.us', fromMe: true })).toBe('chat');
+    // What the engine reported is the caller's chat where the engine found the message under another name of it.
+    expect(mutationTargetsForeignRow(moved, { kind: 'revoke', chatId: '111@lid', callerChatId: direct })).toBeNull();
+    expect(
+      mutationTargetsForeignRow(moved, { kind: 'edit', chatId: '111@lid', callerChatId: direct, fromMe: true }),
+    ).toBe('chat');
     // Neither the chat an API caller named nor how a delivery was filed brings the filed columns back.
     const filedChat = { chatId: '628999@c.us', fromMe: true };
     expect(
       mutationTargetsForeignRow(moved, { kind: 'revoke', chatId: '628777@c.us', callerChatId: '628999@c.us' }),
     ).toBe('chat');
-    expect(mutationTargetsForeignRow(moved, { kind: 'edit', chatId: '628777@c.us', filedAs: filedChat })).toBe('chat');
+    for (const filedAs of [filedChat, { chatId: direct, fromMe: false }]) {
+      const change = { kind: 'edit' as const, chatId: '628777@c.us', fromMe: false, filedAs };
+      expect(mutationTargetsForeignRow(moved, change)).toBe('chat');
+    }
     // A row without one may take a delivery as a hook filed it.
     const legacy = { chatId: '628999@c.us', direction: OUT };
     expect(mutationTargetsForeignRow(legacy, { kind: 'edit', chatId: direct, filedAs: filedChat })).toBeNull();
@@ -405,5 +414,25 @@ describe('storedSpellings', () => {
 
     expect(ids).toEqual(expect.arrayContaining(['6281234567890@c.us', '6281234567890@s.whatsapp.net']));
     expect(ids).not.toContain('62812345678900@c.us');
+  });
+});
+
+describe('storedMessageIds', () => {
+  it('asks for the number on file for a lid only when the change names no phone number itself', async () => {
+    const id = 'true_999555@lid_3EB0AA';
+    const onFile = jest.fn().mockResolvedValue('628111');
+    const idsFor = (chats: { chatId: string; callerChatId?: string }): Promise<string[]> =>
+      storedMessageIds(id, { kind: 'edit', ...chats }, onFile);
+
+    expect(await idsFor({ chatId: '999555@lid', callerChatId: '628999@c.us' })).toEqual([
+      id,
+      'true_628999@c.us_3EB0AA',
+    ]);
+    expect(await idsFor({ chatId: '628999@s.whatsapp.net' })).toEqual([id, 'true_628999@c.us_3EB0AA']);
+    expect(onFile).not.toHaveBeenCalled();
+
+    for (const chats of [{ chatId: '999555@lid' }, { chatId: '999555@lid', callerChatId: '999555@lid' }]) {
+      expect(await idsFor(chats)).toEqual([id, 'true_628111@c.us_3EB0AA']);
+    }
   });
 });

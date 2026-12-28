@@ -111,6 +111,14 @@ describe('buildIncomingMessageBase', () => {
     expect(r).toMatchObject({ ...neutral, chatId: fromMe ? neutral.to : neutral.from });
   });
 
+  // Such a post comes from the channel, to the account: the end that can name a device is its `to`.
+  it('reports the account as the sender of a channel post that went to one of its devices', () => {
+    const id = { _serialized: 'POST', remote: '12036@newsletter' };
+    const ends = { from: '12036@newsletter', to: '159442138038327:12@lid', fromMe: true };
+    const r = buildIncomingMessageBase({ ...base, ...ends, id });
+    expect(r).toMatchObject({ chatId: '12036@newsletter', from: '159442138038327@lid', to: '12036@newsletter' });
+  });
+
   it.each([
     [false, { from: '777:5@lid', to: '628111@c.us' }],
     [true, { from: '628111@c.us', to: '777:5@lid' }],
@@ -118,6 +126,37 @@ describe('buildIncomingMessageBase', () => {
     // Acks, reactions and votes name the chat by the page's id: a message that named it otherwise would not match.
     const r = buildIncomingMessageBase({ ...base, ...ends, fromMe });
     expect(r).toMatchObject({ ...ends, chatId: '777:5@lid' });
+  });
+
+  it.each<[string, Partial<RawMessageFields>, string]>([
+    ['a status received', { fromMe: false, from: 'status@broadcast', author: '111@lid' }, 'status'],
+    ['a status posted', { fromMe: true, from: 'me@c.us', to: 'status@broadcast', author: 'me@c.us' }, 'status'],
+    ['a group message', { fromMe: false, from: '12036@g.us', author: '111@lid' }, 'group'],
+  ])('files %s in the chat its key and its ends name', (_kind, message, kind) => {
+    const chatId = (message.fromMe ? message.to : message.from)!;
+    const r = buildIncomingMessageBase({ ...base, ...message, id: { _serialized: 'M', remote: chatId } });
+    const flags = { kind, isGroup: kind === 'group', isStatusBroadcast: kind === 'status' };
+    expect(r).toMatchObject({ chatId, from: message.from, to: message.to ?? base.to, ...flags });
+  });
+
+  // WhatsApp Web gives such a log no author, and names the caller in its `from`.
+  it.each([
+    [false, '111@lid', '111@lid'],
+    [true, '628000@c.us', undefined],
+  ])('files the log of a group call (fromMe %s) in the group its key names', (fromMe, from, author) => {
+    const id = { _serialized: 'CALL', remote: { $1: '12036@g.us' } };
+    const r = buildIncomingMessageBase({ ...base, id, type: 'call_log', fromMe, from, to: '12036@g.us' });
+    expect(r).toMatchObject({ chatId: '12036@g.us', kind: 'group', isGroup: true, from, to: '12036@g.us' });
+    expect(r.author).toBe(author);
+  });
+
+  it.each([
+    ['a group message that says only its group', '12036@g.us', '12036@g.us'],
+    // WhatsApp left the number in the ends of a message when it moved the chat to the lid.
+    ['an old message of a contact', '111@lid', '628111@c.us'],
+  ])('names no author for %s', (_what, remote, from) => {
+    const r = buildIncomingMessageBase({ ...base, id: { _serialized: 'M', remote }, from });
+    expect(r.author).toBeUndefined();
   });
 
   it('maps ephemeralDuration when present on _data', () => {

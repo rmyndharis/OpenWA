@@ -22,6 +22,7 @@ import { copyToClipboard } from '../utils/clipboard';
 import { filtersIncomplete } from '../utils/webhookFilters';
 import { isComposingKey } from '../utils/composition';
 import { isHttpMediaUrl } from '../utils/bulkMedia';
+import { wordReadError } from '../utils/timeoutText';
 import { useRole } from '../hooks/useRole';
 import { useToast } from '../hooks/useToast';
 import {
@@ -804,7 +805,7 @@ export function Webhooks() {
               ) : (
                 <>
                   <h3>{t('webhooks.empty.loadErrorTitle')}</h3>
-                  <p>{webhooksError?.message}</p>
+                  <p>{webhooksError && wordReadError(webhooksError.message, t)}</p>
                 </>
               )}
             </div>
