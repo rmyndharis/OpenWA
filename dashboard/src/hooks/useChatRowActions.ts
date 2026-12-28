@@ -65,6 +65,7 @@ export function useChatRowActions({
     selectedSessionId,
     selectedSessionRef,
     activeChatIdRef,
+    chats,
     setChats,
     chatsRequestRef,
     deletedRowsRef,
@@ -104,8 +105,19 @@ export function useChatRowActions({
     setGroupDialogChat(null);
   }
 
+  // A delete or a leave whose answer was lost. Once the list no longer has its chat it did go through, and the dialog
+  // and the open room of that chat close as they do on an answer.
+  const [unanswered, setUnanswered] = useState<ConfirmAction | null>(null);
+  useEffect(() => {
+    if (!unanswered || chats.some(c => c.id === unanswered.chat.id)) return;
+    setUnanswered(null);
+    setConfirmAction(open => (open === unanswered ? null : open));
+    setActiveChat(open => (open?.id === unanswered.chat.id ? null : open));
+  }, [chats, unanswered, setActiveChat]);
+
   useEffect(() => {
     setConfirmAction(null);
+    setUnanswered(null);
     setMuteDialogChat(null);
     setContactDialogChat(null);
   }, [selectedSessionId]);
@@ -414,6 +426,9 @@ export function useChatRowActions({
               : 'chats.rowActions.deleteFailed';
       const also = kind === 'block' ? ['contacts-blocked', sessionId] : messagesQueryKey(sessionId, chat.id);
       failWith(failed, sessionId, also)(err);
+      if ((kind === 'leave' || kind === 'delete') && isUncertainSendOutcome(err) && stillOn(sessionId)) {
+        setUnanswered(started);
+      }
     } finally {
       if (confirmRunningRef.current === started) confirmRunningRef.current = null;
       setConfirmRunning(running => (running === started ? null : running));

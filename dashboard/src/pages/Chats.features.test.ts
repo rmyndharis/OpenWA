@@ -63,6 +63,8 @@ function hold(name: string): () => void {
 let declineWrites = false;
 /** A write takes effect, and its answer is lost on the way. */
 let loseAnswers = false;
+/** A write is lost on the way, which the page cannot tell from a lost answer. */
+let loseWrites = false;
 // When true, the mark-as-read answers HTTP 200 with `{ success: false }`, as an engine with nothing to acknowledge does.
 let declineReads = false;
 // The profile pictures the batch route serves, by chat id; an id with none answers null.
@@ -98,6 +100,9 @@ const GROUP: Chat = {
 let listGroup = false;
 // The contacts the session's blocklist holds.
 let blockedIds: string[] = [];
+// Whether Alice's chat was deleted, and Bobby's contact saved, by a write whose answer was lost.
+let aliceDeleted = false;
+let bobbySaved = false;
 // Whether the session's own number administers GROUP.
 let groupAdmin = true;
 // GROUP as the server holds it: the group routes read and write these.
@@ -214,10 +219,16 @@ function installFetchStub(): void {
     const base = `/api/sessions/${SESSION.id}`;
     const gated = (name: string, response: () => Response) =>
       gates.get(name)?.then(response) ?? Promise.resolve(response());
-    if (loseAnswers && method !== 'GET') {
-      if (path.endsWith('/chats/pin')) aliceNow.pinned = (body as { pin: boolean }).pin;
-      if (path.endsWith('/subject')) groupName = (body as { subject: string }).subject;
-      if (path.endsWith('/participants/promote')) bobIsAdmin = true;
+    if ((loseAnswers || loseWrites) && method !== 'GET') {
+      if (loseAnswers) {
+        if (path.endsWith('/chats/pin')) aliceNow.pinned = (body as { pin: boolean }).pin;
+        if (path.endsWith('/subject')) groupName = (body as { subject: string }).subject;
+        if (path.endsWith('/participants/promote')) bobIsAdmin = true;
+        if (path.endsWith('/chats/delete')) aliceDeleted = true;
+        if (path.endsWith('/block')) blockedIds = [CHAT.id];
+        if (path.endsWith('/messages')) aliceThread = [];
+        if (path.endsWith(`/contacts/${encodeURIComponent(PUSH_ONLY_CHAT.id)}`)) bobbySaved = true;
+      }
       return Promise.resolve(jsonResponse({ statusCode: 504, message: 'Gateway Timeout' }, 504));
     }
 
@@ -234,7 +245,7 @@ function installFetchStub(): void {
     if (method === 'GET' && path.startsWith(`${base}/chats?`)) {
       return gated('chats', () =>
         jsonResponse([
-          { ...CHAT, ...aliceNow },
+          ...(aliceDeleted ? [] : [{ ...CHAT, ...aliceNow }]),
           ...(listGroup ? [GROUP] : []),
           ...(listExtra ? [PUSH_ONLY_CHAT, LID_CHAT, NUMBER_NAMED_CHAT] : []),
           ...Array.from({ length: extraLidChats }, (_, n) => extraLidChat(n)),
@@ -372,7 +383,7 @@ function installFetchStub(): void {
               ALICE_CONTACT,
               ...(listDuplicateContact ? [DUPLICATE_CONTACT] : []),
               CONTACT,
-              ...(listExtra ? [PUSH_ONLY_CONTACT, NUMBER_NAMED_CONTACT] : []),
+              ...(listExtra ? [{ ...PUSH_ONLY_CONTACT, isMyContact: bobbySaved }, NUMBER_NAMED_CONTACT] : []),
             ]),
       );
     }
@@ -445,6 +456,9 @@ afterEach(async () => {
   aliceThread = [];
   declineWrites = false;
   loseAnswers = false;
+  loseWrites = false;
+  aliceDeleted = false;
+  bobbySaved = false;
   declineReads = false;
   for (const id of Object.keys(pictureFor)) delete pictureFor[id];
   gates.clear();
@@ -2358,6 +2372,83 @@ test('a change whose answer is lost is read back, in the chat list and in the gr
   fireEvent.click(within(dialog).getByRole('tab', { name: 'Participants' }));
   fireEvent.click(within(dialog).getByRole('button', { name: 'Make admin: Bob' }));
   await within(dialog).findByRole('button', { name: 'Remove admin: Bob' });
+});
+
+test('a save whose answer is lost keeps what else was typed in the group dialog', async () => {
+  const { screen, fireEvent, waitFor, within } = rtl;
+  listGroup = true;
+  renderPage();
+  await screen.findByText('Team');
+  loseAnswers = true;
+  pickRowAction('Team', 'Group info');
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.change(await within(dialog).findByDisplayValue('Team'), { target: { value: 'Crew' } });
+  fireEvent.change(within(dialog).getByDisplayValue('old description'), { target: { value: 'new description' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+  // The group was read again: its new name is on the row. The save had stopped at the name.
+  await waitFor(() => assert.ok(document.querySelector('.chats-list')?.textContent?.includes('Crew')));
+  assert.ok(within(dialog).queryByDisplayValue('new description'), 'the typed description is gone');
+
+  loseAnswers = false;
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => assert.equal(groupDescription, 'new description'));
+  assert.equal(fetchCalls.filter(c => c.path.endsWith('/subject')).length, 1, 'the name was saved twice');
+});
+
+test('the thread, the blocklist and the contacts are read again when the answer to a change of them is lost', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  listExtra = true;
+  aliceThread = [threadRow(1)];
+  const { container } = renderPage();
+  fireEvent.click(await screen.findByText('Alice'));
+  await waitFor(() => assert.ok(container.querySelector('.message-text')?.textContent?.includes('message 1')));
+  loseAnswers = true;
+  const cancel = () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+  pickRowAction('Alice', 'Clear chat');
+  await confirmDialog('Clear chat');
+  await waitFor(() => assert.ok(!container.querySelector('.message-text'), 'the room still shows the cleared message'));
+  cancel();
+
+  pickRowAction('Alice', 'Block contact');
+  await confirmDialog('Block contact');
+  await screen.findByText('Could not change the block');
+  cancel();
+  fireEvent.click(screen.getByRole('button', { name: 'Actions for Alice' }));
+  await screen.findByRole('button', { name: 'Unblock contact' });
+  fireEvent.click(screen.getByRole('button', { name: 'Actions for Alice' }));
+
+  await pickRowActionOnceLoaded('Bobby', 'Save contact');
+  fireEvent.change(await screen.findByLabelText('First name'), { target: { value: 'Bobby' } });
+  await confirmDialog('Save');
+  await screen.findByText('Could not save the contact');
+  cancel();
+  fireEvent.click(screen.getByRole('button', { name: 'Actions for Bobby' }));
+  await screen.findByRole('button', { name: 'Rename contact' });
+});
+
+test('the room and the dialog of a chat whose delete got no answer close once the list no longer has the chat', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const { container } = renderPage();
+  fireEvent.click(await screen.findByText('Alice'));
+  const room = () => container.querySelector('.room-header');
+  await waitFor(() => assert.ok(room(), 'the room did not open'));
+  // The list still has the chat: nothing was deleted, and the dialog stays for another try.
+  loseWrites = true;
+  const reads = chatListReads();
+  pickRowAction('Alice', 'Delete chat');
+  await confirmDialog('Delete chat');
+  await screen.findByText('Could not delete the chat');
+  await waitFor(() => assert.ok(chatListReads() > reads, 'the list was not read again'));
+  await settle();
+  assert.ok(room(), 'the room of a chat that is still there closed');
+  assert.ok(screen.queryByRole('dialog'), 'the dialog closed on a delete that did not go through');
+
+  loseWrites = false;
+  loseAnswers = true;
+  await confirmDialog('Delete chat');
+  await waitFor(() => assert.ok(!room(), 'the empty room of the deleted chat stayed open'));
+  assert.ok(!screen.queryByRole('dialog'), 'the dialog still asks to delete the chat');
 });
 
 test('a busy confirmation dialog stays locked against Escape and double-click, and a late answer after session switch leaves the next confirmation enabled', async () => {
