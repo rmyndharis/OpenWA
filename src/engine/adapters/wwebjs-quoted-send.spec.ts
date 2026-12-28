@@ -31,6 +31,7 @@ function makeMessaging() {
   };
   const getNumberId = jest.fn();
   const reportIfPageTransportError = jest.fn();
+  const reportOnceGone = jest.fn().mockResolvedValue(undefined);
   const host = {
     ensureReady: jest.fn(),
     ensureNotChannelRecipient: jest.fn(),
@@ -41,8 +42,9 @@ function makeMessaging() {
     capInboundMediaFor: jest.fn(),
     isPageTransportError: () => false,
     reportIfPageTransportError,
+    reportOnceGone,
   } as unknown as WwebjsEngineHost;
-  return { messaging: new WwebjsMessaging(host), client, getNumberId, reportIfPageTransportError };
+  return { messaging: new WwebjsMessaging(host), client, getNumberId, reportIfPageTransportError, reportOnceGone };
 }
 
 const optionsOf = (client: { sendMessage: jest.Mock }): Record<string, unknown> => {
@@ -301,7 +303,7 @@ describe('WwebjsMessaging — a quote rides along with every content kind', () =
       ['the chat', 'getChatById'],
       ['the message', 'getMessageById'],
     ] as const)('is the 404 of one send that sent nothing when %s cannot be read', async (_what, read) => {
-      const { messaging, client, reportIfPageTransportError } = moved();
+      const { messaging, client, reportIfPageTransportError, reportOnceGone } = moved();
       const failure = new Error('Evaluation failed: Error: rate-overlimit 429');
       client[read].mockRejectedValue(failure);
 
@@ -312,7 +314,9 @@ describe('WwebjsMessaging — a quote rides along with every content kind', () =
       expect(error).toBeInstanceOf(MessageNotFoundError);
       expect(provesNothingSent(error)).toBe(true);
       expect(client.sendMessage).toHaveBeenCalledTimes(1);
-      expect(reportIfPageTransportError).toHaveBeenCalledWith(failure, 'sendMessage');
+      // The send goes on to its own answer, so the text of the failure alone must not end the session.
+      expect(reportOnceGone).toHaveBeenCalledWith(failure, 'sendMessage');
+      expect(reportIfPageTransportError).not.toHaveBeenCalledWith(failure, expect.anything());
     });
 
     it('keeps the answer of the second attempt, which can have left the page', async () => {

@@ -1109,8 +1109,9 @@ export class WwebjsMessaging {
       const named = SERIALIZED_MESSAGE_ID.exec(quoted)?.[2] ?? '';
       if (!isQuoteUnresolvedError(error) || !canBeEarlierId(quoted, named)) throw error;
       for (const chatId of new Set([to, named])) {
-        const { message } = await this.findByEitherId(chatId, quoted, 'sendMessage').catch((failure: unknown) => {
-          this.host.reportIfPageTransportError(failure, 'sendMessage');
+        const { message } = await this.findByEitherId(chatId, quoted, 'sendMessage').catch(async (failure: unknown) => {
+          // As for the read before a forward: a page that reads gone ends the session, not the words of a live one.
+          await this.host.reportOnceGone?.(failure, 'sendMessage');
           this.host.logger.warn('Could not look for a quoted message by the id it goes by now', {
             sessionId: this.host.config.sessionId,
             error: String(failure),
