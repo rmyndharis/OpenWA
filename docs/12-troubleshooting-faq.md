@@ -1088,6 +1088,52 @@ curl -X POST http://localhost:2785/api/sessions/{id}/messages/send-image \
   }'
 ```
 
+### Issue: A message shows "Media unavailable"
+
+**Symptoms:**
+
+- The dashboard shows "Media unavailable" in place of a photo, a video, a voice note or a document
+- `GET /api/sessions/{sessionId}/messages/{chatId}/{messageId}/media` answers `404` `No media stored for this message`
+
+The gateway serves the files it has stored, and it has none for this message: the message is older than the gateway's
+link and came with the chat history, it arrived while `MEDIA_DOWNLOAD_ENABLED` was `false`, its file was over
+`MEDIA_DOWNLOAD_MAX_BYTES`, the download failed or passed `MEDIA_DOWNLOAD_TIMEOUT_MS`, or `CHAT_MEDIA_ARCHIVE_TTL_DAYS`
+has removed the only copy.
+
+**Solution:** have the gateway fetch the file, with an OPERATOR key. `GET` on the same path serves it from then on.
+
+```bash
+curl -X POST -H "X-API-Key: $API_KEY" \
+  "http://localhost:2785/api/sessions/{sessionId}/messages/{chatId}/{messageId}/media"
+```
+
+| Answer                         | What it means                                                                                                                                                               |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `200`                          | The file is stored. `fetched: false`: it was stored already                                                                                                                 |
+| `404` with `code` `MEDIA_GONE` | WhatsApp has deleted the file from its servers and the phone has no copy to upload again                                                                                    |
+| another `404`                  | The session does not know the message. Baileys knows the messages it received or sent itself, and none of the chat history                                                  |
+| `413`                          | The file is over `MEDIA_DOWNLOAD_MAX_BYTES`: raise it and ask again                                                                                                         |
+| `422`                          | The setting named in `setting` refuses the file: downloads are off, or the message is past `MESSAGE_RETENTION_DAYS` or `CHAT_MEDIA_ARCHIVE_TTL_DAYS`, or a disappearing one |
+| `409` or `503`                 | The session is not ready, the download failed, or the phone has not uploaded an expired file again yet: keep the phone online and ask again                                 |
+
+**The files of a whole chat:** list its messages, then ask for one after the other with a pause between them. The pause
+keeps the loop under the default limit of 1000 requests an hour per IP address.
+
+```bash
+MESSAGES="http://localhost:2785/api/sessions/{sessionId}/messages"; CHAT="628123456789@c.us"
+curl -s -H "X-API-Key: $API_KEY" "$MESSAGES/$CHAT/history?deep=true&limit=2000" |
+  jq -r '.[] | select(.type | IN("image", "video", "audio", "voice", "document", "sticker")) | .id' |
+  while read -r ID; do
+    curl -s -o /dev/null -w "%{http_code} $ID\n" -X POST -H "X-API-Key: $API_KEY" "$MESSAGES/$CHAT/$ID/media"
+    sleep 5
+  done
+```
+
+Baileys has no chat history to list (`501`). There, take the `waMessageId` of the stored messages instead, page by page:
+`GET /api/sessions/{sessionId}/messages?chatId={chatId}&inlineMedia=false&limit=100`.
+
+Before you delete a file on the phone, check that `GET` serves it: only that copy is stored in the gateway.
+
 ### Issue: `send-video` fails after about 20 seconds with `ENGINE_PAGE_ERROR` `TimeoutError: TimeoutError` (whatsapp-web.js)
 
 **Symptoms:**
@@ -1788,7 +1834,7 @@ A media message also carries `media: { mimetype, filename?, data?, omitted?, siz
 | 403  | Forbidden           | Insufficient permissions                                                                                                                                                                                                            | Check API key permissions                                                                                                               |
 | 404  | Not Found           | Invalid session/endpoint                                                                                                                                                                                                            | Verify session exists                                                                                                                   |
 | 409  | Conflict            | Session name already exists, the session is not ready (retryable), or an idempotent send is in progress or of unknown outcome                                                                                                       | Use a different session name, wait for `ready`, or follow the `code` (docs/06, idempotent sends)                                        |
-| 422  | Unprocessable       | An `Idempotency-Key` reused with another route or body                                                                                                                                                                              | Use a new key for a different send                                                                                                      |
+| 422  | Unprocessable       | An `Idempotency-Key` reused with another route or body, or the file of a message that a setting refuses                                                                                                                             | Use a new key for a different send, or change the setting named in `setting`                                                            |
 | 413  | Payload Too Large   | File too large                                                                                                                                                                                                                      | Reduce file size                                                                                                                        |
 | 429  | Too Many Requests   | Rate limited                                                                                                                                                                                                                        | Reduce request rate                                                                                                                     |
 | 500  | Internal Error      | Server error                                                                                                                                                                                                                        | Check logs                                                                                                                              |

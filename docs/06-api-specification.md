@@ -124,6 +124,8 @@ A few refusals add a stable machine-readable `code`, so a client can branch with
 | `IDEMPOTENCY_OUTCOME_UNKNOWN`       | `409`  | A failure may have sent the message; check the chat before sending again with a new key                                                              |
 | `ALBUM_PARTIALLY_SENT`              | `409`  | `send-album` failed after the album header went out; the body carries `albumId` and `sent`. Check the chat; do not resend the whole album            |
 | `POLL_OPTION_NOT_FOUND`             | `400`  | None of the option texts match the poll; the body also carries `validOptions`, the texts it offers                                                   |
+| `MEDIA_GONE`                        | `404`  | The message is there, and WhatsApp no longer has its file, nor does the phone                                                                        |
+| `REFUSED_BY_SETTING`                | `422`  | A setting of the gateway refuses the request, so a repeat gets the same answer; the body also carries `setting`, its name                            |
 
 `ENGINE_PAGE_RELOADING` on a channel delete or a channel unsubscription does not rule out that the call was applied before the reload cut it. A repeated delete or unsubscription of what the first attempt already removed answers `403`.
 
@@ -1811,6 +1813,9 @@ keeps its download button.
 A revoked message (deleted for everyone, or through `POST /messages/delete`) has no media: its row is
 cleared on revoke, and this route answers `404` for it.
 
+This route serves what is stored and never asks WhatsApp. For a message whose file is not stored, the `POST` on the
+same path fetches it.
+
 **Auth:** API key
 
 **Path parameters**
@@ -1839,6 +1844,68 @@ backfill, which is media-free) · `503` with `Retry-After: 1` on S3, 50 media do
 
 Note: this is a three-path-segment route, so it never collides with the two-segment
 `GET /messages/:chatId/history` regardless of declaration order.
+
+#### POST /api/sessions/:sessionId/messages/:chatId/:messageId/media
+
+Fetch the file of one message from WhatsApp and store it with the message, after which the `GET` on this path serves its
+bytes. It is for a message whose file the gateway does not hold: it arrived while `MEDIA_DOWNLOAD_ENABLED` was `false`,
+its file was over `MEDIA_DOWNLOAD_MAX_BYTES` or did not download in time, or, on whatsapp-web.js, it came with a history
+sync. A message the gateway has no row of yet, as `GET .../messages/:chatId/history` lists it, is stored first, as a
+history sync stores it: no webhook or WebSocket event is raised.
+
+**Auth:** API key (OPERATOR)
+
+**Path parameters**
+
+| Name      | Type   | Description                             |
+| --------- | ------ | --------------------------------------- |
+| sessionId | string | Session ID                              |
+| chatId    | string | Chat ID containing the message          |
+| messageId | string | WhatsApp message ID whose file to fetch |
+
+**Response** `200`
+
+```json
+{
+  "mimetype": "image/jpeg",
+  "sizeBytes": 48213,
+  "filename": "holiday.jpg",
+  "fetched": true
+}
+```
+
+`fetched` is `false` when the file was stored already, in which case WhatsApp is not asked. `filename` is there when the
+sender gave one, and `sizeBytes` is left out for a file stored already when the storage does not tell its size.
+
+The file goes where that of a message that just arrived goes: into the row, and into the archive when
+`CHAT_MEDIA_ARCHIVE_ENABLED=true` and the archive takes it (`CHAT_MEDIA_ARCHIVE_MAX_BYTES`, and
+`CHAT_MEDIA_ARCHIVE_OUTBOUND` for a message the account sent), which with `MESSAGE_INLINE_MEDIA=archive` then holds the
+only copy. With the archive off the row keeps it. A reaction, an edit or a deletion that lands during the download is
+kept, and a message deleted meanwhile gets no file.
+
+Nothing is stored that the next cleanup would delete again. A message older than `MESSAGE_RETENTION_DAYS` is refused. The
+file of one older than `CHAT_MEDIA_ARCHIVE_TTL_DAYS` is kept in the row and not archived, or refused with
+`MESSAGE_INLINE_MEDIA=archive`, where the archive would hold the only copy. The age counts as it does for the cleanup:
+from the arrival of a message, or from the time it was sent for one that came from the history.
+
+whatsapp-web.js finds any message WhatsApp Web holds, not only the 600 newest entries of the chat that react, delete and
+edit reach. Baileys finds it in the adapter's message store, which holds the newest `BAILEYS_MESSAGE_STORE_LIMIT`
+messages the session received or sent and none of a history sync. WhatsApp keeps a file on its servers for a limited
+time. After that the phone is asked once to upload it again, so it has to be online and still hold the file.
+
+The answer comes when the file is stored. A client or a reverse proxy that waits less than `MEDIA_DOWNLOAD_TIMEOUT_MS`
+can give up first, while the gateway goes on: the same request again joins the download under way, or finds the file
+stored.
+
+**Errors:** `400` session not active, or the message has no file (that of a status is served by
+`GET /api/sessions/:sessionId/status/:statusId/media`) · `401` missing/invalid API key · `403` key role below OPERATOR,
+or key not scoped to this session or chat · `404` no such message in this chat, or it was deleted for everyone · `404`
+with `code` `MEDIA_GONE`: the message is there, and WhatsApp no longer has its file · `409` engine not ready or
+WhatsApp Web reloaded its page (retryable) · `413` the file is over `MEDIA_DOWNLOAD_MAX_BYTES` · `422` with `code`
+`REFUSED_BY_SETTING`: the setting named in `setting` refuses it, so a repeat gets the same answer
+(`MEDIA_DOWNLOAD_ENABLED`, `MESSAGE_RETENTION_DAYS`, `CHAT_MEDIA_ARCHIVE_TTL_DAYS`, or `STORE_EPHEMERAL_MESSAGES` for a
+disappearing message) · `503` the download failed or timed out, the phone has not uploaded the file again yet, or a
+restore of the database is running (retryable), and with `Retry-After: 1` on S3, 50 media downloads already open
 
 #### GET /api/sessions/:sessionId/messages/batch/:batchId
 

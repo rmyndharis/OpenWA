@@ -3,7 +3,7 @@
 Three-way comparison of every capability: the **Baileys library** (`@whiskeysockets/baileys`
 7.2.4), the **whatsapp-web.js library** (1.34.8), and what **OpenWA actually exposes** through
 its adapter layer and REST API — including which "supported" cells only work because OpenWA patches
-the installed library. Coverage is total: all 117 `IWhatsAppEngine` methods (29.4), **all 181
+the installed library. Coverage is total: all 118 `IWhatsAppEngine` methods (29.4), **all 181
 Baileys + 81 whatsapp-web.js library methods** (29.5), all 36 + 31 library events (29.5.4), and all
 16 install-time patches (29.3). If it exists upstream or in OpenWA, it has a row here.
 
@@ -29,7 +29,7 @@ Statuses used in the tables:
 
 Two complementary views:
 
-- **29.4, the OpenWA contract view.** Rows are the 117 `IWhatsAppEngine` methods; use it to see
+- **29.4, the OpenWA contract view.** Rows are the 118 `IWhatsAppEngine` methods; use it to see
   what a REST caller gets per engine. Source of truth: `src/engine/engine-capability-matrix.ts`
   (per-cell `evidence` strings cite the exact library `file:symbol` inspected).
 - **29.5 — the full engine inventory.** Rows are **every method the installed libraries expose**,
@@ -41,14 +41,14 @@ Two complementary views:
 ## 29.2 Adapter architecture
 
 OpenWA never calls a WhatsApp library directly from a controller. Every session owns one engine
-instance behind the neutral `IWhatsAppEngine` interface (117 methods +
+instance behind the neutral `IWhatsAppEngine` interface (118 methods +
 `EngineEventCallbacks`), and all modules go through it:
 
 ```mermaid
 flowchart LR
     subgraph OpenWA["OpenWA"]
         API["REST API controllers"] --> SVC["Modules / services"]
-        SVC --> IF["IWhatsAppEngine - 117 methods"]
+        SVC --> IF["IWhatsAppEngine - 118 methods"]
         IF --> WA["WhatsAppWebJsAdapter"]
         IF --> BA["BaileysAdapter"]
         SVC --> STORE["OpenWA-side stores"]
@@ -235,7 +235,7 @@ opens `if (!channel) return false;` before its try, so its `false` conflates _ch
 _WhatsApp refused_, and the adapter answers 403 for both. That distinction is ours to make in our own
 adapter and involves no library change.
 
-## 29.4 Full capability matrix: the OpenWA contract view (117 methods)
+## 29.4 Full capability matrix: the OpenWA contract view (118 methods)
 
 Legend recap: **✅** supported · **✅🔧ⁿ** supported via OpenWA patch `🔧ⁿ` (29.3) ·
 **❌ gap** adapter-gap · **❌ lib** library-limitation. The **OpenWA REST** column reads from the caller's side: ✅ works whatever engine the
@@ -302,6 +302,7 @@ can stop reaching the gateway until the session is restarted.
 | `unpinMessage`        | ✅              | ✅           | ✅              |
 | `getMessageReactions` | ❌ lib          | ✅           | ⚠️ wwjs only    |
 | `getMessageReceipts`  | ❌ lib          | ✅           | ⚠️ wwjs only    |
+| `findMessageMedia`    | ✅              | ✅           | ✅              |
 | `votePoll`            | ❌ lib          | ✅           | ⚠️ wwjs only    |
 | `clickButton`         | ✅              | ❌ lib       | ⚠️ Baileys only |
 
@@ -441,11 +442,11 @@ answers 501.
 | `rejectCall`          | ✅              | ❌ lib       | ⚠️ baileys only |
 | `createCallLink`      | ✅              | ✅           | ✅              |
 
-**Totals:** 117 methods → 234 adapter cells: **205 ✅, 29 ❌** (2 adapter-gaps, 27
-library-limitations, 0 uncertain) across 28 methods. From the REST caller's side: **91** methods
-work on any engine (89 fully supported + 2 store-backed status reads), **15** are Baileys-only,
+**Totals:** 118 methods → 236 adapter cells: **207 ✅, 29 ❌** (2 adapter-gaps, 27
+library-limitations, 0 uncertain) across 28 methods. From the REST caller's side: **92** methods
+work on any engine (90 fully supported + 2 store-backed status reads), **15** are Baileys-only,
 **10** are wwjs-only (the 2 store-backed rows excluded); `sendCatalog`, unavailable on both engines,
-is not exposed. Four of the 91 (`probeLiveness`, `getPhoneNumber`, `getPushName`, `checkNumberExists`) are ⚙️
+is not exposed. Four of the 92 (`probeLiveness`, `getPhoneNumber`, `getPushName`, `checkNumberExists`) are ⚙️
 internal and have no route.
 
 ## 29.5 Full engine method inventory — every library method, mapped to OpenWA
@@ -740,7 +741,7 @@ with zero OpenWA surface. Baileys-only; whatsapp-web.js has no community API at 
 
 | Library method                 | OpenWA exposure                                                                                                                                                                                                                                                          |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `getMessageById`               | ✅ `getMessageReceipts`                                                                                                                                                                                                                                                  |
+| `getMessageById`               | ✅ `getMessageReceipts`, `findMessageMedia`                                                                                                                                                                                                                              |
 | `getPinnedMessages`            | ❌ **not exposed**                                                                                                                                                                                                                                                       |
 | `getPollVotes`                 | ❌ **not exposed**                                                                                                                                                                                                                                                       |
 | `searchMessages`               | ❌ **not exposed**                                                                                                                                                                                                                                                       |
@@ -1604,22 +1605,29 @@ adapter boundary — none silently stubs.
   warning summary when download errors occur. At each `initialize()`, the adapter emits a
   structured `idb_backend_selected` log line reporting whether Chromium launched with
   `leveldb_stage`, `legacy_sqlite`, or `custom_args`.
+- **The file of an older message (`findMessageMedia`) is looked for in different places.** Both engines find the
+  message by its id, refuse a file declared over `MEDIA_DOWNLOAD_MAX_BYTES` before anything is downloaded, ask the
+  phone once to upload a file WhatsApp has dropped from its servers, and answer each outcome with an error of its own.
+  whatsapp-web.js asks WhatsApp Web through `Client.getMessageById`, which reads its database for a message that is not
+  loaded, so one of a history sync is found, and one beyond the 600 newest entries of its chat. Baileys reads the
+  session's message store, as every action on a message does: the newest `BAILEYS_MESSAGE_STORE_LIMIT` messages the
+  session received or sent. A message of a history sync never enters that store, so its file answers `404` there.
 
 ## 29.8 Snapshot summary
 
 Recomputed from `engine-capability-matrix.ts`, `upstream-surface.snapshot.json`, and a scan of the
 adapter sources — re-derive the same way when anything changes:
 
-- **117** interface methods → **234** adapter cells: **205 ✅** / **29 ❌** (2 adapter-gaps, 27
+- **118** interface methods → **236** adapter cells: **207 ✅** / **29 ❌** (2 adapter-gaps, 27
   library-limitations, 0 uncertain), spanning **28** methods.
-- Of the 205 ✅ cells, **7 wwjs cells carry an explicit patch dependency** (4 × 🔧² status send,
+- Of the 207 ✅ cells, **7 wwjs cells carry an explicit patch dependency** (4 × 🔧² status send,
   1 × 🔧³ channel link preview, 1 × 🔧⁴ ready-sync (`initialize`, which also needs 🔧¹⁸), 1 × 🔧¹⁸
   signed-out login page (`requestPairingCode`)) and no baileys cell does;
   neither column carries a column-wide patch, and four
   cross-cutting Baileys patches (🔧¹² pairing guards, 🔧¹⁵ status stanza ack, 🔧¹⁶ event buffer merges, 🔧²³ receipts)
   apply across sessions rather than to single interface rows.
-- REST caller's view: **91** engine-neutral (89 + 2 store-backed status reads), **15** Baileys-only,
-  **10** wwjs-only; `sendCatalog` (unavailable on both engines) is not exposed; four of the 91
+- REST caller's view: **92** engine-neutral (90 + 2 store-backed status reads), **15** Baileys-only,
+  **10** wwjs-only; `sendCatalog` (unavailable on both engines) is not exposed; four of the 92
   (`probeLiveness`, `getPhoneNumber`, `getPushName`, `checkNumberExists`) are ⚙️ internal and have no route.
 - Full engine inventory (29.5), split by the exposure legend rather than lumped: Baileys **181**
   socket methods — 47 wired into interface methods, 8 internal wiring, 38 plumbing, **88 ❌ not
