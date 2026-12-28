@@ -1181,6 +1181,8 @@ describe('fetching the file of one message', () => {
       await waiting(to, delivered(), () => closeSessionWrites(ds, SESSION));
 
       expect(await to.row()).toEqual(row);
+      // As the deletion ends: the message is kept no longer.
+      to.projector.forgetSession(SESSION);
     });
 
     it('clears the row when it comes deleted, and hands plugins no file of it', async () => {
