@@ -1062,6 +1062,167 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
     expect(await rowOf(before)).toMatchObject(written);
   });
 
+  // WhatsApp moved the chat to a lid since: the id of the message names it, while its row keeps the id it was stored
+  // under.
+  describe.each([
+    ['reported with its number', LID],
+    ['named with its number by the change alone', '777444@lid'],
+  ])('the changes of a message that goes by two ids, the lid %s', (_pair, lid) => {
+    const older = `true_${CHAT}_3EB0`;
+    const newer = `true_${lid}_3EB0`;
+    let handedOver: string[];
+
+    beforeEach(() => {
+      handedOver = [];
+      hookManager.register('test', 'message:persisted', ctx => {
+        const { waMessageId, type, body } = (ctx.data as { message: Message }).message;
+        handedOver.push(`${waMessageId === older ? 'older' : 'newer'}: ${type === 'revoked' ? 'deleted' : body}`);
+        return Promise.resolve({ continue: true });
+      });
+    });
+
+    const editOnPhone = (body: string): void =>
+      projector.applyMessageEditQueued(sessionId, {
+        messageId: newer,
+        chatId: lid,
+        from: '628222@c.us',
+        to: CHAT,
+        body,
+        fromMe: true,
+      } as never);
+    // As MessageService records a change through the API: under the id its caller named, then under the engine's.
+    const editThroughApi = async (named: string, body: string): Promise<void> => {
+      const source = { kind: 'edit', chatId: lid, callerChatId: CHAT, fromMe: true } as const;
+      await projector.recordOutboundMessageEdit(sessionId, named, body, source);
+      if (named !== newer) await projector.recordOutboundMessageEdit(sessionId, newer, body, source);
+    };
+    const deleteThroughApi = async (named: string): Promise<void> => {
+      const source = { kind: 'revoke', chatId: lid, callerChatId: CHAT } as const;
+      await projector.recordRevoke(sessionId, named, source);
+      if (named !== newer) await projector.recordRevoke(sessionId, newer, source);
+    };
+    const storeUnder = (id: string): Promise<void> => storeRow(id, id === older ? CHAT : lid, true);
+
+    it.each([
+      ['older', 'once the database answers', older, false],
+      ['older', 'while it is still out', older, true],
+      ['newer', 'once the database answers', newer, false],
+      ['newer', 'while it is still out', newer, true],
+    ])(
+      'keeps the text of the latest edit, the row under the %s id and the edit made %s',
+      async (_row, _when, stored, stillOut) => {
+        await storeUnder(stored);
+        outage = 'on';
+        await editThroughApi(older, 'first edit');
+        if (!stillOut) outage = 'off';
+        editOnPhone('second edit');
+        await settle();
+        await recover();
+
+        expect(await rowOf(stored)).toMatchObject({ body: 'second edit' });
+        expect(await outboxOf(stored)).toEqual([{ state: 'pending', body: 'second edit' }]);
+        expect(handedOver).toEqual([`${stored === older ? 'older' : 'newer'}: second edit`]);
+      },
+    );
+
+    // A transaction PostgreSQL aborts on a deadlock is tried again at the next pass, after what is kept behind it.
+    it('keeps the text of the latest edit when the one kept before it is aborted on a deadlock', async () => {
+      await storeUnder(older);
+      outage = 'on';
+      await editThroughApi(older, 'first edit');
+      editOnPhone('second edit');
+      await settle();
+      jest
+        .spyOn(ds.getRepository(Message), 'update')
+        .mockRejectedValueOnce(Object.assign(new Error('deadlock detected'), { code: '40P01' }));
+      await recover();
+      await recover();
+
+      expect(await rowOf(older)).toMatchObject({ body: 'second edit' });
+      expect(await outboxOf(older)).toEqual([{ state: 'pending', body: 'second edit' }]);
+    });
+
+    it('has an edit wait for the write of the one kept before it', async () => {
+      await storeUnder(older);
+      outage = 'on';
+      await projector.recordOutboundMessageEdit(sessionId, older, 'first edit', {
+        kind: 'edit',
+        chatId: lid,
+        callerChatId: CHAT,
+        fromMe: true,
+      });
+      outage = 'off';
+      const rows = ds.getRepository(Message);
+      const update = rows.update.bind(rows);
+      let goOn!: () => void;
+      const held = new Promise<void>(resolve => (goOn = resolve));
+      jest.spyOn(rows, 'update').mockImplementationOnce(async (...args) => {
+        await held;
+        return update(...args);
+      });
+      const pass = projector.retryParkedChanges();
+      await settle();
+      editOnPhone('second edit');
+      await settle();
+      goOn();
+      await pass;
+      await settle();
+
+      expect(await rowOf(older)).toMatchObject({ body: 'second edit' });
+      expect(await outboxOf(older)).toEqual([{ state: 'pending', body: 'second edit' }]);
+    });
+
+    it('writes the latest edit to each row of a message stored under both ids', async () => {
+      await storeUnder(older);
+      await storeUnder(newer);
+      outage = 'on';
+      const source = { kind: 'edit', chatId: lid, callerChatId: CHAT, fromMe: true } as const;
+      await projector.recordOutboundMessageEdit(sessionId, older, 'edited text', source);
+      outage = 'off';
+      await projector.recordOutboundMessageEdit(sessionId, newer, 'edited text', source);
+      await recover();
+
+      expect(await rowOf(older)).toMatchObject({ body: 'edited text' });
+      expect(await rowOf(newer)).toMatchObject({ body: 'edited text' });
+      expect(handedOver.sort()).toEqual(['newer: edited text', 'older: edited text']);
+    });
+
+    it('lets go of an edit kept under the older id once a delete through the API by the newer one landed', async () => {
+      await storeUnder(older);
+      outage = 'on';
+      await projector.recordOutboundMessageEdit(sessionId, older, 'edited text', {
+        kind: 'edit',
+        chatId: lid,
+        callerChatId: CHAT,
+        fromMe: true,
+      });
+      expect(heldOnThisNode(older)).toBe(true);
+      outage = 'off';
+      await deleteThroughApi(newer);
+
+      expect([...projector.recoveryQueue().records('change')]).toEqual([]);
+      expect(heldOnThisNode(older)).toBe(false);
+      expect(await rowOf(older)).toMatchObject({ type: 'revoked', body: '' });
+      expect(handedOver).toEqual(['older: deleted']);
+    });
+  });
+
+  it('keeps the latest reaction to a message that goes by two ids', async () => {
+    const older = `true_${CHAT}_3EB0`;
+    await storeRow(older, CHAT, true);
+    const react = (messageId: string, chatId: string, reaction: string): void =>
+      projector.applyReactionQueued(sessionId, { messageId, chatId, senderId: '628222@c.us', reaction });
+    outage = 'on';
+    react(older, CHAT, 'first');
+    await settle();
+    outage = 'off';
+    react(`true_${LID}_3EB0`, LID, 'second');
+    await settle();
+    await recover();
+
+    expect((await rowOf(older))?.metadata).toEqual({ reactions: { '628222@c.us': 'second' } });
+  });
+
   describe('an ack the database refused', () => {
     // The change records the queue keeps for a message, under its key and the index of its claim.
     const keptChangesOf = (id: string) =>

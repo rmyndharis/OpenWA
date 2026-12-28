@@ -1,5 +1,11 @@
 import { MessageDirection, type MessageEngineRef } from '../message/entities/message.entity';
-import { isChannelJid, parseWaId } from '../../engine/identity/wa-id';
+import {
+  SERIALIZED_MESSAGE_ID,
+  isChannelJid,
+  messageIdInChat,
+  parseWaId,
+  toNeutralJid,
+} from '../../engine/identity/wa-id';
 import { type ContactDirectory, resolveJidCandidates } from '../../engine/identity/jid-candidates';
 
 /** What a stored row says about whose message it is and where it lives. */
@@ -95,6 +101,24 @@ export async function storedSpellings(jid: string, directory?: ContactDirectory)
     if (parsed.kind === 'lid') ids.add(`${parsed.userPart}@hosted.lid`);
   }
   return [...ids];
+}
+
+/**
+ * The ids a message a change names can be stored under, its own first. A whatsapp-web.js id names the chat, and when
+ * WhatsApp moved a person's chat from the phone number to the lid, WhatsApp Web renamed it in the ids of the messages
+ * too, while a row keeps the one it was stored under: the id is also taken in the chats the change names and under
+ * the number known for the lid. An id that names no person's chat is the only one, with nothing looked up.
+ */
+export async function storedMessageIds(
+  waMessageId: string,
+  source?: MutationSource,
+  resolveLid?: (jid: string) => Promise<string | null>,
+): Promise<string[]> {
+  if (!source) return [waMessageId];
+  const chat = SERIALIZED_MESSAGE_ID.exec(waMessageId)?.[2];
+  const phone = chat?.endsWith('@lid') ? await resolveLid?.(chat) : null;
+  const chats = [source.chatId, source.callerChatId, phone && `${phone}@c.us`];
+  return [...new Set([waMessageId, ...chats.map(id => messageIdInChat(waMessageId, toNeutralJid(id ?? '')))])];
 }
 
 /**

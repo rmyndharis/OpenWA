@@ -10,6 +10,7 @@ import {
   messageIdByAuthor,
   earlierChatOf,
   messageIdInChat,
+  messageIdWithoutChat,
   parseWaId,
   phoneDigits,
   rememberChatOfPage,
@@ -385,6 +386,33 @@ describe('wa-id', () => {
         'false_628111222@c.us_A_B_C',
       ]) {
         expect(messageIdInChat(id, '148000111@lid')).toBe(id);
+      }
+    });
+  });
+
+  describe('messageIdWithoutChat', () => {
+    it('is the same for the id that names the phone number of a chat and the one that names its lid', () => {
+      const id = messageIdWithoutChat('true_628111222@c.us_3EB0AA');
+      expect(messageIdWithoutChat('true_148000111@lid_3EB0AA')).toBe(id);
+      for (const other of [
+        'false_148000111@lid_3EB0AA',
+        'true_148000111@lid_3EB0AB',
+        'true_148000111@lid_3EB0AA_out',
+        '3EB0AA',
+      ]) {
+        expect(messageIdWithoutChat(other)).not.toBe(id);
+      }
+    });
+
+    it('leaves an id that names no chat of a person as it is', () => {
+      for (const id of [
+        '3EB0AA',
+        'true_120363000111@g.us_3EB0AA_628111222@c.us',
+        'true_120363111222@newsletter_3EB0AA',
+        'true_status@broadcast_3EB0AA',
+        '',
+      ]) {
+        expect(messageIdWithoutChat(id)).toBe(id);
       }
     });
   });

@@ -336,6 +336,16 @@ export function earlierChatOf(messageId: string, from?: string, to?: string): st
   return messageIdInChat(messageId, end) === messageId ? undefined : end;
 }
 
+/**
+ * A message id less the person's chat it names, which both ids of one message share (see {@link messageIdInChat}). It
+ * groups ids and proves nothing: the copies of a broadcast list share it too, each in the chat of its recipient. Any
+ * other id is its own.
+ */
+export function messageIdWithoutChat(messageId: string): string {
+  const parts = SERIALIZED_MESSAGE_ID.exec(messageId);
+  return parts && isIndividualWid(parts[2]) ? `${parts[1]}__${parts[3]}` : messageId;
+}
+
 /** An id that names a person exactly as an engine writes it: digits, an optional device, a person's domain. */
 const PERSON_WID = /^\d{5,}(?::\d+)?@(?:c\.us|s\.whatsapp\.net|lid|hosted|hosted\.lid)$/;
 

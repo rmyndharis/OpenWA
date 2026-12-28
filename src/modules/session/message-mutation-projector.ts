@@ -8,17 +8,15 @@ import { EventsGateway } from '../events/events.gateway';
 import { WebhookService } from '../webhook/webhook.service';
 import { ReactionEvent, EditedMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import { updateMessageMetadata } from '../message/message-metadata';
-import { type MutationSource, type StoredMessageRef, storedSpellings } from './message-mutation-guard';
+import {
+  type MutationSource,
+  type StoredMessageRef,
+  storedMessageIds,
+  storedSpellings,
+} from './message-mutation-guard';
 import type { ContactDirectory } from '../../engine/identity/jid-candidates';
 import type { LidRowVetoes } from '../../engine/identity/lid-mapping-store.service';
-import {
-  SERIALIZED_MESSAGE_ID,
-  earlierChatOf,
-  isChannelJid,
-  messageIdInChat,
-  parseWaId,
-  toNeutralJid,
-} from '../../engine/identity/wa-id';
+import { earlierChatOf, isChannelJid, messageIdWithoutChat, parseWaId } from '../../engine/identity/wa-id';
 import { judgeStoredRow, outboxPayloadPredicate, revokeSourceFor } from './message-row-judgement';
 import type { ChangeSlots, EditSlot, OwnRow } from './message-change-park';
 import type { SessionOwnershipService } from './session-ownership.service';
@@ -246,9 +244,13 @@ export class MessageMutationProjector {
     );
   }
 
-  /** Queue a message-scoped mutation. A failed operation is isolated so later events still run. */
+  /**
+   * Queue a message-scoped mutation. A failed operation is isolated so later events still run. The two ids one message
+   * can go by ({@link storedMessageIds}) share one turn, as their changes write one row: work in the turn of a message
+   * must not wait for a turn under either.
+   */
   enqueueMessageMutation(id: string, messageId: string, work: () => Promise<void>): void {
-    this.messageMutations.enqueue(`${id}:${messageId}`, work);
+    this.messageMutations.enqueue(`${id}:${messageIdWithoutChat(messageId)}`, work);
   }
 
   /** Run `work` in the message's turn among its queued changes, and settle with what it answers. */
@@ -267,18 +269,9 @@ export class MessageMutationProjector {
     return (await this.storedRowVerdict(sessionId, waMessageId, source)).reason;
   }
 
-  /**
-   * The ids a message a change names can be stored under, its own first. A whatsapp-web.js id names the chat, and when
-   * WhatsApp moved a person's chat from the phone number to the lid, WhatsApp Web renamed it in the ids of the messages
-   * too, while a row keeps the one it was stored under: the id is also taken in the chats the change names and under
-   * the number known for the lid. An id that names no person's chat is the only one, with nothing looked up.
-   */
-  async idsOf(waMessageId: string, source?: MutationSource): Promise<string[]> {
-    if (!source) return [waMessageId];
-    const chat = SERIALIZED_MESSAGE_ID.exec(waMessageId)?.[2];
-    const phone = chat?.endsWith('@lid') ? await this.resolveLid?.(chat) : null;
-    const chats = [source.chatId, source.callerChatId, phone && `${phone}@c.us`];
-    return [...new Set([waMessageId, ...chats.map(id => messageIdInChat(waMessageId, toNeutralJid(id ?? '')))])];
+  /** The ids a message a change names can be stored under, its own first (see {@link storedMessageIds}). */
+  idsOf(waMessageId: string, source?: MutationSource): Promise<string[]> {
+    return storedMessageIds(waMessageId, source, this.resolveLid);
   }
 
   /**

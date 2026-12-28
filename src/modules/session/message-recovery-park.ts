@@ -15,7 +15,7 @@ import { LoggerService } from '../../common/services/logger.service';
 import { isUniqueViolation } from '../../common/utils/db-errors';
 import { ackStatusTransitionFrom } from '../message/message-status.util';
 import { handsBackInbound } from '../../engine/interfaces/inbound-redelivery';
-import { userPart } from '../../engine/identity/wa-id';
+import { messageIdWithoutChat, userPart } from '../../engine/identity/wa-id';
 import { IncomingMessage, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 import {
   ParkedChange,
@@ -46,7 +46,7 @@ import {
   type KeptInboundSteps,
   type ReceivedRowSteps,
 } from './received-row';
-import { mutationTargetsForeignRowPersisted, type MutationSource } from './message-mutation-guard';
+import { mutationTargetsForeignRowPersisted, storedMessageIds, type MutationSource } from './message-mutation-guard';
 import { revokeSourceFor } from './message-row-judgement';
 import type { StoredRowVerdict } from './message-mutation-projector';
 import { StatusInboundProjector } from './status-inbound-projector';
@@ -99,8 +99,9 @@ export class MessageRecoveryPark {
   private readonly parkedFor = new Map<string, ParkedChange[]>();
   // The changes of each message being parked now: they hold its deliveries as kept ones do until their records are final.
   private readonly parking = new Map<string, ChangeSlots[]>();
-  // Serializes keepChange and settleParked per message so concurrent callers (such as off-chain acks and on-chain
-  // revokes) cannot interleave across claimsAgree awaits and mix slots into one ParkedChange.
+  // Serializes keepChange and settleParked per message, whichever of its ids they name, so concurrent callers (such as
+  // off-chain acks and on-chain revokes) cannot interleave across claimsAgree awaits and mix slots into one
+  // ParkedChange.
   private readonly parkChains = new Map<string, Promise<void>>();
   private parkSeq = 0;
 
@@ -659,7 +660,7 @@ export class MessageRecoveryPark {
 
   /** Serialize park mutations for one message across async claim checks so revoke and content slots never mix. */
   private serializePark(sessionId: string, waMessageId: string, work: () => Promise<void>): Promise<void> {
-    const chainKey = `${sessionId}\u0000${waMessageId}`;
+    const chainKey = `${sessionId}\u0000${messageIdWithoutChat(waMessageId)}`;
     const prior = this.parkChains.get(chainKey) ?? Promise.resolve();
     const run = prior.catch(() => undefined).then(work);
     const tail = run.catch(() => undefined);
@@ -799,6 +800,7 @@ export class MessageRecoveryPark {
     if (records.length) this.parkedFor.set(key, records);
     else this.parkedFor.delete(key);
     for (const record of parked) this.recovery.park(record.key, record);
+    await this.supersedeElsewhere(sessionId, waMessageId, slots);
   }
 
   /** A change the journal kept across a restart, back among the message's records and holding its deliveries. */
@@ -818,11 +820,13 @@ export class MessageRecoveryPark {
     return record;
   }
 
+  private readonly resolveLid = (jid: string): Promise<string | null> =>
+    this.lidMappingStore?.findPhoneForLid(jid) ?? Promise.resolve(null);
+
   /** Whether a change claimed by `by` agrees with one kept under `kept`: no claim, or one the rule does not prove foreign. */
   private async claimsAgree(kept: MutationSource | undefined, by: MutationSource | undefined): Promise<boolean> {
     if (!kept || !by) return true;
-    const resolveLid = this.lidMappingStore ? (jid: string) => this.lidMappingStore!.findPhoneForLid(jid) : undefined;
-    return (await mutationTargetsForeignRowPersisted(refOfSource(kept), by, resolveLid)) === null;
+    return (await mutationTargetsForeignRowPersisted(refOfSource(kept), by, this.resolveLid)) === null;
   }
 
   /** Make room for one more change of a kind whose claim agrees with none kept: the oldest past the bound is lost. */
@@ -868,26 +872,49 @@ export class MessageRecoveryPark {
    * agrees with it, so a change of another chat neither applies nor cancels a kept one. A kept revoke stays.
    */
   async settleParked(sessionId: string, waMessageId: string, landed: ChangeSlots): Promise<void> {
-    const key = `${sessionId}:${waMessageId}`;
-    const chainKey = `${sessionId}\u0000${waMessageId}`;
-    if (!this.parkedFor.get(key)?.length && !this.parking.has(key) && !this.parkChains.has(chainKey)) return;
+    // With nothing kept on this node, as nearly always, the ids of the message are not looked up.
+    if (!this.parkedFor.size && !this.parking.size && !this.parkChains.size) return;
     await this.serializePark(sessionId, waMessageId, async () => {
-      const records = this.parkedFor.get(key);
-      if (!records?.length) return;
-      await this.supersedeKept(records, landed);
-      this.holdCopies(sessionId, waMessageId);
+      const records = this.parkedFor.get(`${sessionId}:${waMessageId}`);
+      if (records?.length) {
+        await this.supersedeKept(records, landed);
+        this.holdCopies(sessionId, waMessageId);
+      }
+      await this.supersedeElsewhere(sessionId, waMessageId, landed);
     });
   }
 
-  /** Let go of what `landed` supersedes in `records` (see settleParked); a record left empty leaves the queue. */
-  private async supersedeKept(records: ParkedChange[], landed: ChangeSlots): Promise<void> {
+  /**
+   * What a change that landed, or is kept now, supersedes under the other ids of its message (see storedMessageIds):
+   * tried after it, the older change would win. A revoke lets go of it. An edit or a reaction hands it what it says
+   * instead, as a message can have a row under each id.
+   */
+  private async supersedeElsewhere(sessionId: string, waMessageId: string, by: ChangeSlots): Promise<void> {
+    const [reaction] = by.reactions?.values() ?? [];
+    const claim = by.revoke ? (by.revoke.judge ?? by.revoke.source) : (by.edit ?? reaction)?.judge;
+    for (const id of (await storedMessageIds(waMessageId, claim, this.resolveLid)).slice(1)) {
+      const records = this.parkedFor.get(`${sessionId}:${id}`);
+      if (!records?.length) continue;
+      await this.supersedeKept(records, by, !by.revoke);
+      this.holdCopies(sessionId, id);
+    }
+  }
+
+  /**
+   * Let go of what `landed` supersedes in `records` (see settleParked), or with `handOver` put what it says in its
+   * place (see supersedeElsewhere); a record left empty leaves the queue.
+   */
+  private async supersedeKept(records: ParkedChange[], landed: ChangeSlots, handOver = false): Promise<void> {
     const by = landed.revoke?.judge ?? landed.revoke?.source ?? landed.edit?.judge;
     for (const record of [...records]) {
       if (!records.includes(record)) continue;
       const kept = record.slots;
       if ((landed.edit || landed.revoke) && kept.edit && (await this.claimsAgree(kept.edit.judge, by))) {
         if (!records.includes(record)) continue;
-        delete kept.edit;
+        // Its copies and its row are owed the newer text, whatever it wrote of its own.
+        if (handOver)
+          kept.edit = { ...kept.edit, body: landed.edit?.body, outboxSettled: undefined, textChanged: undefined };
+        else delete kept.edit;
       }
       for (const [sender, reaction] of [...(kept.reactions ?? [])]) {
         const landedReaction = landed.reactions?.get(sender);
@@ -896,7 +923,8 @@ export class MessageRecoveryPark {
           (await this.claimsAgree(reaction.judge, landedReaction?.judge ?? by))
         ) {
           if (!records.includes(record)) break;
-          kept.reactions?.delete(sender);
+          if (handOver && landedReaction) kept.reactions?.set(sender, { ...reaction, value: landedReaction.value });
+          else kept.reactions?.delete(sender);
         }
       }
       if (!records.includes(record)) continue;
