@@ -905,20 +905,25 @@ export class MessageService implements PluginMessagePort {
         filename: file.filename ?? known?.filename,
         data: file.data,
       };
-      const { id, mediaPath } = row;
       // Into the row as it is by now, so a reaction or an edit that landed meanwhile stays, and never into one that was
       // deleted, or that its live delivery has archived since.
-      const metadata = await writes.write(() =>
-        updateMessageMetadata(this.messageRepository, { id, mediaPath: mediaPath ?? IsNull() }, current => ({
-          ...current,
-          media,
-        })),
-      );
+      const writeTo = ({ id, mediaPath }: Message) =>
+        writes.write(() =>
+          updateMessageMetadata(this.messageRepository, { id, mediaPath: mediaPath ?? IsNull() }, current => ({
+            ...current,
+            media,
+          })),
+        );
+      let metadata = await writeTo(row);
       if (!metadata) {
         const arrived = await this.describeStoredMedia(sessionId, chatIds, messageId);
         if (arrived) return arrived;
-        throw notFound();
+        // The purge of the archive clears a pointer to a file that is gone.
+        row = await findRow(chatIds);
+        metadata = row && (await writeTo(row));
+        if (!row || !metadata) throw notFound();
       }
+      const { id, mediaPath } = row;
       if (mediaPath) {
         // The file it names is gone, or it would have been served above.
         await writes.write(() =>

@@ -837,6 +837,26 @@ describe('fetching the file of one message', () => {
       expect(to.files.get(row!.mediaPath!)).toEqual(BYTES);
     });
 
+    it('is no obstacle when the purge clears it while the file is downloaded', async () => {
+      const to = mediaFetch(ds, { ...ARCHIVE, 'chatMedia.ttlDays': 30 });
+      await to.store({
+        createdAt: daysAgo(31),
+        mediaPath: 'chat-media/gone.jpg',
+        mediaMimetype: 'image/jpeg',
+        // As MESSAGE_INLINE_MEDIA=archive left it, before it was set back.
+        metadata: { media: { mimetype: 'image/jpeg', filename: 'photo.jpg', omitted: true, archived: true } },
+      });
+      to.download.mockImplementation(async () => {
+        await to.archive.purgeExpired(Date.now());
+        expect(await to.row()).toMatchObject({ mediaPath: null });
+        return FILE;
+      });
+
+      await expect(to.fetch()).resolves.toMatchObject({ filename: 'photo.jpg', fetched: true });
+      expect(await to.served()).toEqual(BYTES);
+      expect(mediaOf(await to.row())).toEqual({ mimetype: 'image/jpeg', filename: 'photo.jpg', data: FILE.data });
+    });
+
     it('is cleared where the row keeps the file', async () => {
       const to = mediaFetch(ds);
       await to.store({ mediaPath: 'chat-media/gone.jpg', mediaMimetype: 'image/jpeg' });
