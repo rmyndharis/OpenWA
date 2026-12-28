@@ -980,24 +980,31 @@ test('a failed groups read is reported, not shown as "no groups found"', async (
   assert.equal(rtl.screen.queryByText('No groups found') === null, true);
 });
 
-test('Send stays disabled while a batch cancel is in flight, so its answer cannot land on a newer batch', async () => {
+test('a batch cancel answered after a newer batch was sent changes only its own batch', async () => {
   const progress = { total: 1, sent: 0, failed: 0, pending: 1, cancelled: 0 };
   let answerCancel: (response: Response) => void = () => {};
-  globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+  const sent: string[] = [];
+  const cancelled: string[] = [];
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (url.endsWith('/sessions')) {
       return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
     }
     if (url.endsWith('/messages/send-bulk')) {
-      return Promise.resolve(jsonResponse({ batchId: 'b1', status: 'pending', totalMessages: 1 }, 202));
+      const { batchId } = JSON.parse(String(init?.body)) as { batchId: string };
+      sent.push(batchId);
+      return Promise.resolve(jsonResponse({ batchId, status: 'pending', totalMessages: 1 }, 202));
     }
-    if (url.endsWith('/messages/batch/b1/cancel')) {
+    if (url.endsWith('/cancel')) {
+      cancelled.push(url.split('/').at(-2)!);
       return new Promise<Response>(resolve => {
         answerCancel = resolve;
       });
     }
-    if (url.endsWith('/messages/batch/b1')) {
-      return Promise.resolve(jsonResponse({ batchId: 'b1', status: 'processing', progress, results: [] }));
+    if (url.includes('/messages/batch/')) {
+      return Promise.resolve(
+        jsonResponse({ batchId: url.split('/').pop(), status: 'processing', progress, results: [] }),
+      );
     }
     return Promise.resolve(jsonResponse([]));
   }) as typeof fetch;
@@ -1009,19 +1016,21 @@ test('Send stays disabled while a batch cancel is in flight, so its answer canno
   rtl.fireEvent.click(await rtl.screen.findByRole('button', { name: 'Cancel Batch' }));
   await rtl.screen.findByRole('button', { name: 'Cancelling...' });
 
-  assert.equal(sendButton().disabled, true, 'a new batch could start while the cancel was unanswered');
+  type(container, '#mt-11', '15550000002');
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByRole('button', { name: 'Cancel Batch' });
+  const badges = () =>
+    Array.from(container.querySelectorAll('.batch-status-row .batch-badge'), badge => badge.textContent);
+  assert.deepEqual(badges(), ['Pending', 'Pending']);
+
   await rtl.act(async () => {
     answerCancel(
-      jsonResponse({
-        batchId: 'b1',
-        status: 'cancelled',
-        progress: { ...progress, pending: 0, cancelled: 1 },
-        results: [],
-      }),
+      jsonResponse({ batchId: sent[0], status: 'cancelled', progress: { ...progress, pending: 0, cancelled: 1 } }),
     );
     await new Promise(resolve => setTimeout(resolve, 20));
   });
-  assert.equal(sendButton().disabled, false);
+  assert.deepEqual(badges(), ['Pending', 'Cancelled']);
+  assert.deepEqual(cancelled, [sent[0]]);
 });
 
 for (const mode of ['text', 'forward'] as const) {

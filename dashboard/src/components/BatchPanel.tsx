@@ -1,0 +1,227 @@
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Copy } from 'lucide-react';
+import { messageApi, type BatchMessageResult, type BatchStatus, type BatchStatusResponse } from '../services/api';
+import { copyToClipboard } from '../utils/clipboard';
+
+// Batch statuses that stop the progress polling (mirrors the backend BatchStatus enum).
+const TERMINAL_BATCH_STATUSES: readonly BatchStatus[] = ['completed', 'cancelled', 'failed'];
+
+// A cancel does not take back the message that is on its way, and only a later read tells how it ended. At one read
+// every 2 s these go on past the 180 s that a send on whatsapp-web.js may take by default.
+const READS_AFTER_CANCEL = 100;
+
+// A row of the results table: what the gateway reports for a recipient, 'notSent' for one a stopped batch left out, or
+// 'uncertain' for the one a batch was at when it was cut off.
+type BatchRow = Omit<BatchMessageResult, 'status'> & {
+  status: BatchMessageResult['status'] | 'notSent' | 'uncertain';
+};
+
+/** A batch as it was sent, since the form may be edited while it runs. */
+export interface SentBatch {
+  batchId: string;
+  sessionId: string;
+  /** In the order they were sent in. */
+  recipients: string[];
+  /** How many the gateway accepted: one chat written in two ways is sent to once. */
+  total: number;
+  stopOnError: boolean;
+}
+
+interface BatchPanelProps {
+  batch: SentBatch;
+  /** Whether the key may read messages; without that a batch shows its Cancel alone. */
+  canRead: boolean;
+  readEveryMs: number;
+  /** The batch has ended, or there is nothing left of it to follow or cancel. */
+  onEnd: (batchId: string) => void;
+}
+
+/** One bulk batch: its progress, the result for every recipient, and its cancel. */
+export function BatchPanel({ batch, canRead, readEveryMs, onEnd }: BatchPanelProps) {
+  const { t } = useTranslation();
+  const labelId = useId();
+  const { batchId, sessionId, recipients, stopOnError } = batch;
+  const [status, setStatus] = useState<BatchStatusResponse>({
+    batchId,
+    status: 'pending',
+    progress: { total: batch.total, sent: 0, failed: 0, pending: batch.total, cancelled: 0 },
+    results: [],
+  });
+  const [readsDone, setReadsDone] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const cancellingRef = useRef(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copyOutcome, setCopyOutcome] = useState<'copied' | 'failed' | null>(null);
+
+  const show = useCallback(
+    (answer: Partial<BatchStatusResponse> & { status: BatchStatus }) => {
+      setStatus(prev => ({ ...prev, ...answer }));
+      if (TERMINAL_BATCH_STATUSES.includes(answer.status)) onEnd(batchId);
+    },
+    [batchId, onEnd],
+  );
+
+  // A cancel suspends the reads, and one that was under way by then is dropped: it holds the batch as it was before.
+  // A layout effect, so that the reads stop and start together with what is on screen.
+  useLayoutEffect(() => {
+    if (!canRead || readsDone || cancelling) return;
+    let stopped = false;
+    let inFlight = false;
+    let readsLeft = READS_AFTER_CANCEL;
+    const timer = setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const answer = await messageApi.getBatchStatus(sessionId, batchId);
+        if (stopped) return;
+        show(answer);
+        const awaitsLastResult = answer.status === 'cancelled' && readsLeft-- > 0;
+        if (TERMINAL_BATCH_STATUSES.includes(answer.status) && !awaitsLastResult) setReadsDone(true);
+      } catch (err) {
+        if (stopped) return;
+        // A 404 (the batch or its session was deleted) or 403 (the key lost access) is permanent: stop
+        // and say so. A transient failure (network blip, backend restart, 5xx, 408, 429) must not kill
+        // progress tracking.
+        const { status: code, message } = err as Error & { status?: number };
+        if (code !== 404 && code !== 403) return;
+        setReadsDone(true);
+        setError(message);
+        if (code === 404) onEnd(batchId);
+      } finally {
+        inFlight = false;
+      }
+    }, readEveryMs);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [canRead, readsDone, cancelling, readEveryMs, sessionId, batchId, show, onEnd]);
+
+  const cancel = async () => {
+    if (cancellingRef.current) return;
+    cancellingRef.current = true;
+    setCancelling(true);
+    setError(null);
+    try {
+      show(await messageApi.cancelBatch(sessionId, batchId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('messageTester.sendFailed'));
+      // It had ended already, it is gone, or this key may not cancel it.
+      if ([400, 403, 404].includes((err as { status?: number }).status ?? 0)) onEnd(batchId);
+    } finally {
+      cancellingRef.current = false;
+      setCancelling(false);
+    }
+  };
+
+  const { results, progress } = status;
+  const ended = TERMINAL_BATCH_STATUSES.includes(status.status);
+  const percent =
+    progress.total > 0
+      ? Math.round(((progress.sent + progress.failed + progress.cancelled) / progress.total) * 100)
+      : 0;
+  // A batch that failed with recipients left, and not at the error it was to stop at, was cut off (by a restart, say).
+  // The gateway cannot tell whether the message it was at by then went out.
+  const cutOff = status.status === 'failed' && progress.pending > 0 && !(stopOnError && progress.failed > 0);
+  const rows: BatchRow[] = [];
+  if (results.length > 0 || ended) {
+    rows.push(...results);
+    // The gateway reports whom it has tried, in the order of the batch, so the rest of the list still waits or, once
+    // the batch has ended, gets nothing. A batch it made shorter (one chat written in two ways is sent to once) does
+    // not line up with the list, so its rest is only counted. A result is stored before it is counted, while a cancel
+    // answers the newest counts without results: the further of the two says how many were tried.
+    if (progress.total === recipients.length) {
+      const rest = !ended ? 'pending' : status.status === 'cancelled' ? 'cancelled' : 'notSent';
+      const tried = Math.max(results.length, progress.sent + progress.failed);
+      rows.push(
+        ...recipients
+          .slice(tried)
+          .map((chatId, i) => ({ chatId, status: cutOff && i === 0 ? 'uncertain' : rest }) as const),
+      );
+    }
+  }
+  const failedRecipients = rows.filter(row => row.status === 'failed').map(row => row.chatId);
+  const copyFailedRecipients = async () => {
+    setCopyOutcome((await copyToClipboard(failedRecipients.join('\n'))) ? 'copied' : 'failed');
+    setTimeout(() => setCopyOutcome(null), 2000);
+  };
+
+  return (
+    <div className="batch-status" role="group" aria-labelledby={labelId}>
+      <div className="detail-row" id={labelId}>
+        <span className="detail-label">{t('messageTester.response.batchId')}</span>
+        <span className="detail-value mono">{batchId}</span>
+      </div>
+      <div className="batch-status-row">
+        <span className={`batch-badge ${status.status}`}>{t(`messageTester.batch.status.${status.status}`)}</span>
+        {!ended && (
+          <button type="button" className="batch-cancel-btn" onClick={cancel} disabled={cancelling}>
+            {cancelling ? t('messageTester.batch.cancelling') : t('messageTester.batch.cancel')}
+          </button>
+        )}
+      </div>
+      {canRead ? (
+        <>
+          <div className="batch-progress-bar">
+            <div className="batch-progress-fill" style={{ width: `${percent}%` }} />
+          </div>
+          <div className="batch-progress-line">
+            {t(ended ? 'messageTester.batch.progressEnded' : 'messageTester.batch.progress', {
+              sent: progress.sent,
+              failed: progress.failed,
+              pending: progress.pending,
+              notSent: progress.pending + progress.cancelled - (cutOff ? 1 : 0),
+              total: progress.total,
+            })}
+          </div>
+          {rows.length > 0 && (
+            <div className="batch-results" tabIndex={0} role="region" aria-label={t('messageTester.batch.results')}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>{t('messageTester.batch.recipient')}</th>
+                    <th>{t('common.status')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row, index) => (
+                    <tr key={index}>
+                      <td>
+                        <code>{row.chatId}</code>
+                      </td>
+                      <td>
+                        {row.status === 'uncertain' ? (
+                          <span className="batch-row-uncertain">{t('messageTester.sendUncertain')}</span>
+                        ) : (
+                          <span className={`batch-badge ${row.status}`}>
+                            {t(`messageTester.batch.status.${row.status}`)}
+                          </span>
+                        )}
+                        {row.sentAt && <bdi>{new Date(row.sentAt).toLocaleTimeString()}</bdi>}
+                        {row.error && <span className="batch-row-error">{row.error.message}</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {failedRecipients.length > 0 && (
+            <button type="button" className="browse-btn" onClick={copyFailedRecipients}>
+              <Copy size={14} />
+              {copyOutcome === 'copied'
+                ? t('numberChecker.result.copied')
+                : copyOutcome === 'failed'
+                  ? t('common.copyFailed')
+                  : t('messageTester.batch.copyFailedRecipients')}
+            </button>
+          )}
+        </>
+      ) : (
+        <div className="batch-progress-line">{t('messageTester.batch.progressUnavailable')}</div>
+      )}
+      {error && <div className="batch-error">{error}</div>}
+    </div>
+  );
+}

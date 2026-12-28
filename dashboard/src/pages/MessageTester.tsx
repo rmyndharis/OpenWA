@@ -1,15 +1,7 @@
-import { Fragment, useState, useEffect, useMemo, useRef, type ChangeEvent } from 'react';
+import { Fragment, useCallback, useState, useEffect, useMemo, useRef, type ChangeEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Send, CheckCircle, XCircle, Loader2, Upload, X, Plus, AlertCircle, Copy } from 'lucide-react';
-import {
-  messageApi,
-  contactApi,
-  type SendMediaPayload,
-  type MessageResponse,
-  type BatchMessageResult,
-  type BatchStatus,
-  type BatchStatusResponse,
-} from '../services/api';
+import { Send, CheckCircle, XCircle, Loader2, Upload, X, Plus, AlertCircle } from 'lucide-react';
+import { messageApi, contactApi, type SendMediaPayload, type MessageResponse } from '../services/api';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useDeniedPermissions, useRole } from '../hooks/useRole';
 import { useSessionsQuery, useSessionGroupsQuery, useTemplatesQuery } from '../hooks/queries';
@@ -30,11 +22,11 @@ import {
 } from '../utils/bulkMedia';
 import { PageHeader } from '../components/PageHeader';
 import { GroupPicker } from '../components/GroupPicker';
+import { BatchPanel, type SentBatch } from '../components/BatchPanel';
 import { groupLabel, isGatewayRefusal, planGroupSend } from '../utils/groupSelection';
 import { normalizePhoneDigits } from '../utils/phone';
 import { sendSequentially } from '../utils/sendSequentially';
 import { keepsSameKey } from '../utils/authLifecycle';
-import { copyToClipboard } from '../utils/clipboard';
 import { placeholderTokens, renderTemplateText, type SlashTemplate } from '../utils/templateSlash';
 import { isUncertainSendOutcome, mintIdempotencyKey, shouldRetainRetryKey } from '../utils/composerSend';
 import './MessageTester.css';
@@ -43,7 +35,7 @@ import { MEDIA_UPLOAD_MAX_BYTES } from '../utils/mediaUpload';
 interface ApiResponse {
   success: boolean;
   messageId?: string;
-  /** Bulk sends return 202 + a batch instead of a messageId; the panel polls its progress. */
+  /** Bulk sends return 202 + a batch instead of a messageId; its BatchPanel polls the progress. */
   batchId?: string;
   timestamp: string;
   error?: string;
@@ -124,19 +116,6 @@ const fallbackMime: Record<(typeof messageTypes)[number], string> = {
   poll: 'application/octet-stream',
   forward: 'application/octet-stream',
   bulk: 'application/octet-stream',
-};
-
-// Batch statuses that stop the progress polling (mirrors the backend BatchStatus enum).
-const TERMINAL_BATCH_STATUSES: readonly BatchStatus[] = ['completed', 'cancelled', 'failed'];
-
-// A cancel does not take back the message that is on its way, and only a later read tells how it ended. At one read
-// every 2 s these go on past the 180 s that a send on whatsapp-web.js may take by default.
-const READS_AFTER_CANCEL = 100;
-
-// A row of the results table: what the gateway reports for a recipient, 'notSent' for one a stopped batch left out, or
-// 'uncertain' for the one a batch was at when it was cut off.
-type BatchRow = Omit<BatchMessageResult, 'status'> & {
-  status: BatchMessageResult['status'] | 'notSent' | 'uncertain';
 };
 
 // The digits of a typed number for the number check, or null past the longest phone number (E.164, 15 digits). A space
@@ -225,20 +204,14 @@ export function MessageTester() {
   const [isLoading, setIsLoading] = useState(false);
   const sendingRef = useRef(false);
   const [response, setResponse] = useState<ApiResponse | null>(null);
-  // Live bulk-batch progress, polled every ~2s while the batch runs (see startBatchPolling).
-  const [batchStatus, setBatchStatus] = useState<BatchStatusResponse | null>(null);
-  // That batch as it was sent, since the form may be edited while it runs: its recipients in order, and whether it was
-  // to stop at the first failure.
-  const [sentBatch, setSentBatch] = useState({ recipients: [] as string[], stopOnError: false });
-  const [copyOutcome, setCopyOutcome] = useState<'copied' | 'failed' | null>(null);
-  const [batchCancelling, setBatchCancelling] = useState(false);
-  const cancellingBatchRef = useRef(false);
-  const [batchError, setBatchError] = useState<string | null>(null);
-  const batchPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const batchPollInFlightRef = useRef(false);
-  // The session a running batch belongs to: the user may switch the selector mid-batch, and
-  // poll/cancel must keep addressing the session the batch was created on.
-  const batchSessionRef = useRef('');
+  // The batches on the page, the newest first. A send takes away the ones that have ended; one that still runs keeps
+  // its progress and its Cancel beside the answer to whatever is sent next.
+  const [batches, setBatches] = useState<(SentBatch & { ended?: boolean })[]>([]);
+  const endBatch = useCallback(
+    (batchId: string) =>
+      setBatches(prev => prev.map(batch => (batch.batchId === batchId ? { ...batch, ended: true } : batch))),
+    [],
+  );
 
   const {
     data: groups = [],
@@ -283,16 +256,6 @@ export function MessageTester() {
 
   useEffect(() => () => groupSendAbort.current?.abort(), []);
 
-  const stopBatchPolling = () => {
-    if (batchPollRef.current) {
-      clearInterval(batchPollRef.current);
-      batchPollRef.current = null;
-    }
-    batchPollInFlightRef.current = false;
-  };
-
-  // Stop polling on unmount; the batch itself keeps running server-side regardless. A send-bulk still
-  // in flight at unmount resolves later, so startBatchPolling must refuse to start once unmounted.
   // Reset on every mount: StrictMode runs mount, unmount, mount.
   const unmountedRef = useRef(false);
   const sendGenerationRef = useRef(0);
@@ -373,50 +336,14 @@ export function MessageTester() {
   useEffect(() => {
     retryBatchRef.current = null;
   }, [bulkFingerprint, mediaFile]);
-  useEffect(() => {
-    if (!canReadMessages) stopBatchPolling();
-  }, [canReadMessages]);
 
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
       sendGenerationRef.current += 1;
-      stopBatchPolling();
     };
   }, []);
-
-  const startBatchPolling = (batchSessionId: string, batchId: string) => {
-    stopBatchPolling();
-    if (unmountedRef.current) return;
-    let readsLeft = READS_AFTER_CANCEL;
-    const timer = setInterval(async () => {
-      if (batchPollInFlightRef.current) return;
-      batchPollInFlightRef.current = true;
-      try {
-        const status = await messageApi.getBatchStatus(batchSessionId, batchId);
-        // Polling was stopped (a cancel, a terminal status, a new batch, unmount) while this read
-        // was in flight: its snapshot is older than what is on screen.
-        if (batchPollRef.current !== timer) return;
-        setBatchStatus(status);
-        const awaitsLastResult = status.status === 'cancelled' && readsLeft-- > 0;
-        if (TERMINAL_BATCH_STATUSES.includes(status.status) && !awaitsLastResult) stopBatchPolling();
-      } catch (err) {
-        if (batchPollRef.current !== timer) return;
-        // A 404 (the batch or its session was deleted) or 403 (the key lost access) is permanent: stop
-        // and say so. A transient failure (network blip, backend restart, 5xx, 408, 429) must not kill
-        // progress tracking.
-        const status = (err as { status?: number }).status;
-        if (status === 404 || status === 403) {
-          stopBatchPolling();
-          setBatchError(err instanceof Error ? err.message : t('messageTester.sendFailed'));
-        }
-      } finally {
-        if (batchPollRef.current === timer) batchPollInFlightRef.current = false;
-      }
-    }, 2000);
-    batchPollRef.current = timer;
-  };
 
   const handleBulkFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -443,25 +370,6 @@ export function MessageTester() {
       setResponse({ success: false, timestamp: new Date().toISOString(), error: t('messageTester.fileReadError') });
     };
     reader.readAsText(file);
-  };
-
-  const handleCancelBatch = async () => {
-    if (cancellingBatchRef.current || !batchStatus || !batchSessionRef.current) return;
-    cancellingBatchRef.current = true;
-    setBatchCancelling(true);
-    setBatchError(null);
-    try {
-      const status = await messageApi.cancelBatch(batchSessionRef.current, batchStatus.batchId);
-      setBatchStatus(prev => (prev ? { ...prev, ...status } : prev));
-      // Started anew, because a read that is already under way may hold the batch as it was before the cancel.
-      if (canReadMessages) startBatchPolling(batchSessionRef.current, batchStatus.batchId);
-      else stopBatchPolling();
-    } catch (err) {
-      setBatchError(err instanceof Error ? err.message : t('messageTester.sendFailed'));
-    } finally {
-      cancellingBatchRef.current = false;
-      setBatchCancelling(false);
-    }
   };
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -589,12 +497,9 @@ export function MessageTester() {
   // A personal recipient is only the default chat a forward is taken from, so a forward from a named chat uses none.
   const recipientUnused = messageType === 'forward' && recipientType !== 'group' && forwardFrom.trim().length > 0;
 
-  // A new send replaces the batch on screen, so it waits for an in-flight cancel: the cancel's answer
-  // would otherwise be merged into the newer batch and stop its progress polling.
   const isSendDisabled =
     !canWrite ||
     isLoading ||
-    batchCancelling ||
     !session ||
     !formValid ||
     (messageType !== 'bulk' &&
@@ -679,7 +584,7 @@ export function MessageTester() {
   };
 
   const handleSend = async () => {
-    if (sendingRef.current || cancellingBatchRef.current) return;
+    if (sendingRef.current) return;
     const targetId = recipientType === 'group' ? (selectedGroups[0] ?? '') : recipient;
     if (!session || (messageType !== 'bulk' && !targetId && !recipientUnused)) return;
     sendingRef.current = true;
@@ -694,10 +599,7 @@ export function MessageTester() {
     };
     setIsLoading(true);
     setResponse(null);
-    // An earlier batch keeps running server-side, but its polling must not overwrite this response.
-    stopBatchPolling();
-    setBatchStatus(null);
-    setBatchError(null);
+    setBatches(prev => prev.filter(batch => !batch.ended));
 
     try {
       // For a personal recipient, let the engine resolve the number to its canonical chat id rather
@@ -781,16 +683,15 @@ export function MessageTester() {
           }
         }
         assertCurrent();
-        batchSessionRef.current = session;
         setResponse({ success: true, timestamp: new Date().toISOString(), batchId: acceptedBatchId });
-        setSentBatch({ recipients: bulkRecipientList, stopOnError: bulkStopOnError });
-        setBatchStatus({
+        const sent: SentBatch = {
           batchId: acceptedBatchId,
-          status: 'pending',
-          progress: { total: totalMessages, sent: 0, failed: 0, pending: totalMessages, cancelled: 0 },
-          results: [],
-        });
-        if (canReadMessages) startBatchPolling(session, acceptedBatchId);
+          sessionId: session,
+          recipients: bulkRecipientList,
+          total: totalMessages,
+          stopOnError: bulkStopOnError,
+        };
+        setBatches(prev => [sent, ...prev]);
         return;
       }
 
@@ -969,46 +870,6 @@ export function MessageTester() {
       sendingRef.current = false;
       if (!unmountedRef.current && generation === sendGenerationRef.current) setIsLoading(false);
     }
-  };
-
-  const batchPercent =
-    batchStatus && batchStatus.progress.total > 0
-      ? Math.round(
-          ((batchStatus.progress.sent + batchStatus.progress.failed + batchStatus.progress.cancelled) /
-            batchStatus.progress.total) *
-            100,
-        )
-      : 0;
-
-  const batchEnded = batchStatus !== null && TERMINAL_BATCH_STATUSES.includes(batchStatus.status);
-  // A batch that failed with recipients left, and not at the error it was to stop at, was cut off (by a restart, say).
-  // The gateway cannot tell whether the message it was at by then went out.
-  const batchCutOff =
-    batchStatus?.status === 'failed' &&
-    batchStatus.progress.pending > 0 &&
-    !(sentBatch.stopOnError && batchStatus.progress.failed > 0);
-  const batchRows: BatchRow[] = [];
-  if (batchStatus && (batchStatus.results.length > 0 || batchEnded)) {
-    const { results, progress } = batchStatus;
-    batchRows.push(...results);
-    // The gateway reports whom it has tried, in the order of the batch, so the rest of the list still waits or, once
-    // the batch has ended, gets nothing. A batch it made shorter (one chat written in two ways is sent to once) does
-    // not line up with the list, so its rest is only counted. A result is stored before it is counted, while a cancel
-    // answers the newest counts without results: the further of the two says how many were tried.
-    if (progress.total === sentBatch.recipients.length) {
-      const status = !batchEnded ? 'pending' : batchStatus.status === 'cancelled' ? 'cancelled' : 'notSent';
-      const tried = Math.max(results.length, progress.sent + progress.failed);
-      batchRows.push(
-        ...sentBatch.recipients
-          .slice(tried)
-          .map((chatId, i) => ({ chatId, status: batchCutOff && i === 0 ? 'uncertain' : status }) as const),
-      );
-    }
-  }
-  const failedRecipients = batchRows.filter(row => row.status === 'failed').map(row => row.chatId);
-  const copyFailedRecipients = async () => {
-    setCopyOutcome((await copyToClipboard(failedRecipients.join('\n'))) ? 'copied' : 'failed');
-    setTimeout(() => setCopyOutcome(null), 2000);
   };
 
   const optionalInBulk = messageType === 'bulk' ? ` (${t('common.optional')})` : '';
@@ -1631,7 +1492,7 @@ export function MessageTester() {
         <div className="response-panel">
           <h2 className="eyebrow">{t('messageTester.responseTitle')}</h2>
 
-          {response ? (
+          {response && (
             <>
               <div
                 className={`response-status ${response.success ? 'success' : response.uncertain ? 'warning' : 'error'}`}
@@ -1674,12 +1535,6 @@ export function MessageTester() {
                   <div className="detail-row">
                     <span className="detail-label">{t('messageTester.response.messageId')}</span>
                     <span className="detail-value mono">{response.messageId}</span>
-                  </div>
-                )}
-                {response.batchId && (
-                  <div className="detail-row">
-                    <span className="detail-label">{t('messageTester.response.batchId')}</span>
-                    <span className="detail-value mono">{response.batchId}</span>
                   </div>
                 )}
                 {response.error && (
@@ -1729,102 +1584,30 @@ export function MessageTester() {
                   </div>
                 )}
               </div>
-
-              {response.batchId && batchStatus && response.batchId === batchStatus.batchId && (
-                <div className="batch-status">
-                  <div className="batch-status-row">
-                    <span className={`batch-badge ${batchStatus.status}`}>
-                      {t(`messageTester.batch.status.${batchStatus.status}`)}
-                    </span>
-                    {(batchStatus.status === 'pending' || batchStatus.status === 'processing') && (
-                      <button
-                        type="button"
-                        className="batch-cancel-btn"
-                        onClick={handleCancelBatch}
-                        disabled={batchCancelling}
-                      >
-                        {batchCancelling ? t('messageTester.batch.cancelling') : t('messageTester.batch.cancel')}
-                      </button>
-                    )}
-                  </div>
-                  {canReadMessages ? (
-                    <>
-                      <div className="batch-progress-bar">
-                        <div className="batch-progress-fill" style={{ width: `${batchPercent}%` }} />
-                      </div>
-                      <div className="batch-progress-line">
-                        {t(batchEnded ? 'messageTester.batch.progressEnded' : 'messageTester.batch.progress', {
-                          sent: batchStatus.progress.sent,
-                          failed: batchStatus.progress.failed,
-                          pending: batchStatus.progress.pending,
-                          notSent:
-                            batchStatus.progress.pending + batchStatus.progress.cancelled - (batchCutOff ? 1 : 0),
-                          total: batchStatus.progress.total,
-                        })}
-                      </div>
-                      {batchRows.length > 0 && (
-                        <div
-                          className="batch-results"
-                          tabIndex={0}
-                          role="region"
-                          aria-label={t('messageTester.batch.results')}
-                        >
-                          <table>
-                            <thead>
-                              <tr>
-                                <th>{t('messageTester.batch.recipient')}</th>
-                                <th>{t('common.status')}</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {batchRows.map((row, index) => (
-                                <tr key={index}>
-                                  <td>
-                                    <code>{row.chatId}</code>
-                                  </td>
-                                  <td>
-                                    {row.status === 'uncertain' ? (
-                                      <span className="batch-row-uncertain">{t('messageTester.sendUncertain')}</span>
-                                    ) : (
-                                      <span className={`batch-badge ${row.status}`}>
-                                        {t(`messageTester.batch.status.${row.status}`)}
-                                      </span>
-                                    )}
-                                    {row.sentAt && <bdi>{new Date(row.sentAt).toLocaleTimeString()}</bdi>}
-                                    {row.error && <span className="batch-row-error">{row.error.message}</span>}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                      {failedRecipients.length > 0 && (
-                        <button type="button" className="browse-btn" onClick={copyFailedRecipients}>
-                          <Copy size={14} />
-                          {copyOutcome === 'copied'
-                            ? t('numberChecker.result.copied')
-                            : copyOutcome === 'failed'
-                              ? t('common.copyFailed')
-                              : t('messageTester.batch.copyFailedRecipients')}
-                        </button>
-                      )}
-                    </>
-                  ) : (
-                    <div className="batch-progress-line">{t('messageTester.batch.progressUnavailable')}</div>
-                  )}
-                  {batchError && <div className="batch-error">{batchError}</div>}
-                </div>
-              )}
-
-              <div className="response-json">
-                <pre>{JSON.stringify(response, null, 2)}</pre>
-              </div>
             </>
-          ) : (
-            <div className="response-empty">
-              <p>{t('messageTester.responseEmpty')}</p>
+          )}
+
+          {batches.map(batch => (
+            <BatchPanel
+              key={batch.batchId}
+              batch={batch}
+              canRead={canReadMessages}
+              // The gateway allows a client 100 requests a minute, so several batches share the pace of one.
+              readEveryMs={2000 * batches.length}
+              onEnd={endBatch}
+            />
+          ))}
+
+          {response ? (
+            <div className="response-json">
+              <pre>{JSON.stringify(response, null, 2)}</pre>
             </div>
+          ) : (
+            batches.length === 0 && (
+              <div className="response-empty">
+                <p>{t('messageTester.responseEmpty')}</p>
+              </div>
+            )
           )}
         </div>
       </div>

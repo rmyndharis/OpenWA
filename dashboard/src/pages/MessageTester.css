@@ -518,13 +518,19 @@
   text-align: end;
 }
 
-/* Bulk batch progress block in the response panel. */
+/* A bulk batch in the response panel (BatchPanel). */
 .message-tester .batch-status {
   margin-bottom: 1rem;
   padding: 0.875rem 1rem;
   background: var(--bg-light);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+}
+
+/* The block has its own padding above the first row. */
+.message-tester .batch-status .detail-row {
+  margin-bottom: 0.875rem;
+  padding-top: 0;
 }
 
 .message-tester .batch-status-row {
@@ -588,11 +594,15 @@
 /* A batch holds at most 100 recipients, so the list scrolls inside the panel instead of paging. */
 .message-tester .batch-results {
   max-height: 60vh;
-  margin-block: 0.75rem;
+  margin-top: 0.75rem;
   overflow: auto;
   background: var(--bg-white);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+}
+
+.message-tester .batch-results + .browse-btn {
+  margin-top: 0.75rem;
 }
 
 /* Always in sight, so a list that is cut between two rows still shows that it goes on. */

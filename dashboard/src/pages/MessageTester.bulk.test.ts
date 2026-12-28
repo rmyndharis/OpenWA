@@ -4,6 +4,7 @@ import { test, before, afterEach, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { BULK_RECIPIENTS_FILE_MAX_BYTES } from '../utils/bulkRecipients.ts';
 
 let rtl: typeof import('@testing-library/react');
 let MessageTester: typeof import('./MessageTester.tsx').MessageTester;
@@ -84,12 +85,17 @@ function batch(status: string, total: number, results: Result[], counted = resul
 }
 
 /**
- * Two ready sessions, templates on the first, and the bulk routes. The batch route gives the answers of `batch` in
- * turn and repeats the last, and a cancel answers its counts without the results. `requests` lists every call but the
- * session list, as `METHOD path`.
+ * Two ready sessions, templates on the first, the bulk routes and a text send. The batch route gives the answers of
+ * `batch` in turn and repeats the last, or asks it for the batch, and a cancel answers its counts without the results.
+ * `requests` lists every call but the session list, as `METHOD path`.
  */
 function stubGateway(
-  routes: { sendBulk?: (body: BulkBody) => Answer; templates?: Answer; batch?: Answer[]; cancel?: Answer } = {},
+  routes: {
+    sendBulk?: (body: BulkBody) => Answer;
+    templates?: Answer;
+    batch?: Answer[] | ((batchId: string) => Answer);
+    cancel?: Answer;
+  } = {},
 ): {
   bodies: BulkBody[];
   requests: string[];
@@ -116,13 +122,19 @@ function stubGateway(
     }
     if (path.startsWith('/s1/messages/batch/')) {
       const [, , , , batchId, cancel] = path.split('/');
-      const answers = cancel ? [routes.cancel!] : routes.batch!;
+      const answers = cancel
+        ? [routes.cancel!]
+        : typeof routes.batch === 'function'
+          ? [routes.batch(batchId)]
+          : routes.batch!;
       const { status, body } = answers.length > 1 ? answers.shift()! : answers[0];
       return Promise.resolve(
         json({ status, body: { batchId, ...(body as object), ...(cancel && { results: undefined }) } }),
       );
     }
     if (path === '/s1/templates') return Promise.resolve(json(routes.templates ?? { body: TEMPLATES }));
+    if (path === '/s1/messages/send-text')
+      return Promise.resolve(json({ body: { messageId: 'text-1', timestamp: 1 } }));
     return Promise.resolve(json({ body: [] }));
   }) as typeof fetch;
   return { bodies, requests };
@@ -600,4 +612,60 @@ test('the failed recipients can be copied, one per line, for the recipients box'
   refuse = true;
   rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Copied' }));
   await rtl.screen.findByRole('button', { name: 'Could not copy to clipboard' });
+});
+
+const cancelButtons = () => rtl.screen.queryAllByRole('button', { name: 'Cancel Batch' });
+const progressLines = () => Array.from(document.querySelectorAll('.batch-progress-line'), line => line.textContent);
+
+test('a running batch stays on the page beside a refused file and beside another message, an ended one leaves', async t => {
+  const gateway = stubGateway({
+    batch: [batch('processing', 2, [sentTo(ANN)]), batch('completed', 2, [sentTo(ANN), sentTo(BEN)])],
+  });
+  await renderBulk();
+  const { poll } = await sendBatch(t, gateway, [ANN, BEN]);
+  await poll();
+
+  const tooLarge = new window.File(['6'.repeat(BULK_RECIPIENTS_FILE_MAX_BYTES + 1)], 'list.csv');
+  const picker = document.querySelector('input[accept=".txt,.csv"]')!;
+  rtl.fireEvent.change(picker, { target: { files: [tooLarge] } });
+  await rtl.screen.findByText('The recipients file is too large (max 2 MB)');
+  assert.equal(progressLine(), 'Sent 1 of 2 · 0 failed · 1 pending');
+  assert.equal(cancelButtons().length, 1);
+
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Text' }));
+  type(rtl.screen.getByLabelText('Recipient Phone Number'), CAT);
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('text-1');
+  assert.equal(progressLine(), 'Sent 1 of 2 · 0 failed · 1 pending');
+  assert.equal(cancelButtons().length, 1);
+
+  await poll();
+  assert.equal(progressLine(), 'Sent 2 of 2 · 0 failed · 0 not sent');
+  rtl.fireEvent.click(sendButton());
+  await rtl.waitFor(() => assert.deepEqual(progressLines(), []));
+});
+
+test('an edited list sent while a batch runs is followed beside it, at the pace of one batch in all', async t => {
+  const totals = new Map<string, number>();
+  const gateway = stubGateway({
+    sendBulk: body => {
+      totals.set(body.batchId, body.messages.length);
+      return accepted(body);
+    },
+    batch: batchId => batch('processing', totals.get(batchId)!, [sentTo(ANN)]),
+  });
+  await renderBulk();
+  const { poll } = await sendBatch(t, gateway, [ANN, BEN]);
+  type(recipients(), [ANN, BEN, CAT].join('\n'));
+  await send(gateway.bodies, 2);
+  await rtl.waitFor(() => assert.equal(cancelButtons().length, 2));
+
+  await poll();
+  await poll();
+  assert.deepEqual(progressLines(), ['Sent 1 of 3 · 0 failed · 2 pending', 'Sent 1 of 2 · 0 failed · 1 pending']);
+  const ids = gateway.bodies.map(({ batchId }) => batchId);
+  assert.deepEqual(
+    batchReads(gateway.requests),
+    [ids[1], ids[0]].map(id => `GET /s1/messages/batch/${id}`),
+  );
 });
