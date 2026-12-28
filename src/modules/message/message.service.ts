@@ -947,10 +947,11 @@ export class MessageService implements PluginMessagePort {
         // Behind what waited: a message deleted meanwhile is not downloaded.
         row = await this.messageProjector.inMessageTurn(sessionId, messageId, () => findRow(chatIds));
         if (!row || row.type === 'revoked') throw notFound();
-        // Its live delivery, or a request by the other name of the chat, can have stored the file meanwhile.
-        const arrived = await this.describeStoredMedia(sessionId, chatIds, messageId);
-        if (arrived) return arrived;
       }
+      // Its live delivery, or a request by the other name of the chat, can have stored the file meanwhile. The row is
+      // read ahead of this look and of the one below, as a file stored between the two would else count as gone.
+      let arrived = await this.describeStoredMedia(sessionId, chatIds, messageId);
+      if (arrived) return arrived;
       // An id of Baileys names neither the chat nor the author, so another member of a group can send a message under it.
       // The engine holds that one until the session has judged it.
       if (
@@ -979,10 +980,10 @@ export class MessageService implements PluginMessagePort {
         );
       let metadata = await writeTo(row);
       if (!metadata) {
-        const arrived = await this.describeStoredMedia(sessionId, chatIds, messageId);
-        if (arrived) return arrived;
         // The purge of the archive clears a pointer to a file that is gone.
         row = await findRow(chatIds);
+        arrived = await this.describeStoredMedia(sessionId, chatIds, messageId);
+        if (arrived) return arrived;
         metadata = row && (await writeTo(row));
         if (!row || !metadata) throw notFound();
       }

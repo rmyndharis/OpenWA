@@ -40,6 +40,15 @@ const MEDIA = { mimetype: FILE.mimetype, sizeBytes: BYTES.length };
 const ARCHIVE = { 'chatMedia.archiveEnabled': true };
 /** The media stored on a row. */
 const mediaOf = (row: Message | null) => (row?.metadata as { media?: Record<string, unknown> } | null)?.media;
+/** Has `work` done just ahead of the `nth` read of a row from now on. */
+const aheadOfRead = (to: MediaFetch, nth: number, work: () => Promise<unknown>): void => {
+  const read = to.messages.findOne.bind(to.messages);
+  let reads = 0;
+  jest.spyOn(to.messages, 'findOne').mockImplementation(async options => {
+    if (++reads === nth) await work();
+    return read(options);
+  });
+};
 
 describe('fetching the file of one message', () => {
   const saved = { ...process.env };
@@ -436,6 +445,30 @@ describe('fetching the file of one message', () => {
         goOn!();
 
         await expect(waiting).resolves.toMatchObject({ fetched: false });
+        expect(to.download).toHaveBeenCalledTimes(1);
+        expect(to.files.size).toBe(1);
+      });
+
+      it('is not downloaded again when that request stored its file while this one was looked up', async () => {
+        const to = moved();
+        await to.store();
+        const lookUp = to.findMessageMedia.getMockImplementation()!;
+        to.findMessageMedia.mockImplementationOnce(async (chatId, messageId) => {
+          await to.fetch(NEW, LID);
+          return lookUp(chatId, messageId);
+        });
+
+        await expect(to.fetch(OLD)).resolves.toMatchObject({ fetched: false });
+        expect(to.download).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps the file that request stored after this one looked for it and before it read the row', async () => {
+        const to = moved();
+        await to.store();
+        // The archive and the row are asked for the file first.
+        aheadOfRead(to, 3, () => to.fetch(NEW, LID));
+
+        await expect(to.fetch(OLD)).resolves.toMatchObject({ fetched: false });
         expect(to.download).toHaveBeenCalledTimes(1);
         expect(to.files.size).toBe(1);
       });
@@ -1640,6 +1673,25 @@ describe('fetching the file of one message', () => {
       await expect(to.fetch()).resolves.toMatchObject({ filename: 'photo.jpg', fetched: true });
       expect(await to.served()).toEqual(BYTES);
       expect(mediaOf(await to.row())).toEqual({ mimetype: 'image/jpeg', filename: 'photo.jpg', data: FILE.data });
+    });
+
+    it('is not taken for the one to a file stored since the purge cleared it', async () => {
+      const to = mediaFetch(ds, ARCHIVE);
+      const { id } = await to.store({ mediaPath: 'chat-media/gone.jpg', mediaMimetype: 'image/jpeg' });
+      const live = Buffer.from('from the live delivery');
+      to.download.mockImplementation(async () => {
+        await to.messages.update({ id }, { mediaPath: null as never, mediaMimetype: null as never });
+        // Behind the write that the row does not take, and the first look after it.
+        aheadOfRead(to, 3, async () => {
+          to.files.set('chat-media/live.jpg', live);
+          await to.messages.update({ id }, { mediaPath: 'chat-media/live.jpg', mediaMimetype: 'image/jpeg' });
+        });
+        return FILE;
+      });
+
+      await expect(to.fetch()).resolves.toMatchObject({ sizeBytes: live.length, fetched: false });
+      expect(await to.served()).toEqual(live);
+      expect(to.files.size).toBe(1);
     });
 
     it('is cleared where the row keeps the file', async () => {
