@@ -92,6 +92,7 @@ beforeEach(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 afterEach(() => {
+  jest.useRealTimers();
   jest.restoreAllMocks();
   delete process.env.MEDIA_DOWNLOAD_MAX_BYTES;
   delete process.env.MEDIA_DOWNLOAD_TIMEOUT_MS;
@@ -215,6 +216,7 @@ describe('downloading the file of a message found on Baileys', () => {
     async (_whose, ceiling, slots) => {
       process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY = ceiling;
       process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = '100';
+      jest.useFakeTimers();
       const { messaging, events, downloadMediaMessage } = wire([stored('PHOTO'), stored('OLDER')], slots);
       const asked: unknown[] = [];
       downloadMediaMessage.mockImplementation(({ key }: WAMessage) => {
@@ -222,16 +224,16 @@ describe('downloading the file of a message found on Baileys', () => {
         return key.id === 'LIVE' ? Promise.resolve(streamOf('IMG')) : new Promise(() => undefined);
       });
       const refused: HttpException[] = [];
-      const requests = ['PHOTO', 'OLDER'].map(async id => {
-        refused.push(await failureOf((await messaging.findMessageMedia(CHAT, id)).download()));
-      });
-      await new Promise(resolve => setImmediate(resolve));
+      for (const id of ['PHOTO', 'OLDER']) {
+        const media = await messaging.findMessageMedia(CHAT, id);
+        void failureOf(media.download()).then(error => refused.push(error));
+      }
 
       const { media } = await events.mapMessage(stored('LIVE'), 'imageMessage');
       expect(media).toMatchObject({ data: Buffer.from('IMG').toString('base64') });
       expect(refused).toEqual([]);
 
-      await Promise.all(requests);
+      await jest.advanceTimersByTimeAsync(100);
       expect(refused.map(error => error.message)).toEqual([
         expect.stringContaining('MEDIA_DOWNLOAD_TIMEOUT_MS'),
         expect.stringContaining('MEDIA_DOWNLOAD_TIMEOUT_MS'),
