@@ -366,6 +366,11 @@ export class MessageProjector implements OnModuleDestroy {
     return this.recoveryPark.isMessageKept(sessionId, messageId);
   }
 
+  /** Whether a change of message `messageId` that the database refused is kept to be written. */
+  isRowChangeKept(sessionId: string, messageId: string): boolean {
+    return this.recoveryPark.changePending(sessionId, messageId);
+  }
+
   /** Run `listener` for each session whose row is gone (see forgetSession). */
   onForgetSession(listener: (sessionId: string) => void): void {
     this.forgetListeners.add(listener);
@@ -412,7 +417,7 @@ export class MessageProjector implements OnModuleDestroy {
     return this.recoveryPark.recovery;
   }
 
-  /** Run the kept changes now: a test's clock, and the shutdown pass, do not wait for the timer. */
+  /** Run the kept changes now: a test's clock, and a request that finds the database back, do not wait for the timer. */
   retryParkedChanges(): Promise<void> {
     return this.recoveryPark.retryParkedChanges();
   }

@@ -287,6 +287,22 @@ describe('fetching the file of one message', () => {
       expect(mediaOf(await to.row())).toMatchObject({ omitted: true });
     });
 
+    it('is not looked up before what the database refused of it is written, as the rest would wait for that', async () => {
+      const to = mediaFetch(ds);
+      const next = 'false_628111@c.us_BBBB';
+      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+      const writes = [jest.spyOn(to.messages, 'insert'), jest.spyOn(to.messages, 'update')];
+      for (const write of writes) write.mockRejectedValue(new Error('database or disk is full'));
+      await arrive(to);
+      await revoke(to);
+      await arrive(to, described({ id: next }));
+      for (const write of writes) write.mockRestore();
+
+      await expect(to.fetch()).rejects.toMatchObject({ status: 404 });
+      expect(to.findMessageMedia).not.toHaveBeenCalled();
+      expect(await to.row(next)).toMatchObject({ body: 'a caption' });
+    });
+
     it('is found by the number once the lookup has taught the gateway the lid its chat is kept under', async () => {
       const to = mediaFetch(ds);
       to.findMessageMedia.mockImplementation(() => {

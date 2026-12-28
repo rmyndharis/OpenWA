@@ -880,6 +880,12 @@ export class MessageService implements PluginMessagePort {
       };
 
       let row = await findRow(chatIds);
+      if (!row && this.messageProjector.isRowChangeKept(sessionId, messageId)) {
+        // The database answers again. A change it refused is written in the turn of its message, which the lookup below
+        // holds, and the rest of what it refused comes after that.
+        await this.messageProjector.retryParkedChanges();
+        row = await findRow(chatIds);
+      }
       if (row?.type === 'revoked') throw notFound();
       let archived = row ? this.archivesFile(row.createdAt, row.direction === MessageDirection.OUTGOING) : false;
 

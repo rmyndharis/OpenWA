@@ -212,10 +212,7 @@ export class MessageRecoveryPark {
       // A copy waits for its row and the changes kept of its message, and is written blank when the row says revoked:
       // a revoke that landed while it was kept found no copy to clear, and its mark did not outlive a restart.
       const { sessionId, messageId } = kept;
-      // The message's own records, as holdCopies reads them: each change record is kept under a key of its own.
-      const key = messageKey(sessionId, messageId);
-      if (this.rowPending(sessionId, messageId) || this.parkedFor.get(key)?.length || this.parking.has(key))
-        return false;
+      if (this.rowPending(sessionId, messageId) || this.changePending(sessionId, messageId)) return false;
       const revoked = await this.messageRepository.exists({
         where: { sessionId, waMessageId: messageId, type: 'revoked' },
       });
@@ -370,6 +367,12 @@ export class MessageRecoveryPark {
       this.recovery.get('receive', receivedRowKey(sessionId, waMessageId)) !== undefined ||
       this.historyRows.has(`${sessionId}:${waMessageId}`)
     );
+  }
+
+  /** Whether a change of a message is kept to be written, under a record of its own. */
+  changePending(sessionId: string, waMessageId: string): boolean {
+    const key = messageKey(sessionId, waMessageId);
+    return Boolean(this.parkedFor.get(key)?.length) || this.parking.has(key);
   }
 
   /**
@@ -651,7 +654,7 @@ export class MessageRecoveryPark {
     return this.recovery.drain(budgetMs, ['session', 'send', 'receive', 'history', 'change', 'purge', 'spelling']);
   }
 
-  /** Run the kept changes now: a test's clock, and the shutdown pass, do not wait for the timer. */
+  /** Run the kept changes now: a test's clock, and a request that finds the database back, do not wait for the timer. */
   retryParkedChanges(): Promise<void> {
     return this.recovery.flush();
   }
