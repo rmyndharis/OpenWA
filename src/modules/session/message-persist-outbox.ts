@@ -1004,7 +1004,15 @@ export class MessagePersistOutbox {
       });
       await new Promise(resolve => setTimeout(resolve, PERSIST_RETRY_DELAY_MS));
       // Unread again, it is the repeat that nearly every such delivery is, and a repeat is not announced twice.
-      if (!(await isRequested().catch(() => false))) return undefined;
+      const unread = (again: unknown): false => {
+        this.logger.warn('Took a message for a repeat, as its stored row could not be read', {
+          sessionId: id,
+          messageId: waMessageId,
+          error: String(again),
+        });
+        return false;
+      };
+      if (!(await isRequested().catch(unread))) return undefined;
     }
     const resolveLid = this.lidMappingStore ? (jid: string) => this.lidMappingStore!.findPhoneForLid(jid) : undefined;
     try {

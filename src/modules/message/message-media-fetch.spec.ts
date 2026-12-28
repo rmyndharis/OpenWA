@@ -1369,9 +1369,14 @@ describe('fetching the file of one message', () => {
       const to = mediaFetch(ds);
       await arrive(to, delivered());
       jest.spyOn(to.messages, 'findOne').mockRejectedValue(new Error('disk I/O error'));
+      const warn = jest.spyOn(LoggerService.prototype, 'warn');
       await arrive(to, delivered());
 
       expect(announced(to)).toEqual(['message.received']);
+      expect(warn).toHaveBeenLastCalledWith(
+        expect.stringContaining('repeat'),
+        expect.objectContaining({ messageId: ID }),
+      );
     });
 
     it('is kept, refused by the database before, until the note on the row can be read', async () => {
