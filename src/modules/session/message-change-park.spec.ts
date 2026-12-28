@@ -452,19 +452,30 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
         hand({ ...message(id, fromMe), chatId: LID, [fromMe ? 'to' : 'from']: LID });
         await settle();
       };
+      const edit = (): void =>
+        projector.applyMessageEditQueued(sessionId, {
+          messageId: id,
+          chatId: LID,
+          from,
+          to,
+          body: 'edited text',
+          fromMe,
+        } as never);
 
       it.each<[string, () => unknown, string]>([
+        ['an edit', edit, 'edited text'],
         [
-          'an edit',
-          () =>
-            projector.applyMessageEditQueued(sessionId, {
-              messageId: id,
-              chatId: LID,
-              from,
-              to,
-              body: 'edited text',
-              fromMe,
-            } as never),
+          'an edit that looked for the row right before it landed',
+          () => {
+            const repository = ds.getRepository(Message);
+            const read = repository.findOne.bind(repository);
+            jest.spyOn(repository, 'findOne').mockImplementationOnce(async options => {
+              const row = await read(options);
+              while (projector.inFlightInbound(sessionId, id)) await settle(1);
+              return row;
+            });
+            edit();
+          },
           'edited text',
         ],
         [
@@ -1695,6 +1706,25 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
 
       expect(await rowOf(older)).toMatchObject({ type: 'revoked', body: '' });
       expect(deliveries[0]).toEqual({ state: 'pending', body: '' });
+    });
+
+    // An account linked twice has the message under one id in both sessions.
+    it('reaches the row from before the chat moved while another session stores the message', async () => {
+      await storeRow(older, CHAT, true);
+      let goOn!: () => void;
+      hookManager.register('test', 'message:sent', async () => {
+        await new Promise<void>(resolve => (goOn = resolve));
+        return { continue: true };
+      });
+      engines.set('other', engine);
+      projector.handleOwnSendEcho('other', engine, { ...message(newer, true), chatId: LID, to: LID });
+      await settle();
+      editOnPhone(newer, LID, 'second edit');
+      await settle();
+
+      expect(await rowOf(older)).toMatchObject({ body: 'second edit' });
+      goOn();
+      await settle();
     });
 
     it.each(landings)(

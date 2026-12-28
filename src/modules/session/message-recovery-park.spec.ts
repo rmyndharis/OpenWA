@@ -7,6 +7,7 @@ import { LoggerService } from '../../common/services/logger.service';
 import { RecoveryQueue, recoveryQueueOptions } from '../../common/utils/recovery-queue';
 import { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import { persistHistoryMessages } from './message-history-projector';
+import type { ChangeSlots } from './message-change-park';
 import { MessageRecoveryPark, RecoveryParkRuntime } from './message-recovery-park';
 import { StatusInboundProjector } from './status-inbound-projector';
 import { WebhookService } from '../webhook/webhook.service';
@@ -341,6 +342,39 @@ describe('MessageRecoveryPark', () => {
       // The READ ack must survive the first pass and be applied on the next retry pass.
       await park.retryParkedChanges();
       expect(appliedStatuses).toEqual([MessageStatus.DELIVERED, MessageStatus.READ]);
+    });
+  });
+
+  describe('an edit kept for a message', () => {
+    const judge = { kind: 'edit', chatId: '628111@c.us' } as const;
+    const edit = (body: string): ChangeSlots => ({ edit: { body, judge, mark: 'changed', announceText: true } });
+    const keep = (park: MessageRecoveryPark, body: string): Promise<void> =>
+      park.parkChange('sess-1', 'wamid-1', edit(body), new Error('db down'));
+
+    it('is let go by a newer one that lands while it is still being kept', async () => {
+      const { park, recovery } = makePark({ messageRepository: {} as Repository<Message> });
+      const keeping = keep(park, 'first edit');
+      await park.settleParked('sess-1', 'wamid-1', edit('second edit'));
+      await keeping;
+
+      expect(recovery.size).toBe(0);
+    });
+
+    it('is owed to the deliveries when it is kept while they take the one before it', async () => {
+      const changeCopies = jest.fn().mockResolvedValue(undefined);
+      const writeEdit = jest.fn().mockResolvedValue(undefined).mockRejectedValueOnce(new Error('db down'));
+      const { park, recovery } = makePark({
+        messageRepository: {} as Repository<Message>,
+        runtime: makeRuntime({ changeCopies, writeEdit }),
+      });
+      await keep(park, 'first edit');
+      changeCopies.mockImplementationOnce(() => keep(park, 'second edit'));
+      await park.retryParkedChanges();
+      await park.retryParkedChanges();
+
+      expect(changeCopies).toHaveBeenCalledTimes(2);
+      expect(changeCopies).toHaveBeenLastCalledWith('sess-1', 'wamid-1', 'second edit', judge);
+      expect(recovery.size).toBe(0);
     });
   });
 });
