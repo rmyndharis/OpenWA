@@ -281,7 +281,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: the picture, video, document or place above the text of a WhatsApp Business message arrives with it, such as
   an invoice in a template. Only the text was reported.
 - An announcement of WhatsApp itself arrives with its picture or video, on both engines. WhatsApp keeps such a file at a
-  static address, so whatsapp-web.js reported a message without media and Baileys a file it could not fetch.
+  static address, which neither of them read.
 - Baileys: an instant photo or video, which disappears within a day, arrives as type `image` or `video` with its caption
   and its file, as on whatsapp-web.js. It was `unknown`, with neither.
 - Baileys: a stored message that is forwarded, quoted or sent again to a device that asks for it keeps the values

@@ -75,7 +75,7 @@ function wire(lidMappingStore?: Partial<LidMappingStore>) {
 
 /**
  * The modules of WhatsApp Web that the download reads in the page, and a page that runs it. `served`: what the server
- * has, by path, or how a download from there fails. `inMemory`: what the page still holds, by hash.
+ * has, by address, or how a download from there fails. `inMemory`: what the page still holds, by hash.
  */
 function inPage(
   w: ReturnType<typeof wire>,
@@ -83,8 +83,9 @@ function inPage(
   served: Record<string, string | Error>,
   inMemory: Record<string, Blob> = {},
 ): void {
-  const downloadAndMaybeDecrypt = ({ directPath }: { directPath: string }) => {
-    const file = served[directPath] ?? Object.assign(new Error('gone'), { status: 404 });
+  // It asks for a static address alone where it is given one.
+  const downloadAndMaybeDecrypt = ({ directPath, staticUrl }: { directPath: string; staticUrl?: string }) => {
+    const file = served[staticUrl ?? directPath] ?? Object.assign(new Error('gone'), { status: 404 });
     return file instanceof Error ? Promise.reject(file) : Promise.resolve(Uint8Array.from(Buffer.from(file)).buffer);
   };
   const modules: Record<string, unknown> = {
@@ -462,6 +463,45 @@ describe('downloading the file of a message found on whatsapp-web.js', () => {
 
       expect(media).toMatchObject({ omitted: true });
       expect(message.downloadMedia).not.toHaveBeenCalled();
+    });
+  });
+
+  // WhatsApp Web asks for a static address alone where there is one, also once the phone has uploaded the file again. It
+  // files the address of that upload beside the message, whose own fields stay as they were.
+  describe('whose static address is gone', () => {
+    const atStatic = async (directPath: string | undefined, served: Record<string, string>) => {
+      const { download, ...w } = await found();
+      const filed = { directPath };
+      const message = {
+        type: 'image',
+        mimetype: 'image/jpeg',
+        staticUrl: '/static',
+        directPath,
+        encFilehash: 'SEALED',
+        mediaData: { mediaStage: 'NEED_POKE' },
+        mediaObject: {
+          entries: {
+            getEntryByEncFilehash: (key: { encFilehash: string }) => (key.encFilehash === 'SEALED' ? filed : undefined),
+          },
+        },
+        downloadMedia: jest.fn(() => Promise.resolve(void (filed.directPath = '/again'))),
+      };
+      inPage(w, { [IN]: message }, served);
+      return { download, message };
+    };
+
+    it('is fetched from its other address, without asking the phone', async () => {
+      const { download, message } = await atStatic('/live', { '/live': 'ABC' });
+
+      await expect(download()).resolves.toMatchObject({ data: FILE.data });
+      expect(message.downloadMedia).not.toHaveBeenCalled();
+    });
+
+    it('is fetched from where the phone uploaded it when it has no other', async () => {
+      const { download, message } = await atStatic(undefined, { '/again': 'ABC' });
+
+      await expect(download()).resolves.toMatchObject({ data: FILE.data });
+      expect(message.downloadMedia).toHaveBeenCalledTimes(1);
     });
   });
 

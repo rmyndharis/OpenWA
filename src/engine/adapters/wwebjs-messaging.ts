@@ -217,7 +217,7 @@ export interface PageMediaDownload {
  * arbitrarily large string over the protocol into Node. An over-cap payload comes back with its
  * size and no data. When the direct fetch fails for media WhatsApp Web had not resolved yet, the
  * page's own `msg.downloadMedia()` runs as a bounded-count fallback (at most `maxResolveSteps`
- * active steps on the page at once) before fetching again from the updated message fields. For a file
+ * active steps on the page at once) before fetching again from the address the page has then. For a file
  * somebody asked for (`requested`) it also runs when the address of media at `RESOLVED` expired, as that
  * stage outlives the file.
  * whatsapp-web.js 1.34.8 reads the blob from WhatsApp Web's own cache instead
@@ -244,7 +244,13 @@ export async function downloadMediaInPage(args: {
     mediaKeyTimestamp?: unknown;
     interactiveHeader?: { mediaType?: string };
     mediaData?: { mediaStage: string; type?: string; size?: unknown };
-    mediaObject?: { size?: unknown; filehash?: string; mediaBlob?: { size?: unknown; forceToBlob?: () => Blob } };
+    deprecatedMms3Url?: unknown;
+    mediaObject?: {
+      size?: unknown;
+      filehash?: string;
+      mediaBlob?: { size?: unknown; forceToBlob?: () => Blob };
+      entries?: { getEntryByEncFilehash?: (key: object) => { directPath?: unknown } | undefined };
+    };
     downloadMedia: (opts: object) => Promise<unknown>;
   };
   const w = window as unknown as {
@@ -379,16 +385,15 @@ export async function downloadMediaInPage(args: {
     if (!mediaType) {
       mediaType = msg.type;
     }
-    const directFetch = (): Promise<ArrayBuffer> => {
+    const fetchFrom = (address: { directPath: unknown; staticUrl?: string }): Promise<ArrayBuffer> => {
       // Encrypted WhatsApp media carries AES-256-CBC PKCS#7 padding (up to 16 bytes) plus a 10-byte HMAC-SHA256 MAC.
       const wireMaxBytes = msg.mediaKey ? args.maxBytes + 26 : args.maxBytes;
       return w.require('WAWebDownloadManager').downloadManager.downloadAndMaybeDecrypt({
-        directPath: msg.directPath,
+        ...address,
         encFilehash: msg.encFilehash,
         filehash: msg.filehash,
         mediaKey: msg.mediaKey,
         mediaKeyTimestamp: msg.mediaKeyTimestamp,
-        ...(msg.staticUrl ? { staticUrl: msg.staticUrl } : {}),
         type: mediaType,
         mimetype: msg.mimetype,
         signal: controller.signal,
@@ -404,6 +409,18 @@ export async function downloadMediaInPage(args: {
           }
         },
         downloadQpl: noopQpl,
+      });
+    };
+    const directFetch = (): Promise<ArrayBuffer> => {
+      const { encFilehash, deprecatedMms3Url, staticUrl } = msg;
+      // The page files the address of a file the phone has uploaded again here, and leaves the message as it was.
+      const filed = msg.mediaObject?.entries?.getEntryByEncFilehash?.({ encFilehash, deprecatedMms3Url });
+      const directPath = filed?.directPath ?? msg.directPath;
+      if (!staticUrl) return fetchFrom({ directPath });
+      return fetchFrom({ directPath, staticUrl }).catch((error: { status?: number } | null) => {
+        // Where there is a static address, the page asks for no other.
+        if (!directPath || error?.status !== 404) throw error;
+        return fetchFrom({ directPath });
       });
     };
     const stepLimit =
