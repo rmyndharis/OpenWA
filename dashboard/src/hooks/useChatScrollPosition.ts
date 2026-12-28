@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { isIdOf } from '../utils/chatMessages.ts';
 import { decideScroll, type ScrollDirection, type ScrollGeometry } from '../utils/scrollDecision.ts';
 
 /**
@@ -151,9 +152,18 @@ const waIdOf = (row: Element): string | null => row.getAttribute('data-wa-messag
 const contentTop = (container: HTMLElement, row: Element): number =>
   row.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
 
-/** Where a row of an anchor is among the rows now, -1 when it is gone. */
-const indexOfRow = (rows: Element[], { key, wa }: AnchorRow): number =>
-  rows.findIndex(row => row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE) === key || (wa !== null && waIdOf(row) === wa));
+/**
+ * Where a row of an anchor is among the rows now, -1 when it is gone. A history read since WhatsApp moved the chat to the
+ * lid names its message by that.
+ */
+const indexOfRow = (rows: Element[], { key, wa }: AnchorRow): number => {
+  const at = rows.findIndex(
+    row => row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE) === key || (wa !== null && waIdOf(row) === wa),
+  );
+  if (at !== -1 || wa === null) return at;
+  const isRow = isIdOf(wa);
+  return rows.findIndex(row => isRow(waIdOf(row) ?? ''));
+};
 
 /** What a reader is held by: the first row of the anchor that is still there, and where it is among the rows now. */
 function heldRow(rows: Element[], anchor: ScrollAnchor | null): { row: AnchorRow; at: number } | null {

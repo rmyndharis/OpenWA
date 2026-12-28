@@ -2517,11 +2517,17 @@ test('a reader further back is held as an older page lands with the history stil
 
 // A refresh reads as many pages as the thread had: what arrived in the gap takes the place of its oldest rows. A message
 // that came live has another id than its stored row, so after a while the refresh can draw every one of them anew.
-for (const anew of [false, true]) {
-  test(`a refresh that takes rows from the top of the thread holds the reader on their row${anew ? ', also when it draws all of them anew' : ''}`, async () => {
+// Once WhatsApp has moved the chat to the contact's lid, the history names them by that.
+const drawnAgain: Array<[string, (row: Row) => Row]> = [
+  ['', r => r],
+  [', also when it draws all of them anew', r => ({ ...r, id: `stored-${r.id}` })],
+  [', also when it names all of them by the lid', r => ({ ...r, id: `lid-${r.id}`, wa: `false_777@lid_${r.id}` })],
+];
+for (const [what, again] of drawnAgain) {
+  test(`a refresh that takes rows from the top of the thread holds the reader on their row${what}`, async () => {
     const { render, screen, fireEvent, cleanup } = rtl;
     cleanup();
-    const t: Thread = { rows: textRows('a', 46).map(r => ({ ...r, wa: `W${r.id}` })), top: 0 };
+    const t: Thread = { rows: textRows('a', 46).map(r => ({ ...r, wa: `false_628111@c.us_${r.id}` })), top: 0 };
     const restore = installRows(t);
     try {
       const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
@@ -2529,7 +2535,7 @@ for (const anew of [false, true]) {
       fireEvent.scroll(el);
       readerScrollsTo(el, 2050);
       rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
-      t.rows = [...t.rows.slice(5).map(r => (anew ? { ...r, id: `stored-${r.id}` } : r)), ...textRows('n', 5)];
+      t.rows = [...t.rows.slice(5).map(again), ...textRows('n', 5)];
       rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
       assert.equal(el.scrollTop, 2050 - 500);
       fireEvent.scroll(el); // the correction's own event
