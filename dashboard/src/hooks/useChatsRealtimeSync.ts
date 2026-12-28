@@ -36,8 +36,8 @@ import {
   updateCachedMessages,
   cachedSessionThreads,
   hasCachedSessionMessage,
-  readThreadsAgain,
 } from './useChatMessages';
+import { readAgain } from '../utils/readAgain';
 import { createReloadCoalescer, type ReloadCoalescer } from '../utils/reloadCoalescer';
 import { BACKGROUND_RELOAD_DEADLINE_MS, readKey, type ChatsSessionList } from './useChatsSessionList';
 
@@ -552,7 +552,7 @@ export function useChatsRealtimeSync({
   // and refetches on open, with no background fetch either way.
   const handleStatusReceived = useCallback(
     (event: { sessionId: string }) => {
-      queryClient.invalidateQueries({ queryKey: ['contact-statuses', event.sessionId] });
+      void readAgain(queryClient, ['contact-statuses', event.sessionId]);
     },
     [queryClient],
   );
@@ -715,11 +715,11 @@ export function useChatsRealtimeSync({
     reconnectWasDisconnected.current = decision.wasDisconnected;
     const rejoined = rejoins !== rejoinsSeen.current;
     rejoinsSeen.current = rejoins;
-    if (rejoined && selectedSessionId) void readThreadsAgain(queryClient, ['messages', selectedSessionId]);
+    if (rejoined && selectedSessionId) void readAgain(queryClient, ['messages', selectedSessionId]);
     if (decision.invalidate || rejoined) {
       // Statuses are live now (status.received): a story posted during the socket gap would
       // otherwise stay invisible until a focus refetch.
-      queryClient.invalidateQueries({ queryKey: ['contact-statuses', selectedSessionId] });
+      void readAgain(queryClient, ['contact-statuses', selectedSessionId]);
       // So is a session.status frame: a session that connected or dropped during the gap is read from the list.
       void relistSessions();
       // The sidebar list is local state, so previews, unread counts and chats started during the gap
@@ -757,7 +757,7 @@ export function useChatsRealtimeSync({
   // another session was selected or the page was away. Mark them stale on a mount or a session switch
   // so the open one refetches and the others do when opened, with or without a live feed.
   useEffect(() => {
-    if (selectedSessionId) void readThreadsAgain(queryClient, ['messages', selectedSessionId]);
+    if (selectedSessionId) void readAgain(queryClient, ['messages', selectedSessionId]);
   }, [selectedSessionId, queryClient]);
 
   useEffect(() => {
@@ -766,7 +766,7 @@ export function useChatsRealtimeSync({
       subscribe(selectedSessionId, SESSION_EVENTS);
       // Events sent while the socket was down were not delivered: after a reconnect, a cached thread
       // may miss some. Mark them stale the same way.
-      void readThreadsAgain(queryClient, ['messages', selectedSessionId]);
+      void readAgain(queryClient, ['messages', selectedSessionId]);
       return () => {
         // A session that stays on for alerts keeps the rooms they use (the effect below joins them again, which changes
         // nothing): leaving all of them would miss what it receives until that join is checked and done.

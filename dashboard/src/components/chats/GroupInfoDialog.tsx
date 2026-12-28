@@ -19,6 +19,7 @@ import { isUncertainSendOutcome } from '../../utils/composerSend';
 import { formatPhoneForDisplay, isolateNumber } from '../../utils/formatPhone';
 import { MEDIA_UPLOAD_MAX_BYTES } from '../../utils/mediaUpload';
 import { normalizePhoneDigits } from '../../utils/phone';
+import { readAgain } from '../../utils/readAgain';
 import { onTabListKeyDown } from '../../utils/tabKeys';
 import ChatAvatar from './ChatAvatar';
 
@@ -150,8 +151,8 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
   const pendingRef = useRef<string | null>(null);
 
   const readPictures = async () => {
-    await queryClient.invalidateQueries({ queryKey: ['profilePicture', session.id, group.id] });
-    await queryClient.invalidateQueries({ queryKey: ['profilePictures', session.id] });
+    await readAgain(queryClient, ['profilePicture', session.id, group.id]);
+    await readAgain(queryClient, ['profilePictures', session.id]);
   };
   // A change without a clear answer can have been made all the same: the group tells, and its row takes the name.
   const readAfter = (err: unknown) => {
