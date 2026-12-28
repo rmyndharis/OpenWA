@@ -10,6 +10,7 @@ import type { EventsGateway } from '../events/events.gateway';
 import type { WebhookService } from '../webhook/webhook.service';
 import type { StatusStoreService } from '../status-store/status-store.service';
 import type { SessionLidResolver } from '../session/session-lid-resolver.service';
+import { waitUntil } from '../../../test/helpers/wait-until';
 
 /**
  * A delete or edit through the API acts on a message the engine found in the chat its caller named, which may be
@@ -248,6 +249,75 @@ describe('a delete or edit through the API, judged by the chat the engine found 
         expect(persisted).toEqual(['text', 'revoked']);
       },
     );
+
+    // It is written under the id its caller named and under the one the engine answers.
+    it.each([
+      ['its older id', idIn(PHONE)],
+      ['its key alone', '3EB0'],
+    ])(
+      'keeps an edit made on the phone while one through the API that names %s is written',
+      async (_named, messageId) => {
+        await store({ waMessageId: NOW, chatId: LID, to: PHONE, direction: MessageDirection.OUTGOING });
+        engine.editMessage.mockImplementation(() => {
+          const read = messages.findOne.bind(messages);
+          jest.spyOn(messages, 'findOne').mockImplementationOnce(options => {
+            projector.applyMessageEditQueued('s1', {
+              messageId: NOW,
+              chatId: LID,
+              body: 'edited on the phone',
+              senderId: SELF,
+              from: SELF,
+              to: PHONE,
+              fromMe: true,
+              isGroup: false,
+              type: 'text',
+              hasMedia: false,
+              timestamp: 2,
+            });
+            return read(options);
+          });
+          return Promise.resolve({ id: NOW, timestamp: 1, engineChatId: LID });
+        });
+
+        await service.editMessage('s1', { chatId: PHONE, messageId, body: 'edited' });
+        await projector.inMessageTurn('s1', NOW, () => Promise.resolve());
+
+        expect(await row(NOW)).toMatchObject({ body: 'edited on the phone' });
+      },
+    );
+
+    it('is taken back at once from its delivery on its way when it is deleted by its older id', async () => {
+      let goOn!: () => void;
+      const hooked = new Promise<void>(resolve => (goOn = resolve));
+      hooks.register('slow', 'message:sent', () => hooked.then(() => ({ continue: true })));
+      projector.handleOwnSendEcho('s1', engine as unknown as IWhatsAppEngine, {
+        id: NOW,
+        chatId: LID,
+        from: SELF,
+        to: PHONE,
+        body: 'the original text',
+        type: 'text',
+        timestamp: 1,
+        fromMe: true,
+        isGroup: false,
+        kind: 'individual',
+      });
+      // The deletion is written behind another change of the message.
+      let written!: () => void;
+      projector.enqueueMessageMutation('s1', NOW, () => new Promise(resolve => (written = resolve)));
+      engine.deleteMessage.mockResolvedValue({ id: NOW, engineChatId: LID });
+      const queued = jest.spyOn(projector, 'recordRevoke');
+      const deleted = service.deleteMessage('s1', { chatId: PHONE, messageId: idIn(PHONE) });
+      await waitUntil(() => queued.mock.calls.length > 0);
+
+      goOn();
+      await projector.drainInboundCommits('s1', 5_000);
+      written();
+      await deleted;
+
+      expect(await row(NOW)).toMatchObject({ type: 'revoked', body: '' });
+      expect(persisted).not.toContain('text');
+    });
 
     it('leaves the message of another contact that has the same key alone', async () => {
       const other = '628777@c.us';

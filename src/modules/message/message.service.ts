@@ -89,6 +89,13 @@ const storedIdsIn = (messageId: string, chatIds: string[]): string[] => [
 const apiChangeSource = <K extends 'revoke' | 'edit'>(kind: K, callerChatId: string, engineChatId?: string) =>
   engineChatId ? { kind, chatId: engineChatId, callerChatId } : { kind, chatId: callerChatId };
 
+/**
+ * The ids a delete or edit through the API is written under: the one its caller named and, when the engine answers
+ * another form of it, that one too. Both writes are queued at once, as the second would undo an edit that came between.
+ */
+const changedIds = (named: string, answered: unknown): string[] =>
+  typeof answered === 'string' && answered && answered !== named ? [named, answered] : [named];
+
 export interface GetMessagesOptions extends MessageWindow {
   chatId?: string;
   /** Filter by sender. A phone matches stored `@c.us`/`@s.whatsapp.net` ids AND any lid resolving to it. Group messages match on `author` (the real sender) as well as `from` (which holds the group JID). */
@@ -1222,10 +1229,9 @@ export class MessageService implements PluginMessagePort {
     // when the engine found the message under another form of that id, under the one it keys it by: whatsapp-web.js
     // also takes the bare key id of a message it stores under the serialized id.
     const source = apiChangeSource('revoke', dto.chatId, engineChatId);
-    await this.messageProjector.recordRevoke(sessionId, dto.messageId, source);
-    if (typeof deleted === 'string' && deleted && deleted !== dto.messageId) {
-      await this.messageProjector.recordRevoke(sessionId, deleted, source);
-    }
+    await Promise.all(
+      changedIds(dto.messageId, deleted).map(id => this.messageProjector.recordRevoke(sessionId, id, source)),
+    );
   }
 
   // ========== Edit Message ==========
@@ -1259,10 +1265,11 @@ export class MessageService implements PluginMessagePort {
     // is: whatsapp-web.js also takes the bare key id of a message it stores under the serialized id, and its own
     // edit event, which it does not raise for a text the page already shows, is the only other writer.
     const source = { ...apiChangeSource('edit', finalDto.chatId, result.engineChatId), fromMe: true };
-    await this.messageProjector.recordOutboundMessageEdit(sessionId, finalDto.messageId, finalDto.body, source);
-    if (typeof result.id === 'string' && result.id && result.id !== finalDto.messageId) {
-      await this.messageProjector.recordOutboundMessageEdit(sessionId, result.id, finalDto.body, source);
-    }
+    await Promise.all(
+      changedIds(finalDto.messageId, result.id).map(id =>
+        this.messageProjector.recordOutboundMessageEdit(sessionId, id, finalDto.body, source),
+      ),
+    );
     return { messageId: result.id, timestamp: result.timestamp };
   }
 
