@@ -1878,8 +1878,9 @@ history sync stores it: no webhook or WebSocket event is raised.
 }
 ```
 
-`fetched` is `false` when the file was stored already, in which case WhatsApp is not asked. `filename` is there when the
-sender gave one, and `sizeBytes` is left out for a file stored already when the storage does not tell its size.
+`fetched` is `false` when the file was stored already, in which case WhatsApp is not asked, or when the delivery of the
+message or another request stored it in the meantime. `filename` is there when the sender gave one, and `sizeBytes` is
+left out for a file stored already when the storage does not tell its size.
 
 The file goes where that of a message that just arrived goes: into the row, and into the archive when
 `CHAT_MEDIA_ARCHIVE_ENABLED=true` and the archive takes it (`CHAT_MEDIA_ARCHIVE_MAX_BYTES`, and
