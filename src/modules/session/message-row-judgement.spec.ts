@@ -29,6 +29,7 @@ describe('a stored row judged by the chat its whatsapp-web.js id names', () => {
   it.each<[string, JudgedRow, string]>([
     ['a post the account made in a channel on its phone', post, CHANNEL],
     ['such a post that a hook moved', moved(post), CHANNEL],
+    ['one that a hook moved and gave another receiver', { ...moved(post), to: OTHER }, CHANNEL],
     ['one moved before the chat the engine reported was kept', { ...post, chatId: OTHER }, CHANNEL],
     ['the copy of a list message, stored by the number', listCopy, LID],
     ['such a copy that a hook moved', moved(listCopy), LID],
