@@ -238,6 +238,7 @@ export const deletedPlaceholder = (message: InboundMessageData): InboundMessageD
     isForwarded,
     forwardingScore,
     adReferral,
+    isAiGenerated,
     ...kept
   } = message;
   /* eslint-enable @typescript-eslint/no-unused-vars */

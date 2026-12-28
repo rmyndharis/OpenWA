@@ -341,6 +341,7 @@ export class BaileysInboundMedia {
         mentionedJids: context.mentionedJids,
         isForwarded: context.isForwarded,
         forwardingScore: context.forwardingScore,
+        isAiGenerated: msg.is1PBizBotMessage,
         adReferral: context.adReferral,
         backgroundArgb: context.backgroundArgb,
         font: context.font,

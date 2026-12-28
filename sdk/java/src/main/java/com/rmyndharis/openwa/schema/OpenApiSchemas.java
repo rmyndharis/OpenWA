@@ -210,6 +210,7 @@ public final class OpenApiSchemas {
         List<String> mentionedIds,
         Boolean isForwarded,
         Double forwardingScore,
+        Boolean isAiGenerated,
         ChatHistoryCallDto call,
         Boolean isLidSender,
         String senderPhone,

@@ -337,6 +337,8 @@ type ChatHistoryMessage struct {
 	// 64-bit so it cannot overflow.
 	IsForwarded     bool  `json:"isForwarded,omitempty"`
 	ForwardingScore int64 `json:"forwardingScore,omitempty"`
+	// IsAIGenerated is true when WhatsApp marks the message as written by a business's AI agent.
+	IsAIGenerated bool `json:"isAiGenerated,omitempty"`
 	// HDCopyOf is the id of the message a copy sent beside a photo or video (in HD, for instance) copies.
 	HDCopyOf        string          `json:"hdCopyOf,omitempty"`
 	Author          string          `json:"author,omitempty"`

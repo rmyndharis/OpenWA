@@ -325,6 +325,13 @@ export class ChatHistoryMessageDto {
   })
   forwardingScore?: number;
 
+  @ApiPropertyOptional({
+    description:
+      'True when WhatsApp marks the message as written by the AI agent of a WhatsApp Business account. Absent otherwise, which does not say that a person wrote it.',
+    example: true,
+  })
+  isAiGenerated?: boolean;
+
   @ApiPropertyOptional({ type: ChatHistoryCallDto, description: 'Set for `call` messages.' })
   call?: ChatHistoryCallDto;
 
