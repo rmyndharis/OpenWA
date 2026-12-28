@@ -937,12 +937,12 @@ export class MessageService implements PluginMessagePort {
           await this.messageProjector.storeOnRequest(sessionId, engine, message, storedIdsIn(message.id, chatIds));
           return answer;
         });
-        // Its live delivery can have stored the message meanwhile, file included.
-        const arrived = await this.describeStoredMedia(sessionId, chatIds, messageId);
-        if (arrived) return arrived;
         // Behind what waited: a message deleted meanwhile is not downloaded.
         row = await this.messageProjector.inMessageTurn(sessionId, messageId, () => findRow(chatIds));
         if (!row || row.type === 'revoked') throw notFound();
+        // Its live delivery, or a request by the other name of the chat, can have stored the file meanwhile.
+        const arrived = await this.describeStoredMedia(sessionId, chatIds, messageId);
+        if (arrived) return arrived;
       }
       // An id of Baileys names neither the chat nor the author, so another member of a group can send a message under it.
       // The engine holds that one until the session has judged it.

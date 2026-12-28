@@ -418,6 +418,28 @@ describe('fetching the file of one message', () => {
         expect(to.download).not.toHaveBeenCalled();
       });
 
+      it('is not downloaded again when a request by the other name stored its file while this one waited', async () => {
+        const to = moved();
+        await to.store();
+        const lookUp = to.findMessageMedia.getMockImplementation()!;
+        let goOn: (() => void) | undefined;
+        to.findMessageMedia.mockImplementation((chatId, messageId) => {
+          if (chatId === CHAT && !goOn) {
+            to.projector.enqueueMessageMutation(SESSION, ID, () => new Promise(resolve => (goOn = resolve)));
+          }
+          return lookUp(chatId, messageId);
+        });
+        const waiting = to.fetch(NEW, LID);
+        await waitUntil(() => goOn !== undefined);
+
+        await expect(to.fetch(NEW)).resolves.toMatchObject({ fetched: true });
+        goOn!();
+
+        await expect(waiting).resolves.toMatchObject({ fetched: false });
+        expect(to.download).toHaveBeenCalledTimes(1);
+        expect(to.files.size).toBe(1);
+      });
+
       it.each([
         ['409', 'the page reloads', new EnginePageReloadingError(), { status: 409 }],
         ['409', 'the session stops', new EngineNotReadyError(), { status: 409 }],
