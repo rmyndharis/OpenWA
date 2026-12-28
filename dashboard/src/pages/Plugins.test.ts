@@ -256,6 +256,38 @@ test('a clear that answers after the operator switched sessions leaves the new s
   assert.equal(screen.getByLabelText<HTMLInputElement>('Greeting').value, 'hey');
 });
 
+// The clear can have been made all the same, at once or after the first read. A read that shows no override any more
+// can come much later, with the window's next focus, so what was typed since stays.
+test('an override cleared without an answer leaves the form once a read shows it gone', async () => {
+  const { screen, fireEvent, waitFor, act } = rtl;
+  const text = (title: string) => ({ type: 'string', title });
+  pluginOverride = {
+    config: { greeting: 'hello', sign: 'Bye' },
+    configSchema: { type: 'object', properties: { greeting: text('Greeting'), sign: text('Sign-off') } },
+  };
+  sessionConfig = { [SESSION.id]: { greeting: 'hi', sign: 'Ciao' } };
+  await openSessionOverride('Main ●');
+  const greeting = await screen.findByLabelText<HTMLInputElement>('Greeting');
+  const sign = screen.getByLabelText<HTMLInputElement>('Sign-off');
+  const save = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save override' });
+
+  changesUnanswered = true;
+  fireEvent.click(screen.getByRole('button', { name: 'Clear override' }));
+  await waitFor(() => assert.equal(requested.filter(path => path === '/api/plugins').length, 2));
+  await waitFor(() => assert.equal(queryClient?.isFetching(), 0));
+  assert.deepEqual([greeting.value, sign.value], ['hi', 'Ciao'], 'the form dropped an override that is still stored');
+
+  fireEvent.change(sign, { target: { value: 'Later' } });
+  sessionConfig = {};
+  await act(() => queryClient!.refetchQueries({ queryKey: ['plugins'] }));
+  await waitFor(() => assert.deepEqual([greeting.value, sign.value], ['hello', 'Later']));
+
+  changesUnanswered = false;
+  putReply = { success: true };
+  fireEvent.click(save());
+  await waitFor(() => assert.deepEqual(putBodies, [{ config: { sign: 'Later' } }]));
+});
+
 test('a catalog prefetch that fails after the Catalog tab opened shows the error with a retry', async () => {
   const { screen, fireEvent } = rtl;
   let failCatalog!: () => void;

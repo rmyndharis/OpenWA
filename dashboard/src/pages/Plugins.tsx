@@ -502,12 +502,31 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selSession, plugin.id]);
 
+  // A clear that failed can have been made all the same. Once a read shows no override, the fields that are still as
+  // they were then go back to Global, as after a clear that was answered: the next save would store them again.
+  const [failedClear, setFailedClear] = useState<{ sid: string; form: Record<string, unknown> } | null>(null);
+  useEffect(() => {
+    const props = plugin.configSchema?.properties;
+    if (!props || failedClear?.sid !== selSession) return;
+    if (Object.keys(plugin.sessionConfig?.[selSession] ?? {}).length > 0) return;
+    setFailedClear(null);
+    setOverrideCfg(current =>
+      Object.fromEntries(
+        Object.entries(props).map(([key, field]) => [
+          key,
+          current[key] === failedClear.form[key] ? seedForField(field, plugin.config, key) : current[key],
+        ]),
+      ),
+    );
+  }, [plugin, selSession, failedClear]);
+
   const saveOverride = async () => {
     if (savingOverrideRef.current || savingOverride || !selSession || !plugin.configSchema?.properties) return;
     // Enforce the schema's HTML constraint hints (required/min/max/pattern) before saving.
     if (overrideFormRef.current && !overrideFormRef.current.reportValidity()) return;
     savingOverrideRef.current = true;
     setSavingOverride(true);
+    setFailedClear(null);
     onBusyDeltaRef.current?.(1);
     try {
       // A rejected save answers 200 + {success:false}; the absence of a throw is not success.
@@ -535,6 +554,7 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
     if (savingOverrideRef.current || savingOverride || !sid) return;
     savingOverrideRef.current = true;
     setSavingOverride(true);
+    setFailedClear(null);
     onBusyDeltaRef.current?.(1);
     try {
       const res = await pluginsApi.updateSessionConfig(plugin.id, sid, {});
@@ -553,6 +573,7 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
       if (mountedRef.current) toast.success(t('plugins.toasts.savedTitle'), t('plugins.toasts.savedDesc'));
     } catch (err) {
       if (mountedRef.current) {
+        setFailedClear({ sid, form: overrideCfg });
         toast.error(t('plugins.toasts.saveFailed'), err instanceof Error ? err.message : t('common.unknownError'));
       }
     } finally {

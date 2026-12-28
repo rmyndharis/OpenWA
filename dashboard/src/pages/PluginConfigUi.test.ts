@@ -19,6 +19,8 @@ let putReply: { success: boolean; message?: string } = { success: true };
 let putBodies: unknown[] = [];
 // What a save fails with when the config route takes it without answering it.
 let putUnanswered: Error | null = null;
+// How often the plugin list was read.
+let listReads = 0;
 
 function installFetchStub(): void {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -29,7 +31,10 @@ function installFetchStub(): void {
       if (putUnanswered) return Promise.reject(putUnanswered);
       return Promise.resolve(jsonResponse(putReply));
     }
-    if (path === '/api/plugins') return Promise.resolve(jsonResponse(pluginsList));
+    if (path === '/api/plugins') {
+      listReads++;
+      return Promise.resolve(jsonResponse(pluginsList));
+    }
     if (path.startsWith('/api/plugins/p1/config-ui')) return Promise.resolve(new Response(pluginHtml, { status: 200 }));
     if (path === '/api/plugins/catalog') return Promise.resolve(jsonResponse([]));
     return Promise.resolve(jsonResponse({ message: `unstubbed ${path}` }, 404));
@@ -74,6 +79,7 @@ afterEach(() => {
   pluginsList = [];
   putReply = { success: true };
   putBodies = [];
+  listReads = 0;
 });
 
 function renderPlugins(): void {
@@ -224,6 +230,8 @@ for (const [error, reason] of [
       messageFrom(iframe.contentWindow as Window, { type: 'config:save', config: { field1: 'x' } });
 
       await rtl.waitFor(() => assert.deepEqual(posted, [{ type: 'config:error', message: i18next.t(reason) }]));
+      // The gateway can have stored it all the same, so the values the editor opens with next are read again.
+      await rtl.waitFor(() => assert.equal(listReads, 2));
     } finally {
       putUnanswered = null;
     }
