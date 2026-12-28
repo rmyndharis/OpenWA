@@ -1217,7 +1217,7 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       expect(handedOver.sort()).toEqual(['newer: edited text', 'older: edited text']);
     });
 
-    it('lets go of an edit kept under the older id once a delete through the API by the newer one landed', async () => {
+    it('lets go of what is kept under the older id once a delete through the API by the newer one landed', async () => {
       await storeUnder(older);
       outage = 'on';
       await projector.recordOutboundMessageEdit(sessionId, older, 'edited text', {
@@ -1226,6 +1226,8 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
         callerChatId: CHAT,
         fromMe: true,
       });
+      projector.applyReactionQueued(sessionId, { messageId: older, chatId: lid, senderId: lid, reaction: 'liked' });
+      await settle();
       expect(heldOnThisNode(older)).toBe(true);
       outage = 'off';
       await deleteThroughApi(newer);
@@ -1267,26 +1269,64 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       expect(await outboxOf(older)).toEqual([{ state: 'pending', body: REFUSED }]);
     });
 
-    it('hands the text of an edit that names only the lid to one kept under the older id', async () => {
-      await storeUnder(newer);
-      outage = 'on';
-      await projector.recordOutboundMessageEdit(sessionId, older, 'first edit', {
-        kind: 'edit',
-        chatId: lid,
-        callerChatId: CHAT,
-        fromMe: true,
-      });
-      outage = 'off';
-      await projector.recordOutboundMessageEdit(sessionId, newer, 'second edit', {
-        kind: 'edit',
-        chatId: lid,
-        callerChatId: lid,
-        fromMe: true,
-      });
-      await recover();
+    describe('an edit kept under the older id, and a newer one that names only the lid', () => {
+      const editOlder = (body: string): Promise<void> => {
+        const source = { kind: 'edit', chatId: lid, callerChatId: CHAT, fromMe: true } as const;
+        return projector.recordOutboundMessageEdit(sessionId, older, body, source);
+      };
+      const editNewer = (body: string): Promise<void> => {
+        const source = { kind: 'edit', chatId: lid, callerChatId: lid, fromMe: true } as const;
+        return projector.recordOutboundMessageEdit(sessionId, newer, body, source);
+      };
 
-      expect(await rowOf(newer)).toMatchObject({ body: 'second edit' });
-      expect(handedOver).toEqual(['newer: second edit']);
+      it('writes the newer text to the row', async () => {
+        await storeUnder(newer);
+        outage = 'on';
+        await editOlder('first edit');
+        outage = 'off';
+        await editNewer('second edit');
+        await recover();
+
+        expect(await rowOf(newer)).toMatchObject({ body: 'second edit' });
+        expect(handedOver).toEqual(['newer: second edit']);
+      });
+
+      it('writes the newer text to the row under each id, also once the older one was written there', async () => {
+        await storeUnder(older);
+        await storeUnder(newer);
+        // The text of the first is written, then the database goes away before the row is marked.
+        const rows = ds.getRepository(Message);
+        const update = rows.update.bind(rows);
+        jest.spyOn(rows, 'update').mockImplementationOnce(async (...args) => {
+          const written = await update(...args);
+          jest.spyOn(rows, 'update').mockRejectedValueOnce(ioerr());
+          return written;
+        });
+        await editOlder('first edit');
+        expect(await rowOf(older)).toMatchObject({ body: 'first edit', metadata: null });
+        await editNewer('second edit');
+        await recover();
+
+        for (const id of [older, newer]) {
+          expect(await rowOf(id)).toMatchObject({ body: 'second edit', metadata: { edited: true } });
+          expect(await outboxOf(id)).toEqual([{ state: 'pending', body: 'second edit' }]);
+        }
+      });
+
+      it('leaves the newer text in the delivery under each id when the rows refuse both', async () => {
+        await storeUnder(older);
+        await storeUnder(newer);
+        outage = 'refuse';
+        await editOlder(REFUSED);
+        await projector.retryParkedChanges();
+        expect(await outboxOf(older)).toEqual([{ state: 'pending', body: REFUSED }]);
+        await editNewer(`${REFUSED}, again`);
+        await projector.retryParkedChanges();
+
+        for (const id of [older, newer]) {
+          expect(await outboxOf(id)).toEqual([{ state: 'pending', body: `${REFUSED}, again` }]);
+        }
+      });
     });
 
     it.each([
@@ -1365,10 +1405,15 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       ],
     ];
 
-    it.each(editByLid)('takes the place of an edit kept before its chat moved: %s', async (_what, change) => {
+    it.each<[string, string, string, string, () => unknown]>(
+      editByLid.flatMap(([what, change]): Array<[string, string, string, string, () => unknown]> => [
+        ['before its chat moved', what, older, CHAT, change],
+        ['since', what, newer, LID, change],
+      ]),
+    )('takes the place of an edit kept %s: %s', async (_when, _what, id, chatId, change) => {
       await storeRow(older, CHAT, true);
       outage = 'on';
-      editOnPhone(older, CHAT, 'first edit');
+      editOnPhone(id, chatId, 'first edit');
       await settle();
       outage = 'off';
       void change();
@@ -1394,6 +1439,18 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
             {
               what: 'a delete through the API',
               change: () => projector.recordRevoke(sessionId, newer, { kind: 'revoke', ...byLid }),
+              after: { type: 'revoked', body: '' },
+            },
+            {
+              what: 'a deletion for everyone',
+              change: () =>
+                projector.handleMessageRevoked(sessionId, engine, {
+                  id: 'NOTICE',
+                  revokedId: newer,
+                  chatId: LID,
+                  from: '628222@c.us',
+                  to: LID,
+                } as never),
               after: { type: 'revoked', body: '' },
             },
           ].map(({ what, change, after }): [string, string, () => unknown, Record<string, unknown>, boolean] => [
@@ -1446,20 +1503,28 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
     }
   });
 
-  it('keeps the latest reaction to a message that goes by two ids', async () => {
-    const older = `true_${CHAT}_3EB0`;
-    await storeRow(older, CHAT, true);
+  // The chat of a reaction is read from the key of the reaction, so it can be the lid beside the older id.
+  it.each([
+    ['the older id', CHAT, [CHAT]],
+    ['each id', LID, [CHAT, LID]],
+  ])('keeps the latest reaction to a message stored under %s', async (_where, firstChat, stored) => {
+    const idIn = (chatId: string): string => `true_${chatId}_3EB0`;
+    for (const chatId of stored) await storeRow(idIn(chatId), chatId, true);
     const react = (messageId: string, chatId: string, reaction: string): void =>
       projector.applyReactionQueued(sessionId, { messageId, chatId, senderId: '628222@c.us', reaction });
     outage = 'on';
-    react(older, CHAT, 'first');
+    react(idIn(CHAT), firstChat, 'first');
     await settle();
     outage = 'off';
-    react(`true_${LID}_3EB0`, LID, 'second');
+    react(idIn(LID), LID, 'second');
     await settle();
+    // The row it was written to is owed nothing more.
+    expect([...projector.recoveryQueue().records('change')]).toHaveLength(stored.length - 1);
     await recover();
 
-    expect((await rowOf(older))?.metadata).toEqual({ reactions: { '628222@c.us': 'second' } });
+    for (const chatId of stored) {
+      expect((await rowOf(idIn(chatId)))?.metadata).toEqual({ reactions: { '628222@c.us': 'second' } });
+    }
   });
 
   describe('an ack the database refused', () => {

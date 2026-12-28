@@ -381,12 +381,13 @@ describe('the chat a whatsapp-web.js message is announced and stored in', () => 
       };
 
       it.each([
-        ['sent', SENT],
-        ['received', RECEIVED],
-      ])('is announced as deleted alone when the edit of one %s still names the number', async (_way, model) => {
-        await storeBefore(model);
+        ['one sent', 'the number', SENT, PHONE, PHONE],
+        ['one received', 'the number', RECEIVED, PHONE, PHONE],
+        ['one sent that a message hook filed under another chat', 'the lid', SENT, LID, GROUP],
+      ])('is announced as deleted alone when the edit of %s names %s', async (_way, _which, model, remote, filed) => {
+        await storeBefore(model, PHONE, filed);
         const written = hold(idOf(model));
-        await edit({ ...model, remote: PHONE });
+        await edit({ ...model, remote });
         await revoke(model);
         written();
         await settle();
