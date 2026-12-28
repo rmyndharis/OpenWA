@@ -349,6 +349,25 @@ describe('the chat a whatsapp-web.js message is announced and stored in', () => 
       expect(indexed).toEqual([]);
     });
 
+    // The copies of a message sent to a broadcast list have the same key, each in the chat of its recipient.
+    it('is not the one of the contact whose number is on file for the lid when it names another number', async () => {
+      const other = '628999@c.us';
+      await storeBefore(SENT, other);
+      gateway.lids.findPhoneForLid.mockResolvedValue('628999');
+      const byApi = { chatId: LID, callerChatId: PHONE };
+
+      await edit(SENT);
+      await gateway.projector.recordOutboundMessageEdit(SESSION, idOf(SENT), 'hello, all', {
+        kind: 'edit',
+        ...byApi,
+        fromMe: true,
+      });
+      await gateway.projector.recordRevoke(SESSION, idOf(SENT), { kind: 'revoke', ...byApi });
+
+      expect(await gateway.row(storedIdOf(SENT, other))).toMatchObject({ body: 'hello', type: 'text' });
+      expect(indexed).toEqual([]);
+    });
+
     it.each([
       ['a group', `false_${GROUP}_KEY_${LID}`, GROUP],
       ['a channel', `false_${CHANNEL}_KEY`, CHANNEL],

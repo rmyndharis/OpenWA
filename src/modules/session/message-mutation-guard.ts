@@ -106,8 +106,10 @@ export async function storedSpellings(jid: string, directory?: ContactDirectory)
 /**
  * The ids a message a change names can be stored under, its own first. A whatsapp-web.js id names the chat, and when
  * WhatsApp moved a person's chat from the phone number to the lid, WhatsApp Web renamed it in the ids of the messages
- * too, while a row keeps the one it was stored under: the id is also taken in the chats the change names and under
- * the number known for the lid. An id that names no person's chat is the only one, with nothing looked up.
+ * too, while a row keeps the one it was stored under: the id is also taken in the chats the change names, or under the
+ * number on file for the lid when they name none. A change that names a number has the message's own, and the one on
+ * file can be another contact's, whose copy of a list message has the same key. An id that names no person's chat is
+ * the only one, with nothing looked up.
  */
 export async function storedMessageIds(
   waMessageId: string,
@@ -116,9 +118,12 @@ export async function storedMessageIds(
 ): Promise<string[]> {
   if (!source) return [waMessageId];
   const chat = SERIALIZED_MESSAGE_ID.exec(waMessageId)?.[2];
-  const phone = chat?.endsWith('@lid') ? await resolveLid?.(chat) : null;
-  const chats = [source.chatId, source.callerChatId, phone && `${phone}@c.us`];
-  return [...new Set([waMessageId, ...chats.map(id => messageIdInChat(waMessageId, toNeutralJid(id ?? '')))])];
+  const chats = [source.chatId, source.callerChatId].map(id => toNeutralJid(id ?? ''));
+  if (chat?.endsWith('@lid') && !chats.some(id => id.endsWith('@c.us'))) {
+    const phone = await resolveLid?.(chat);
+    if (phone) chats.push(`${phone}@c.us`);
+  }
+  return [...new Set([waMessageId, ...chats.map(id => messageIdInChat(waMessageId, id))])];
 }
 
 /**
