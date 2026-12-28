@@ -244,6 +244,12 @@ describe('buildIncomingMessageBase', () => {
     }
   });
 
+  it('does not infer ordinary image eligibility from whatsapp-web.js browser fields', () => {
+    const _data = { ephemeralDuration: 0, isEphemeral: false, isViewOnce: false };
+    const image = buildIncomingMessageBase({ ...base, type: 'image', _data });
+    expect(image).not.toHaveProperty('ordinaryImageEligible');
+  });
+
   it('flags a received message the AI agent of a business wrote', () => {
     expect(buildIncomingMessageBase({ ...base, _data: { bizBotType: 'biz_1p' } }).isAiGenerated).toBe(true);
   });

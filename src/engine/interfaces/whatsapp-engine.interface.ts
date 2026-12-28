@@ -126,6 +126,8 @@ export type MessageType =
   | 'unknown';
 
 export interface IncomingMessage {
+  /** Live direct image with explicit non-view-once and non-disappearing metadata. Missing means unproven. */
+  ordinaryImageEligible?: boolean;
   id: string;
   from: string;
   to: string;

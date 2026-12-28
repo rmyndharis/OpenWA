@@ -181,6 +181,16 @@ export class MessagePersistOutbox {
     const prepared = this.turns
       .startHookChain(id, engine, turn, messageData, delivery, quoteOwner, current => {
         const identity = identityOf(current);
+        // A plugin can replace the image without changing the message identity.
+        const eligible =
+          current.ordinaryImageEligible === true &&
+          current.type === 'image' &&
+          current.kind === 'individual' &&
+          current.fromMe === false &&
+          current.isGroup === false &&
+          current.ephemeralDuration == null &&
+          !delivery.edited &&
+          this.hookManager.hasHooks('message:received') === false;
         // The message the chain last held: the one it was handed, then each rewrite it accepted.
         let held = current;
         return this.hookManager
@@ -194,12 +204,14 @@ export class MessagePersistOutbox {
               return true;
             },
           })
-          .then(({ data }) =>
-            this.prepareInboundMessage(
-              id,
-              messageOrLastHeld(this.logger, id, 'message:received', data, held, identity),
-            ),
-          );
+          .then(({ data }) => {
+            let result = messageOrLastHeld(this.logger, id, 'message:received', data, held, identity);
+            if (!eligible && Object.hasOwn(result, 'ordinaryImageEligible')) {
+              result = { ...result };
+              delete result.ordinaryImageEligible;
+            }
+            return this.prepareInboundMessage(id, result);
+          });
       })
       .catch(onFailure);
     const outcome = deferred<InboundOutcome | undefined>();

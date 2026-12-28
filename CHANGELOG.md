@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Webhooks and WebSocket:** `message.received` can include `ordinaryImageEligible: true` for live direct Baileys images with explicit non-view-once and non-disappearing metadata. Missing means unproven. Media handling is unchanged.
+
 ## [0.42.1] - 2026-12-28
 
 ### Added

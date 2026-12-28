@@ -797,6 +797,26 @@ describe('MessageProjector (inbound projection)', () => {
       expect(eventsGateway.emitMessage).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      { hooks: false, edited: false, expected: true },
+      { hooks: true, edited: false, expected: undefined },
+      { hooks: false, edited: true, expected: undefined },
+    ])('projects the ordinary image hint with hooks=$hooks, edited=$edited', async ({ hooks, edited, expected }) => {
+      const engine = makeEngine();
+      engines.set(SESSION_ID, engine);
+      Object.assign(hookManager, { hasHooks: () => hooks });
+      const image = makeIncoming({
+        type: 'image',
+        ordinaryImageEligible: true,
+        originalBody: edited ? 'before' : undefined,
+      });
+      projector.handleInboundMessage(SESSION_ID, engine, image);
+      await settle();
+      expect(dispatchPayload(webhookService.dispatch).ordinaryImageEligible).toBe(expected);
+      const calls = eventsGateway.emitMessage.mock.calls as Array<[string, IncomingMessage]>;
+      expect(calls[0][1].ordinaryImageEligible).toBe(expected);
+    });
+
     it('persists, broadcasts and dispatches a normal inbound message', async () => {
       const engine = makeEngine();
       engines.set(SESSION_ID, engine);

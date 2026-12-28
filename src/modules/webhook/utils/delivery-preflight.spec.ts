@@ -23,7 +23,7 @@ describe('DeliveryPreflight', () => {
       active: true,
     }) as unknown as Webhook;
 
-  const makeHarness = (maxPayloadBytes = 1024 * 1024) => {
+  const makeHarness = (maxPayloadBytes = 1024 * 1024, hooks = false) => {
     const insertFailure = jest.fn().mockResolvedValue({});
     const failureRepository = {
       count: jest.fn().mockResolvedValue(0),
@@ -40,6 +40,7 @@ describe('DeliveryPreflight', () => {
     const executeHook = jest.fn().mockResolvedValue({ continue: true, data: {} });
     const hookManager = {
       execute: executeHook,
+      hasHooks: () => hooks,
       isPreEgressFailClosed: jest.fn().mockReturnValue(false),
     } as unknown as HookManager;
     const logError = jest.fn();
@@ -52,6 +53,25 @@ describe('DeliveryPreflight', () => {
     const preflight = new DeliveryPreflight(failureRepository, configService, hookManager, logger);
     return { preflight, insertFailure, executeHook, logError };
   };
+
+  it.each([
+    { hooks: false, extra: {}, expected: true },
+    { hooks: false, extra: { edited: true }, expected: undefined },
+    { hooks: false, extra: { ephemeralDuration: 60 }, expected: undefined },
+    { hooks: true, extra: {}, expected: undefined },
+  ])('serializes the ordinary image hint with hooks=$hooks, extra=$extra', async ({ hooks, extra, expected }) => {
+    const { preflight } = makeHarness(undefined, hooks);
+    const baseData = { type: 'image', ordinaryImageEligible: true, ...extra };
+    const result = await preflight.preflightDelivery(makeWebhook(), 'del', 'key', {
+      sessionId: 'session',
+      event: 'message.received',
+      baseData,
+    });
+    if (!result || typeof result === 'string') throw new Error('Expected a delivery');
+    const payload = JSON.parse(result.body) as { data: Record<string, unknown> };
+    expect(payload.data.ordinaryImageEligible).toBe(expected);
+    expect(baseData.ordinaryImageEligible).toBe(true);
+  });
 
   it.each([
     ['30-level DAG', 30],

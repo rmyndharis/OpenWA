@@ -35,7 +35,7 @@ const silent = { log() {}, debug() {}, verbose() {}, warn() {}, error() {} };
  * Feed one message through the upsert handler and resolve with whichever callback it reaches first.
  * A message that reaches none resolves as 'none' once the handler has had time to settle.
  */
-function deliver(object, { wire = false } = {}) {
+function deliver(object, { wire = false, type = 'notify' } = {}) {
   let message = lib.proto.WebMessageInfo.fromObject({ messageTimestamp: 1_700_000_000, ...object });
   // Encoded and decoded again, the message is in the form the socket hands over after reading the bytes.
   if (wire) message = lib.proto.WebMessageInfo.decode(lib.proto.WebMessageInfo.encode(message).finish());
@@ -69,12 +69,58 @@ function deliver(object, { wire = false } = {}) {
       getOnPresenceUpdate: () => undefined,
       getOnCallOutcome: () => undefined,
     });
-    events.handleMessagesUpsert({ messages: [message], type: 'notify' });
+    events.handleMessagesUpsert({ messages: [message], type });
     setTimeout(() => resolve({ kind: 'none' }), 2000).unref();
   });
 }
 
 const inbound = (id, message, key = {}) => ({ key: { id, remoteJid: PEER, fromMe: false, ...key }, message });
+
+test('only an unwrapped live direct image with explicit wire negatives gets the ordinary image hint', async () => {
+  const imageMessage = { mimetype: 'image/jpeg', viewOnce: false, contextInfo: { expiration: 0 } };
+  const message = { imageMessage };
+  const ordinary = inbound('IMG', message);
+  for (const [remoteJid, mimetype] of [
+    [PEER, 'image/jpeg'],
+    [LID, 'image/png'],
+  ]) {
+    const content = { imageMessage: { ...imageMessage, mimetype } };
+    const { payload } = await deliver(inbound('IMG', content, { remoteJid }), { wire: true });
+    assert.equal(payload.ordinaryImageEligible, true);
+    assert.equal(payload.media.omitted, true);
+  }
+  const replay = await deliver(ordinary, { wire: true, type: 'append' });
+  assert.equal(replay.payload.ordinaryImageEligible, undefined);
+  for (const object of [
+    inbound('IMG', message, { remoteJid: GROUP }),
+    inbound('IMG', message, { fromMe: true }),
+    { ...ordinary, ephemeralDuration: 60 },
+    { ...ordinary, broadcast: true },
+    { ...ordinary, ephemeralStartTimestamp: 1 },
+    { ...ordinary, keepInChat: {} },
+    { ...ordinary, revokeMessageTimestamp: 1 },
+    { ...ordinary, message: { ...message, messageContextInfo: {} } },
+    ...['viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension', 'ephemeralMessage', 'editedMessage'].map(
+      wrapper => inbound('IMG', { [wrapper]: { message } }),
+    ),
+    ...[
+      { viewOnce: undefined },
+      { viewOnce: true },
+      { contextInfo: {} },
+      { contextInfo: { expiration: 60 } },
+      { contextInfo: { expiration: 0, afterReadDuration: 1 } },
+      { contextInfo: { expiration: 0, isSpoiler: true } },
+      { contextInfo: { expiration: 0, pairedMediaType: 1 } },
+      { contextInfo: { expiration: 0, disappearingMode: {} } },
+      { mimetype: 'image/webp' },
+    ].map(fields => inbound('IMG', { imageMessage: { ...imageMessage, ...fields } })),
+  ]) {
+    const { payload } = await deliver(object, { wire: true });
+    assert.equal(payload.type, 'image');
+    assert.equal(payload.ordinaryImageEligible, undefined);
+    assert.equal(payload.media.omitted, true);
+  }
+});
 
 test('a conversation message is text with its body', async () => {
   const { kind, payload } = await deliver(inbound('A1', { conversation: 'hello' }));

@@ -5,6 +5,7 @@ import { DataSource, In } from 'typeorm';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
 import {
   DAILY_OUTBOX_PRUNE_JITTER_MS,
+  editedMessagePayload,
   type MessageCopyChange,
   redactedMessagePayload,
   WebhookOutboxService,
@@ -1072,6 +1073,13 @@ describe('WebhookOutboxService deliveries of a message that goes by two ids', ()
     service.forgetUnwritten('w', key(older), 'message.sent');
     for (const id of [older, newer]) expect(service.queuedCopiesOf('s', id)).toEqual([]);
   });
+});
+
+it('drops ordinary image eligibility from edited and redacted pending deliveries', () => {
+  const image = { type: 'image', body: 'before', ordinaryImageEligible: true };
+  expect(editedMessagePayload(image, 'after')).toEqual({ type: 'image', body: 'after', edited: true });
+  expect(redactedMessagePayload(image)).toEqual({ type: 'revoked', body: '' });
+  expect(image.ordinaryImageEligible).toBe(true);
 });
 
 describe('redactedMessagePayload', () => {

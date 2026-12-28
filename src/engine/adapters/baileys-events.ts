@@ -48,6 +48,56 @@ import { BaileysPollEventResponses } from './baileys-poll-event-responses';
 export { differentWaIds, keyChatIds, isWhatsAppMediaSource, keptInboundRaw, revivedInbound };
 export type { GroupMember, StoredChange, BaileysEventsHost };
 
+/** Only explicit negatives on a direct, unwrapped image count. Proto defaults are not evidence. */
+function ordinaryImage(msg: WAMessage): boolean {
+  const root = msg.message;
+  const image = root?.imageMessage;
+  const info = image?.contextInfo;
+  return (
+    !!image &&
+    Object.hasOwn(msg.key, 'fromMe') &&
+    msg.key.fromMe === false &&
+    typeof msg.key.id === 'string' &&
+    msg.key.id.length > 0 &&
+    typeof msg.key.remoteJid === 'string' &&
+    /^\d+@(s\.whatsapp\.net|lid)$/.test(msg.key.remoteJid) &&
+    (msg.broadcast == null || msg.broadcast === false) &&
+    msg.key.participant == null &&
+    msg.participant == null &&
+    msg.isGroupHistoryMessage !== true &&
+    msg.groupHistoryIndividualMessageInfo == null &&
+    msg.groupHistoryBundleInfo == null &&
+    msg.targetMessageId == null &&
+    msg.clearMedia !== true &&
+    msg.futureproofData == null &&
+    msg.revokeMessageTimestamp == null &&
+    msg.quarantinedMessage == null &&
+    msg.messageStubType == null &&
+    msg.keepInChat == null &&
+    msg.ephemeralStartTimestamp == null &&
+    msg.ephemeralExpirationTimestamp == null &&
+    msg.ephemeralOffToOn == null &&
+    msg.ephemeralOutOfSync == null &&
+    (msg.ephemeralDuration == null || msg.ephemeralDuration === 0) &&
+    !!root &&
+    Object.keys(root).length === 1 &&
+    Object.hasOwn(root, 'imageMessage') &&
+    Object.hasOwn(image, 'viewOnce') &&
+    image.viewOnce === false &&
+    (image.mimetype === 'image/jpeg' || image.mimetype === 'image/png') &&
+    Object.hasOwn(image, 'contextInfo') &&
+    !!info &&
+    Object.hasOwn(info, 'expiration') &&
+    info.expiration === 0 &&
+    info.afterReadDuration == null &&
+    info.pairedMediaType == null &&
+    info.isSpoiler == null &&
+    info.disappearingMode == null &&
+    info.ephemeralSettingTimestamp == null &&
+    info.ephemeralSharedSecret == null
+  );
+}
+
 /** Wire value of `proto.WebMessageInfo.StubType.CIPHERTEXT`, set when part of a stanza failed to decrypt. */
 const CIPHERTEXT_STUB_TYPE = 2 as BaileysLib.proto.WebMessageInfo.StubType;
 
@@ -266,19 +316,26 @@ export class BaileysEvents {
       const order = this.host.nextMessageOrder?.();
       // Where the session holds a message until its row is written (PostgreSQL), admit it now, in
       // arrival order: its chat's order, and a slot of the session's room when it downloads media.
+      // Admission can already normalize wrappers to budget media. Inspect the original envelope first.
+      const ordinaryImageEligible = event.type === 'notify' && ordinaryImage(rawMsg);
       const ticket = this.admitInbound(msg);
-      const processed = this.processInboundMessage(msg, { generation, order, ticket, clears, out }).catch(
-        (error: unknown) => {
-          if (generation !== this.guard.getStoredWriteGeneration()) {
-            return keepCutFor(this.host, msg, { clears });
-          }
-          this.host.logger.warn('Inbound message processing failed; emitting message without media', {
-            msgId: msg.key?.id ?? 'unknown',
-            error: String(error),
-          });
-          return this.processInboundMessage(msg, { generation, order, skipMedia: true, ticket, clears, out });
-        },
-      );
+      const processed = this.processInboundMessage(msg, {
+        generation,
+        order,
+        ticket,
+        clears,
+        out,
+        ordinaryImageEligible,
+      }).catch((error: unknown) => {
+        if (generation !== this.guard.getStoredWriteGeneration()) {
+          return keepCutFor(this.host, msg, { clears });
+        }
+        this.host.logger.warn('Inbound message processing failed; emitting message without media', {
+          msgId: msg.key?.id ?? 'unknown',
+          error: String(error),
+        });
+        return this.processInboundMessage(msg, { generation, order, skipMedia: true, ticket, clears, out });
+      });
       // The room stays held until the processing settles too, and a message never emitted drops its turn.
       ticket?.holdUntil(processed);
       void processed.finally(() => ticket?.drop());
@@ -563,6 +620,7 @@ export class BaileysEvents {
     opts: {
       generation: number;
       order?: number;
+      ordinaryImageEligible?: boolean;
       skipMedia?: boolean;
       ticket?: InboundTicket;
       yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R>;
@@ -745,6 +803,9 @@ export class BaileysEvents {
         if (content) setBaileysText(content, editedBody);
         if (editedBody !== incoming.body || edit?.afterOtherText) incoming.originalBody = incoming.body;
         incoming.body = editedBody;
+      }
+      if (opts.ordinaryImageEligible && incoming.type === 'image' && !deleted && editedBody === undefined) {
+        incoming.ordinaryImageEligible = true;
       }
       const dropped = isDroppedEphemeral(incoming);
       if (opts.generation === this.guard.getStoredWriteGeneration() && !dropped) {

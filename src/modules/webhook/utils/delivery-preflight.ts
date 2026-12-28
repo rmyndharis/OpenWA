@@ -252,6 +252,13 @@ export class DeliveryPreflight {
   ): Promise<{ finalPayload: WebhookPayload; body: string } | 'cancelled' | 'unrecorded' | null> {
     const { sessionId, event, baseData } = ctx;
     try {
+      const eligible =
+        event === 'message.received' &&
+        baseData.ordinaryImageEligible === true &&
+        baseData.type === 'image' &&
+        baseData.edited == null &&
+        baseData.ephemeralDuration == null &&
+        this.hookManager.hasHooks('webhook:before') === false;
       const payload: WebhookPayload = {
         event,
         timestamp: new Date().toISOString(),
@@ -325,6 +332,17 @@ export class DeliveryPreflight {
         }
         finalPayload = usable ? (hookPayload as unknown as WebhookPayload) : payload;
       }
+      // Edits can reach a queued delivery, and hooks can replace the data or introduce the hint themselves.
+      if (
+        event === 'message.received' &&
+        !eligible &&
+        isPlainObject(finalPayload.data) &&
+        Object.hasOwn(finalPayload.data, 'ordinaryImageEligible')
+      ) {
+        finalPayload.data = { ...finalPayload.data };
+        delete finalPayload.data.ordinaryImageEligible;
+      }
+
       // Re-assert EVERY identity field after the (untrusted) hook chain. A hook may rewrite data,
       // but event/sessionId/timestamp and the dedupe ids must remain the server's values: the
       // receiver verifies the signature over this body and compares it against the X-OpenWA-*

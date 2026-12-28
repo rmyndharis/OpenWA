@@ -223,6 +223,7 @@ export function redactedMessagePayload(payload: Record<string, unknown>): Record
     forwardingScore,
     adReferral,
     isAiGenerated,
+    ordinaryImageEligible,
     edited,
     ...kept
   } = payload;
@@ -232,7 +233,10 @@ export function redactedMessagePayload(payload: Record<string, unknown>): Record
 
 /** A message's delivery data once its sender edited it; a deleted message's placeholder takes no edit. */
 export function editedMessagePayload(payload: Record<string, unknown>, body: string): Record<string, unknown> {
-  return payload.type === 'revoked' ? payload : { ...payload, body, edited: true };
+  if (payload.type === 'revoked') return payload;
+  const result: Record<string, unknown> = { ...payload, body, edited: true };
+  delete result.ordinaryImageEligible;
+  return result;
 }
 
 /** What a change of a message does to a copy of it: an engine revoke drops it, a delete redacts it, an edit rewrites it. */

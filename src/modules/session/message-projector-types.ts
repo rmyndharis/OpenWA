@@ -240,6 +240,7 @@ export const deletedPlaceholder = (message: InboundMessageData): InboundMessageD
     forwardingScore,
     adReferral,
     isAiGenerated,
+    ordinaryImageEligible,
     ...kept
   } = message;
   /* eslint-enable @typescript-eslint/no-unused-vars */
@@ -412,6 +413,10 @@ export function withChangesMadeInFlight(
   // No edit held for it, and no mark.
   if (pending?.revoked || message.type === 'revoked') return deletedPlaceholder(message);
   const edited = rowMarked || pending?.edited;
+  if (message.ordinaryImageEligible && (edited || pending?.editedBody !== undefined)) {
+    message = { ...message };
+    delete message.ordinaryImageEligible;
+  }
   // An edit the engine applied before the hand-over is in the body already.
   if (pending?.editedBody === undefined) return edited ? { ...message, edited: true as const } : message;
   return { ...message, body: pending.editedBody, ...(edited ? { edited: true as const } : {}) };
