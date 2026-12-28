@@ -197,6 +197,8 @@ export class MessageMutationProjector {
     // Whether the SENT write of an API send under the id is kept to run again: its row is not under the id yet.
     private readonly sendPending?: (sessionId: string, waMessageId: string) => boolean,
     private readonly ownership?: SessionOwnershipService,
+    // Whether the message under the id is being stored: a row of its own follows.
+    private readonly arriving?: (sessionId: string, waMessageId: string) => boolean,
   ) {}
 
   /**
@@ -305,12 +307,15 @@ export class MessageMutationProjector {
    * it (null when it may), with the row it read. A row that cannot be read is reported absent with no reason,
    * as before, and marked unread, and so is no row while the SENT write of the send under the id is kept to run
    * again: the change waits for that row instead of going on without it. Where none is stored under the id itself,
-   * the row under another id of the message is asked ({@link idsOf}).
+   * the row under another id of the message is asked ({@link idsOf}). While the message is being stored, that is only
+   * an id the change names itself: its own row follows, and the number on file for a lid can be another contact's.
    */
   async storedRowVerdict(sessionId: string, waMessageId: string, source: MutationSource): Promise<StoredRowVerdict> {
+    // Asked ahead of the read: the row can land right after it.
+    const resolveLid = this.arriving?.(sessionId, waMessageId) ? undefined : this.resolveLid;
     let verdict = await this.verdictUnder(sessionId, waMessageId, source);
     if (!isAbsent(verdict)) return verdict;
-    const ids = await this.idsOf(waMessageId, source);
+    const ids = await storedMessageIds(waMessageId, source, resolveLid);
     for (const id of ids.slice(1)) {
       if (isAbsent(verdict)) verdict = await this.verdictUnder(sessionId, id, source);
     }

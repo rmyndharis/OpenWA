@@ -373,6 +373,49 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       expect(await rowOf(elsewhere)).toMatchObject({ type: 'text', body: 'first text' });
       expect(await outboxOf(elsewhere)).toEqual([{ state: 'pending', body: 'first text' }]);
     });
+
+    describe.each([
+      ['the lid alone, not to the copy of another contact', LID, false],
+      ['the number too, to the row from before the chat moved as well', CHAT, true],
+    ])('that is stored while a change names %s', (_what, named, reaches) => {
+      const elsewhere = `${fromMe}_${CHAT}_3EB0`;
+      const id = `${fromMe}_${LID}_3EB0`;
+      const [from, to] = fromMe ? ['628222@c.us', named] : [named, '628222@c.us'];
+      const storeWith = async (change: () => unknown): Promise<void> => {
+        await storeRow(elsewhere, CHAT, fromMe);
+        justBeforeTheCommit(() => void change());
+        hand({ ...message(id, fromMe), chatId: LID, [fromMe ? 'to' : 'from']: LID });
+        await settle();
+      };
+
+      it.each<[string, () => unknown, string]>([
+        [
+          'an edit',
+          () =>
+            projector.applyMessageEditQueued(sessionId, {
+              messageId: id,
+              chatId: LID,
+              from,
+              to,
+              body: 'edited text',
+              fromMe,
+            } as never),
+          'edited text',
+        ],
+        [
+          'a delete through the API',
+          () => projector.recordRevoke(sessionId, id, { kind: 'revoke', chatId: LID, callerChatId: named }),
+          '',
+        ],
+      ])('takes %s', async (_change, change, body) => {
+        await storeWith(change);
+
+        const there = reaches ? body : 'first text';
+        expect(await rowOf(id)).toMatchObject({ body });
+        expect(await rowOf(elsewhere)).toMatchObject({ body: there });
+        expect(await outboxOf(elsewhere)).toEqual([{ state: 'pending', body: there }]);
+      });
+    });
   });
 
   describe('a change of a stored message', () => {

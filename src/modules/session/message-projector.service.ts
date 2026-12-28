@@ -237,6 +237,7 @@ export class MessageProjector implements OnModuleDestroy {
       this.lidMappingStore ? () => this.lidMappingStore!.rowVetoes() : undefined,
       (sessionId, waMessageId) => this.recoveryPark.rowPending(sessionId, waMessageId),
       this.ownership,
+      (sessionId, waMessageId) => this.turns.inboundInFlight.has(`${sessionId}:${waMessageId}`),
     );
 
     this.ackRevoke = new MessageAckRevokeProjector(
