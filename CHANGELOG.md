@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   message, as the one the account has with itself. It answered `success: false` and left the mark.
 - Baileys: a chat marked unread through the API is listed so at once. In the first 30 seconds of a connection it could
   take that long, and a read in that time left the mark on the account.
+- Baileys: an unread mark set or taken back on the phone is no longer lost when it reaches the gateway in one batch with
+  a message, as after a reconnect.
 - Baileys: a contact deleted from the address book on the phone leaves `GET /api/sessions/:sessionId/contacts` at once.
   It was listed as saved until the gateway started again.
 - Baileys: an account that asked to appear offline stays so when its push name changes, the first sync of the name after

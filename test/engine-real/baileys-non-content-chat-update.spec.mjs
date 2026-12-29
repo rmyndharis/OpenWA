@@ -143,7 +143,7 @@ test('a chat deleted on the phone is listed again when a text message and a pin 
     wireMessage({ id: 'TEXT1', at, message: { conversation: 'hello again' } }),
     wireMessage({ id: 'PIN1', at: at + 1, message: pinOf() }),
   ]);
-  assert.equal((await listed(adapter)).unreadCount, 2, 'the library counts both and the filter leaves the sum alone');
+  assert.equal((await listed(adapter)).unreadCount, 1, 'the library counts both, and the text alone is one to read');
 });
 
 // Several messages of no content for one chat in one flush, as the offline queue delivers them after a reconnect: the
@@ -228,9 +228,9 @@ test('a chat the session knows keeps its time and takes an unread mark that foll
   assert.equal(after.unreadCount, -1, 'the mark set on the phone is listed');
 });
 
-// A read synced from the phone in the same flush as pins: the library adds its zero to their count, so the update is
-// that of the pins alone and the read is not seen. The chat keeps the count it had until the next read.
-test('a read synced from the phone in the same flush as two pins is not seen', async t => {
+// The library adds the zero of a read to the count of the pins in the same flush, so the update is that of the pins alone.
+// Only the stamp of an app-state action tells the two apart (baileys-unread-count.spec.mjs).
+test('a zero that comes without the stamp of an action in the same flush as two pins is not seen', async t => {
   const { adapter, sock } = await startSession(t, { chatStateStore: new FakeChatStateStore() });
   for (const [i, id] of ['U1', 'U2', 'U3', 'U4'].entries()) {
     await deliver(sock, wireMessage({ id, at: now() - 3600 + i, message: { conversation: 'unread ' + i } }));
@@ -257,8 +257,8 @@ test('a chat deleted on the phone is listed again when two pins and a text messa
   ]);
   assert.equal(
     (await listed(adapter)).unreadCount,
-    3,
-    'the library counts all three and the filter leaves the sum alone',
+    1,
+    'the library counts all three, and the text alone is one to read',
   );
 });
 

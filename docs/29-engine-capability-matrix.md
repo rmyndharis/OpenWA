@@ -1122,8 +1122,8 @@ adapter boundary — none silently stubs.
   `STORE_EPHEMERAL_MESSAGES=false`, or removed by retention) and no persisted state comes back when
   its next message arrives; the unread counts are written together, five seconds after the first
   change and when the session stops, so a crash loses the changes of its last five seconds, and those
-  made while the database refused the write, which a stop then loses as well; a chat that `BAILEYS_SESSION_STORE_MAX_ENTRIES` dropped
-  from memory counts from its next message on; a contact
+  made while the database refused the write, which a stop then loses as well; a chat that
+  `BAILEYS_SESSION_STORE_MAX_ENTRIES` dropped from memory can count from its next message on; a contact
   stored under both its phone and its lid lists as two rows, as the live
   listing keeps them (but not the one that holds nothing newer than a deletion, once the chat's other
   spelling holds a message that re-created it, which a chat re-created under 0.36.0 or earlier does not
@@ -1189,18 +1189,19 @@ adapter boundary — none silently stubs.
   chat unread with each message received and lowers that for no receipt the session sends, so a chat read
   through the gateway stayed listed as unread. The value is the number of messages received since the chat
   was last read, which the session counts as they come, each once however often it is delivered. Baileys' own count of a
-  flush takes in a pin or an album header that comes with a message, and takes one off for each receipt of the same
-  message, so it stands only for a chat the session has counted no message of yet, and for a history chunk. A message
-  that came without its content counts once the phone hands it over. The chat of statuses (`status@broadcast`) shows the
-  count of the last flush alone, as statuses are viewed one by one and expire. A read reads the chat up to the newest
-  message it names: what came after that is left, whether it overtook the read or the read named older messages alone,
-  and a message named again, or read with the chat before, changes nothing. So does a read on another device of the
-  account, the phone included, and a voice note played there: WhatsApp tells a linked device of such a read by the
-  receipt alone, which can come before the message, as that of one that is decrypted only on its second delivery does,
-  and writes a read mark to the app state only for a chat marked unread by hand. Of the messages from before its last
-  start the session knows how many were unread, and not which: a read that names the newest stored one leaves none of
-  them, the receipt of another device takes one off for each older one it names, and a read through the gateway that
-  names older ones alone leaves them. `clearChatMessages` clears the count as a read does, with no receipt.
+  flush is left aside: it takes in a pin or an album header that comes with a message, and takes one off for each receipt
+  of the same message. That of a history chunk stands for the messages up to the chunk's newest. A message that came
+  without its content counts once the phone hands it over. The chat of statuses (`status@broadcast`) shows the count of
+  the last flush alone, as statuses are viewed one by one and expire. A read reads the chat up to the newest message it
+  names, by the time WhatsApp gives them: what came after that is left, whether it overtook the read or the read named
+  older messages alone, and a message named again, or read with the chat before, changes nothing. So does a read on
+  another device of the account, the phone included, and a voice note played there: WhatsApp tells a linked device of
+  such a read by the receipt alone, which can come before the message, as that of one that is decrypted only on its
+  second delivery does, and writes a read mark to the app state only for a chat marked unread by hand. Of the messages
+  from before its last start the session knows how many were unread, and not which: a read of the newest stored one, or of
+  a later one, leaves none of them, the receipt of another device takes one off for each older one it names, a read
+  through the gateway that names older ones alone leaves them, and one of them that is delivered again, but for the
+  newest stored one, is counted again. `clearChatMessages` clears the count as a read does, with no receipt.
   Baileys also counts a contact's encrypted edit or reaction, a pin, a keep-in-chat toggle, an album header, an
   event RSVP, a comment on a message, a scheduled message still sealed, an option added to a poll, a notice that a status
   was shared on, a chat's sharing setting, a request for a bot's greeting, and a fast-ratchet sender-key distribution or
@@ -1218,31 +1219,26 @@ adapter boundary — none silently stubs.
   loses their time and message, and the count they explain (Baileys adds one for each and lowers the sum for one the
   account read on another device), so the chat is left as it was. A chunk is recognised when its count is exactly their
   number, and its count stays the sum. When a message of its own came in the same batch, it alone is
-  counted, lists a chat the session holds no record of and brings back a chat WhatsApp deleted; the sum stands where the
-  session has counted no message of the chat yet. A count they do not explain stays on the update, without their time and
-  message: an unread mark set on the phone after them is listed.
-  An unread mark set on the phone that Baileys delivers in the same batch just before such a message, as after a
-  reconnect, is folded into that message's count by the library and is therefore not listed; the mark stays on the
-  account. The undo of a mark synced from the phone in the same batch is folded in the same way, since its zero adds
-  nothing to their count, so it is not seen either: the chat keeps what it held until the next read. Told
-  after messages newer than it, a mark or its undo leaves their count as it is. A session restarted since compares the messages a read names with the newest
-  stored one, and takes any received id for the read when the account sent that one. Only a chat marked unread by
-  hand (listed with `unreadCount` `-1`, by `markUnread` or on the phone) takes a second write,
-  `chatModify` with `markRead: true`, which undoes the mark in the account's app state. A message received after
-  the mark puts its count in place of the `-1`; the session remembers a mark it has listed, and the read that
-  covers the message undoes it as well. A mark the session never listed is not remembered: one that Baileys
-  delivers in one batch with a message, as after a reconnect, arrives as that message's count alone, so the read
-  sends the receipt and the mark stays on the account. The undo of a mark on the phone delivered in one batch with a
-  newer message is not seen either, and the next read then sends the write once more than needed.
-  That write is keyed as the four writes are, but never sent without a range: what the
-  phone does with a read mark that names no message is not established. It does not change the answer.
-  When WhatsApp refuses it or does not confirm it within the request budget, a warning is logged,
-  `POST chats/read` still answers `{"success": true}` for the receipt, and the chat stays marked unread: it is
-  listed with `-1`, also where a message's count stood in place of the mark. A write WhatsApp confirms only
-  after that budget is replayed by Baileys as a count of `0`, which leaves the messages received after the write
-  was made. A write confirmed in time is replayed before the read returns, or while Baileys' event buffer
-  still holds it, and the session then keeps the count of a message received after the read reset the counts.
-  A mark is kept over a restart as the count is, so a read made after one undoes it too.
+  counted, lists a chat the session holds no record of and brings back a chat WhatsApp deleted. A count they do not
+  explain is that of a message the library handed over before the rest of its batch, and adds nothing: the session
+  counted that message as it came.
+  An unread mark set on the phone, or its undo, that Baileys delivers in one batch with a message, of its own or
+  not, as after a reconnect, is folded into that message's count by the library. The session tells it by the
+  stamp the patched library leaves on it, and the messages received since it was made keep their count. A
+  session restarted since compares the messages a read names with the newest stored one, and takes any received
+  id for the read when the account sent that one. Only a chat marked unread by hand (listed with `unreadCount`
+  `-1`, by `markUnread` or on the phone) takes a second write, `chatModify` with `markRead: true`, which undoes
+  the mark in the account's app state. A message received after the mark puts the count of the chat in place of
+  the `-1`, with the messages that were unread before the mark; the session remembers the mark, and the read
+  that covers the message undoes it as well. That write is keyed as the four writes are, but never sent without
+  a range: what the phone does with a read mark that names no message is not established. It does not change the
+  answer. When WhatsApp refuses it or does not confirm it within the request budget, a warning is logged,
+  `POST chats/read` still answers `{"success": true}` for the receipt, and the chat stays marked unread: it is listed
+  with `-1`, also where a message's count stood in place of the mark. A write WhatsApp confirms only after that
+  budget is replayed by Baileys as a count of `0`, which leaves the messages received after the write was made.
+  A write confirmed in time is replayed before the read returns, or while Baileys' event buffer still holds it,
+  and the session then keeps the count of a message received after the read reset the counts. A mark is kept
+  over a restart as the count is, so a read made after one undoes it too.
 - **`setProfileName` / `setProfilePicture` / `deleteProfilePicture` refusals (baileys).**
   whatsapp-web.js raises a `403` for a name change its page says cannot be made (`setDisplayName` resolves
   `false` only then) and for a picture change or removal WhatsApp refuses: both picture writes are sent in the page

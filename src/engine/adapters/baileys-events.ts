@@ -219,7 +219,7 @@ export class BaileysEvents {
     this.host.placeInbound?.(
       event.messages.flatMap(message => {
         if (!message.key?.remoteJid) return [];
-        const counts = !!message.message && (!lib || countedMessageKind(message, lib) === 'content');
+        const counts = !lib || countedMessageKind(message, lib) === 'content';
         // Of a read in the same flush, the event buffer leaves the status on the message alone.
         return [{ message, counts, isRead: mapBaileysStatus(message.status) === 'read' }];
       }),
@@ -372,6 +372,7 @@ export class BaileysEvents {
 
   handleMessagesUpdate(updates: BaileysMessageUpdate[]): void {
     const isSelf = selfMatcherFor(this.host);
+    const read = new Map<string, Array<{ id: string; isPlayed?: boolean }>>();
     for (const u of updates) {
       const status = mapBaileysStatus(u.update?.status);
       // An ack is a receipt somebody else gave for a message the account sent. Baileys raises the same update for one of
@@ -402,20 +403,21 @@ export class BaileysEvents {
       }
       // A message the chat received, read on another device of the account. A status viewed there names its author's chat
       // too, with the device as the participant.
-      const played = u.update?.status === PLAYED_STATUS;
+      const isPlayed = u.update?.status === PLAYED_STATUS;
       if (
         chat &&
         u.key?.id &&
-        (played || u.update?.status === READ_STATUS) &&
+        (isPlayed || u.update?.status === READ_STATUS) &&
         ((u.key.fromMe === false && !u.key.participant) || chatKind(chat) === 'channel')
       ) {
-        this.host.readElsewhere?.(chat, u.key.id, played);
+        read.set(chat, [...(read.get(chat) ?? []), { id: u.key.id, isPlayed }]);
       }
       // The library keeps a channel post's server id for this socket only, and a delete needs it.
       const serverId = u.update?.key?.server_id;
       if (serverId && u.key?.id) this.keepServerId(u.key.id, serverId);
       this.pollEvents.handleUpdateEventResponses(u.key, u.update?.eventResponses);
     }
+    for (const [chat, ids] of read) this.host.readElsewhere?.(chat, ids);
   }
 
   /**
@@ -441,12 +443,14 @@ export class BaileysEvents {
   ): void {
     // A group's receipts are raised here alone, with that of another device of the account for a message it read there.
     const isSelf = selfMatcherFor(this.host);
+    const read = new Map<string, Array<{ id: string }>>();
     for (const { key, receipt } of Array.isArray(updates) ? updates : []) {
       if (!key?.id || key.fromMe !== false || chatKind(key.remoteJid ?? '') !== 'group') continue;
       if (receipt?.readTimestamp && isSelf(receipt.userJid)) {
-        this.host.readElsewhere?.(key.remoteJid!, key.id);
+        read.set(key.remoteJid!, [...(read.get(key.remoteJid!) ?? []), { id: key.id }]);
       }
     }
+    for (const [chat, ids] of read) this.host.readElsewhere?.(chat, ids);
     this.groupPresence.handleMessageReceiptUpdate(updates);
   }
 

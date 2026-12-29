@@ -390,6 +390,8 @@ export interface BaileysLifecycleHost {
   seedStoredPreviews: BaileysSessionStore['seedStoredPreviews'];
   /** Take up what the chats held unread when the last engine stopped (once, after the stored chats are listed). */
   seedUnread: BaileysSessionStore['seedUnread'];
+  /** Note nothing of the unread counts any more: they were written for the next engine, here or elsewhere. */
+  closeUnread?: BaileysSessionStore['closeUnread'];
   /** Learn lid<->phone mappings pushed by the socket (messaging-history.set, lid-mapping.update). */
   addLidMappings: BaileysSessionStore['addLidMappings'];
   handleMessagesUpsert: BaileysEvents['handleMessagesUpsert'];
@@ -2074,6 +2076,7 @@ export class BaileysLifecycle {
   private async flushUnread(): Promise<void> {
     const { chatStateStore, sessionId } = this.host.config;
     const flushed = chatStateStore?.flushUnread?.(sessionId, true);
+    this.host.closeUnread?.();
     await withinBudget(Promise.resolve(flushed), UNREAD_FLUSH_WAIT_MS).catch((err: unknown) =>
       this.host.logger.warn('The unread counts were not written before the session went down', {
         sessionId,

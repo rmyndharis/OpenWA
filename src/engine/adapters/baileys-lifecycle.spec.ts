@@ -1072,11 +1072,13 @@ describe('BaileysLifecycle socket fencing, one-shot remote logout, held chats, a
         ...store,
       };
       const seedUnread = jest.fn(() => calls.push('seed'));
+      const closeUnread = jest.fn();
       const warn = jest.fn();
       const { host, upsertChats } = makeConnectedHost({
         config: { sessionId: 's1', dbSessionId: 'db1', chatStateStore } as never,
         logger: { log: jest.fn(), warn, error: jest.fn(), debug: jest.fn() } as never,
         seedUnread,
+        closeUnread,
       });
       const engine = new BaileysLifecycle(host);
       jest.mocked(BaileysLib.default).mockImplementation(() => {
@@ -1090,7 +1092,7 @@ describe('BaileysLifecycle socket fencing, one-shot remote logout, held chats, a
       const { versionResolver } = engine as unknown as { versionResolver: BaileysVersionResolver };
       jest.spyOn(versionResolver, 'resolve').mockResolvedValue([2, 3000, 1]);
       await engine.initialize();
-      return { engine, sock, calls, seedUnread, upsertChats, warn };
+      return { engine, sock, calls, seedUnread, closeUnread, upsertChats, warn };
     };
 
     it('are taken up before the socket of an account linked at the start', async () => {
@@ -1127,8 +1129,9 @@ describe('BaileysLifecycle socket fencing, one-shot remote logout, held chats, a
       async stop => {
         let written!: () => void;
         let handedOn: string[] = [];
-        const { engine, sock, upsertChats } = await startCounting({
+        const { engine, sock, upsertChats, closeUnread } = await startCounting({
           flushUnread: () => {
+            expect(closeUnread).not.toHaveBeenCalled();
             handedOn = upsertChats.mock.calls.flatMap(([chats]: [{ id: string }[]]) => chats.map(chat => chat.id));
             return new Promise<void>(resolve => (written = resolve));
           },
@@ -1146,6 +1149,8 @@ describe('BaileysLifecycle socket fencing, one-shot remote logout, held chats, a
         const stopping = engine[stop]().then(() => (ended = true));
         await new Promise(resolve => setImmediate(resolve));
         expect(handedOn).toEqual(['1@g.us', '2@g.us']);
+        // What is read from now on may already be another node's to count.
+        expect(closeUnread).toHaveBeenCalledTimes(1);
         expect(ended).toBe(false);
         written();
         await stopping;

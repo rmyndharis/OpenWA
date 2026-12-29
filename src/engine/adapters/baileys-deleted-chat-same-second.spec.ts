@@ -1667,12 +1667,13 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       const store = stranger();
       store.noteSyncAction(deletion(false, PHONE, OLD_AT));
       store.removeChats([PHONE]);
-      store.upsertChats([{ id: PHONE, unreadCount: 1 }]);
+      const theirs = message(PHONE, '3EB0THEIRS', COVERED_SEC + 100, false);
+      store.upsertChats([{ id: PHONE, unreadCount: 1, messages: [{ message: theirs }] }]);
       store.noteSyncAction({ type: 'pin_v1', id: PHONE, at: OLD_AT - 1000 });
       store.upsertChats([datedBy({ id: PHONE, pinned: PINNED }, OLD_AT - 1000)]);
       expect(store.chatDeletedAt(PHONE)).toBeNull();
 
-      store.recordMessage(message(PHONE, '3EB0THEIRS', COVERED_SEC + 100, false), 'text');
+      store.recordMessage(theirs, 'text');
       await settle();
       expect(store.listChats()).toMatchObject([{ id: LISTED, unreadCount: 1 }]);
     });
@@ -2672,7 +2673,9 @@ describe('Baileys chat deletions and changes the app state dates', () => {
     it('applies no dropped deletion for an update whose count a message set, whatever the stamp of the read it holds', async () => {
       const store = listedChat();
       store.noteSyncAction(deletion(false, PHONE, DELETED_AT_MS));
-      store.upsertChats([{ ...datedBy({ id: PHONE, unreadCount: 0 }, DELETED_AT_MS - 5000), unreadCount: 1 }]);
+      const merged = { ...datedBy({ id: PHONE, unreadCount: 0 }, DELETED_AT_MS - 5000), unreadCount: 1 };
+      const theirs = message(PHONE, '3EB0AFTERDELETION', COVERED_SEC + 100, false);
+      store.upsertChats([{ ...merged, messages: [{ message: theirs }] }]);
       await settle();
 
       expect(store.chatDeletedAt(PHONE)).toBeNull();

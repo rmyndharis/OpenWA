@@ -32,6 +32,18 @@ const readOnPhone = ([id, ...others], attrs) => ({
     : {}),
 });
 
+/** What the account did to a chat on another device, `at` seconds from now, as the app-state sync brings it. */
+const act = (session, index, value, at = 0) => {
+  const wire = lib.proto.SyncActionValue.encode(
+    lib.proto.SyncActionValue.fromObject({ timestamp: Date.now() + at * 1000, ...value }),
+  ).finish();
+  const syncAction = lib.proto.SyncActionData.create({ value: lib.proto.SyncActionValue.decode(wire) });
+  lib.processSyncAction({ index, syncAction }, session.sock.ev, session.sock.authState.creds.me, undefined, quiet);
+};
+const mark = (session, chat, read, at) =>
+  act(session, ['markChatAsRead', chat], { markChatAsReadAction: { read } }, at);
+const isMarked = (session, chat) => session.adapter.sessionStore.isMarkedUnread(chat);
+
 const unread = async (session, chat) => (await session.adapter.getChats()).find(c => c.id === chat)?.unreadCount;
 const lists = (session, chat, count) =>
   session.settled(async () => (await unread(session, chat)) === count, `${chat} to list ${count} unread`);
@@ -155,6 +167,22 @@ test('a message is counted by itself, whatever the library counts for its flush'
   await lists(session, CHAT, 1);
 });
 
+test('a message the library hands over ahead of its count is counted once, beside a pin that brings the count', async t => {
+  const session = await startSocketSession(t);
+  session.inject(messageNode({ from: PEER, id: 'M1' }, { conversation: 'M1' }));
+  await lists(session, CHAT, 1);
+  // A live message, here a pin, makes the library hand over what it holds of the backlog, and tell of both after that.
+  session.sock.ev.buffer();
+  session.inject(messageNode({ from: PEER, id: 'M2', offline: '0' }, { conversation: 'M2' }));
+  const pin = { pinInChatMessage: { key: { remoteJid: PEER, fromMe: false, id: 'M1' }, type: 1 } };
+  session.inject(messageNode({ from: PEER, id: 'P1' }, pin));
+  await until(() => session.written.some(xml => /^<receipt .*id='P1'/.test(xml)), 'the pin to be taken');
+  session.sock.ev.flush();
+  await lists(session, CHAT, 2);
+  session.inject(messageNode({ from: PEER, id: 'M3' }, { conversation: 'M3' }));
+  await lists(session, CHAT, 3);
+});
+
 test('a message read on the phone before it could be decrypted is not unread when it comes again', async t => {
   const session = await startSocketSession(t);
   session.inject(messageNode({ from: PEER, id: 'M1' }, { conversation: 'M1' }));
@@ -165,6 +193,104 @@ test('a message read on the phone before it could be decrypted is not unread whe
   session.inject(messageNode({ from: PEER, id: 'M3' }, { conversation: 'M3' }));
   await lists(session, CHAT, 1);
 });
+
+test('a message that comes late reads nothing newer', async t => {
+  const session = await startSocketSession(t);
+  session.sock.readMessages = async () => {};
+  const late = { t: String(Number(now()) - 60) };
+  // It could not be decrypted the first time, and the sender sends it again after a newer one came.
+  session.inject(readOnPhone(['M1'], { from: PHONE, recipient: PEER }));
+  session.inject(messageNode({ from: PEER, id: 'M2' }, { conversation: 'M2' }));
+  await lists(session, CHAT, 1);
+  session.inject(messageNode({ from: PEER, id: 'M1', ...late }, { conversation: 'M1' }));
+  session.inject(messageNode({ from: PEER, id: 'M3' }, { conversation: 'M3' }));
+  await lists(session, CHAT, 2);
+
+  session.inject(messageNode({ from: PEER, id: 'M0', ...late }, { conversation: 'M0' }));
+  await lists(session, CHAT, 3);
+  await session.adapter.sendSeen(CHAT, ['M0']);
+  assert.equal(await unread(session, CHAT), 2);
+});
+
+for (const [what, message, count] of [
+  ['a message', { conversation: 'hi' }, 1],
+  ['a pin', { pinInChatMessage: { key: { remoteJid: PEER, fromMe: false, id: 'M1' }, type: 1 } }, 0],
+]) {
+  test(`an unread mark that comes in one flush with ${what} is remembered, and so is its undo`, async t => {
+    const session = await startSocketSession(t);
+    session.inject(messageNode({ from: PEER, id: 'M1' }, { conversation: 'M1' }));
+    await lists(session, CHAT, 1);
+    const inOneFlush = async (id, read, at, receipt) => {
+      session.sock.ev.buffer();
+      mark(session, PEER, read, at);
+      const attrs = { offline: '0', t: String(Number(now()) + at + 1) };
+      session.inject(messageNode({ from: PEER, id, ...attrs }, message));
+      const isIn = () => session.written.some(xml => new RegExp(`^<receipt .*id='${id}'`).test(xml));
+      await until(isIn, `${id} to be taken`);
+      if (receipt) session.inject(readOnPhone([id], { from: PHONE, recipient: PEER, offline: '0' }));
+      await until(() => !receipt || session.written.some(xml => /^<ack .*class='receipt'/.test(xml)), 'the receipt');
+      session.sock.ev.flush();
+    };
+    session.inject(readOnPhone(['M1'], { from: PHONE, recipient: PEER }));
+    await lists(session, CHAT, 0);
+
+    await inOneFlush('N1', false, 10);
+    await session.settled(() => isMarked(session, CHAT), 'the mark');
+    await lists(session, CHAT, count || -1);
+    await inOneFlush('N2', true, 20);
+    await session.settled(() => !isMarked(session, CHAT), 'the undo of the mark');
+    await lists(session, CHAT, count);
+
+    // The read of the message in the same flush takes the count of the library, and not the undo.
+    mark(session, PEER, false, 30);
+    await session.settled(() => isMarked(session, CHAT), 'the mark');
+    await inOneFlush('N3', true, 40, true);
+    await session.settled(() => !isMarked(session, CHAT), 'the undo of the mark');
+    await lists(session, CHAT, 0);
+  });
+}
+
+// The app-state sync can tell of a mark made before the deletion after it, and of both after a newer message.
+for (const order of [
+  ['deletion', 'mark', 'message'],
+  ['deletion', 'message', 'mark'],
+  ['message', 'deletion', 'mark'],
+]) {
+  test(`a deletion takes what came before it out of the count, where one flush brings ${order.join(', ')}`, async t => {
+    const session = await startSocketSession(t);
+    const receive = async (id, at) => {
+      const attrs = { offline: '0', t: String(Number(now()) + at) };
+      session.inject(messageNode({ from: PEER, id, ...attrs }, { conversation: id }));
+      await until(
+        () => session.written.some(xml => new RegExp(`^<receipt .*id='${id}'`).test(xml)),
+        `${id} to be taken`,
+      );
+    };
+    const flushed = {
+      message: () => receive('M3', -10),
+      mark: () => mark(session, PEER, false, -45),
+      deletion: () => {
+        const timestamp = Number(now()) - 50;
+        const messages = [{ key: { remoteJid: PEER, fromMe: false, id: 'M2' }, timestamp }];
+        const deleteChatAction = { messageRange: { lastMessageTimestamp: timestamp, messages } };
+        act(session, ['deleteChat', PEER, '1'], { deleteChatAction }, -40);
+      },
+    };
+    await receive('M1', -60);
+    await lists(session, CHAT, 1);
+    session.sock.ev.buffer();
+    await receive('M2', -50);
+    for (const what of order) await flushed[what]();
+    session.sock.ev.flush();
+    await lists(session, CHAT, 1);
+    assert.equal(isMarked(session, CHAT), false, 'a mark from before the deletion goes with the chat');
+
+    // One of the deleted chat that comes only now, as on its second delivery.
+    await receive('M0', -55);
+    await receive('M4', -5);
+    await lists(session, CHAT, 2);
+  });
+}
 
 test('a status viewed on the phone reads no chat of its author', async t => {
   const session = await startSocketSession(t);
@@ -231,6 +357,9 @@ test('a message the phone hands over for one that came without its content is un
   handedOver('M1', { conversation: 'M1' });
   session.inject(messageNode({ from: PEER, id: 'M3' }, { conversation: 'M3' }));
   await lists(session, CHAT, 4);
+  // It is the first of its chat as a rule, which nothing else lists.
+  handedOver('FIRST', { conversation: 'from an ad' }, { remoteJid: '6282222222222@s.whatsapp.net' });
+  await lists(session, '6282222222222@c.us', 1);
 });
 
 test('a restart keeps what each chat held unread, and takes in what the account did meanwhile', async t => {
@@ -243,25 +372,14 @@ test('a restart keeps what each chat held unread, and takes in what the account 
   const before = await startSocketSession(t, undefined, {}, store());
   for (const id of ['M1', 'M2', 'M3']) before.inject(messageNode({ from: PEER, id }, { conversation: id }));
   await lists(before, CHAT, 3);
-  lib.processSyncAction(
-    {
-      index: ['markChatAsRead', GROUP],
-      syncAction: lib.proto.SyncActionData.create({
-        value: lib.proto.SyncActionValue.create({ timestamp: Date.now(), markChatAsReadAction: { read: false } }),
-      }),
-    },
-    before.sock.ev,
-    before.sock.authState.creds.me,
-    undefined,
-    quiet,
-  );
+  mark(before, GROUP, false);
   await lists(before, GROUP, -1);
   await before.stop();
 
   const after = await startSocketSession(t, before, {}, store());
   await lists(after, CHAT, 3);
   await lists(after, GROUP, -1);
-  assert.equal(after.adapter.sessionStore.isMarkedUnread(GROUP), true);
+  assert.equal(isMarked(after, GROUP), true);
 
   // The backlog: the phone read two of them while the gateway was down, and another message came.
   after.sock.ev.buffer();

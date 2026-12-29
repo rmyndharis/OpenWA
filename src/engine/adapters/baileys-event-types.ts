@@ -163,7 +163,7 @@ export interface BaileysEventsHost {
   nextMessageOrder?(): number;
   /** Count the messages of one flush that their chats have to read, before anything else is done with them. */
   placeInbound?: BaileysSessionStore['placeInbound'];
-  /** Another device of the account read a message the chat received, or played it: what came after it is unread. */
+  /** Another device of the account read messages the chat received, or played them: what came after them is unread. */
   readElsewhere?: BaileysSessionStore['readElsewhere'];
   /** Apply a message edit to the chat preview, when `accept` (if given) accepts the key the preview holds. */
   recordMessageEdit(

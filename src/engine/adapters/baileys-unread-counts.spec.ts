@@ -131,7 +131,7 @@ describe('the unread counts of Baileys chats, kept in the chat states', () => {
     receive(restarted, GROUP, 'M4');
     expect(listed(restarted)).toEqual({ [GROUP]: 4 });
     // The phone read M1 while the gateway was down.
-    restarted.readElsewhere(GROUP, 'M1');
+    restarted.readElsewhere(GROUP, [{ id: 'M1' }]);
     expect(listed(restarted)).toEqual({ [GROUP]: 3 });
     await after.flushUnread(SID);
 
@@ -163,7 +163,7 @@ describe('the unread counts of Baileys chats, kept in the chat states', () => {
     receive(store, GROUP, 'M1', 'M2', 'M3');
     await states.flushUnread(SID);
     const { store: restarted } = await start([preview(GROUP, 'M3')]);
-    restarted.readElsewhere(GROUP, 'M3');
+    restarted.readElsewhere(GROUP, [{ id: 'M3' }]);
     expect(listed(restarted)).toEqual({ [GROUP]: 0 });
   });
 
@@ -226,6 +226,17 @@ describe('the unread counts of Baileys chats, kept in the chat states', () => {
       await after.flushUnread(SID);
       expect(await row(PHONE)).toBeNull();
     });
+  });
+
+  it('forgets a mark the phone took back in a flush whose count a read took away', async () => {
+    const { states, store } = await start();
+    store.upsertChats([{ id: PHONE, unreadCount: -1 }]);
+    await states.flushUnread(SID);
+    expect(await row(PHONE)).toMatchObject({ unreadCount: -1 });
+    const stamp = { [Symbol.for('openwa.sync-action.unreadCount')]: { at: AT * 1000, value: 0 } };
+    store.upsertChats([{ id: PHONE, conversationTimestamp: AT, ...stamp }]);
+    await states.flushUnread(SID);
+    expect(await row(PHONE)).toBeNull();
   });
 
   describe('of a person known under a phone and a lid', () => {
@@ -526,6 +537,16 @@ describe('the unread counts of Baileys chats, kept in the chat states', () => {
       await elsewhere.states.flushUnread(SID);
       await states.flushUnread(SID);
       expect((await row(GROUP))?.unreadCount).toBe(1);
+    });
+
+    it('is not made for a read that ends after the session stopped', async () => {
+      const { states, store } = await start();
+      receive(store, GROUP, 'M1');
+      await states.flushUnread(SID, true);
+      store.closeUnread();
+      store.clearUnread(GROUP);
+      await states.flushUnread(SID);
+      expect(await row(GROUP)).toMatchObject({ unreadCount: 1 });
     });
 
     it('that was out when the session stopped is not made again either', async () => {

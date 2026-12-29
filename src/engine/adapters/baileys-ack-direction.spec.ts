@@ -194,14 +194,14 @@ describe('a message the account reads on another of its devices', () => {
   ])('lowers the unread count of %s', (_what, remoteJid, key) => {
     const { events, readElsewhere } = reads();
     events.handleMessagesUpdate([{ key: { ...key, remoteJid, id: 'IN1' }, update: { status: 4 } }]);
-    expect(readElsewhere.mock.calls).toEqual([[remoteJid, 'IN1', false]]);
+    expect(readElsewhere.mock.calls).toEqual([[remoteJid, [{ id: 'IN1', isPlayed: false }]]]);
   });
 
   // The event buffer merges the receipt of the read into that of the playing when both come in one flush.
   it('tells a voice note played there from one read there', () => {
     const { events, readElsewhere } = reads();
     events.handleMessagesUpdate([{ key: { remoteJid: PHONE, fromMe: false, id: 'IN1' }, update: { status: 5 } }]);
-    expect(readElsewhere.mock.calls).toEqual([[PHONE, 'IN1', true]]);
+    expect(readElsewhere.mock.calls).toEqual([[PHONE, [{ id: 'IN1', isPlayed: true }]]]);
   });
 
   it.each([
@@ -234,9 +234,6 @@ describe('a message the account reads on another of its devices', () => {
       // The account's own message, whose readers one stanza can name together, its other devices among them.
       { key: { remoteJid: GROUP, id: 'OUT1', fromMe: true }, receipt: { userJid: '999@lid', readTimestamp: 1 } },
     ]);
-    expect(readElsewhere.mock.calls).toEqual([
-      [GROUP, 'IN1'],
-      [GROUP, 'IN2'],
-    ]);
+    expect(readElsewhere.mock.calls).toEqual([[GROUP, [{ id: 'IN1' }, { id: 'IN2' }]]]);
   });
 });

@@ -74,8 +74,8 @@ export interface BaileysContactsHost {
   readUpTo?(chatId: string, ids: string[]): void;
   /** The write marking the chat unread, keyed to `jid`, was confirmed: its echo can wait in Baileys' event buffer. */
   listMarkedUnread?(jid: string): void;
-  /** List the chat unread again after a zero that a message newer than those `read` had been counted under. */
-  keepUnread?(chatId: string, read?: string[]): void;
+  /** List the chat unread again after a zero that a message the read did not name had been counted under. */
+  keepUnread?(chatId: string): void;
   /**
    * The write undoing an unread mark was confirmed while Baileys' event buffer holds the replay of that write, so its
    * zero reaches the session after the read has returned. `jid` is the id the write was keyed to.
@@ -542,7 +542,7 @@ export class BaileysContacts {
     if (await this.undoUnreadMark(socket, chatId, newestStored)) this.host.clearUnread(chatId, true);
     // Baileys replays the write as a chat update with a count of zero, which also lands on a message that
     // arrived meanwhile: the chat is listed unread again for it.
-    if (this.overtaken(chatId, keys, messageIds)) this.host.keepUnread?.(chatId, named);
+    if (this.overtaken(chatId, keys, messageIds)) this.host.keepUnread?.(chatId);
     return true;
   }
 
@@ -560,11 +560,12 @@ export class BaileysContacts {
    * the account's own messages (which Baileys leaves out of a receipt) all leave it unread.
    */
   private coversNewest(chatId: string, keys: WAMessageKey[], named?: string[]): boolean {
-    // After a restart memory holds no received message until the next one arrives. The messages a read names are then
-    // told from the newest stored one, when the chat received it; a read that names none is keyed to it already. Where
-    // the newest is not known, any key that is not the account's own stands for the read.
-    const newest = (named && this.host.newestInboundId?.(chatId)) ?? this.host.lastInboundMessage(chatId)?.key.id;
-    return newest ? keys.some(key => key.id === newest) : keys.some(key => !key.fromMe);
+    // After a restart memory holds no received message until the next one arrives, and that one can be older than the
+    // newest stored one. The messages a read names are told from the newest of both; a read that names none is keyed to
+    // it already. Where the newest is not known, any key that is not the account's own stands for the read.
+    const newest = this.host.newestInboundId?.(chatId) ?? this.host.lastInboundMessage(chatId)?.key.id;
+    const isStored = newest !== undefined && newest !== this.host.lastInboundMessage(chatId)?.key.id;
+    return newest && (named || !isStored) ? keys.some(key => key.id === newest) : keys.some(key => !key.fromMe);
   }
 
   /**
@@ -641,16 +642,19 @@ export class BaileysContacts {
       // After a restart memory holds none until the next one arrives; the gateway's stored copy
       // stands in, rebuilt the way a chat write keys it.
       const last = this.sinceDeletion(chatId, this.host.lastInboundMessage(chatId));
-      if (last && (await this.matchesChat(last.key, chatId, socket))) return [last.key];
+      const held = last && (await this.matchesChat(last.key, chatId, socket)) ? [last.key] : [];
+      // One that came late, as on its second delivery, can be older than the newest stored one after a restart, and
+      // stands for the chat only when that one cannot be read.
+      if (held.length && last!.key.id === (this.host.newestInboundId?.(chatId) ?? last!.key.id)) return held;
       if (chatKind(chatId) === 'channel') {
         // The stored lookup is one of messages addressed to the account, which a channel's posts are not.
         const id = this.host.newestInboundId?.(chatId);
-        return id ? [{ remoteJid: this.host.toEngineJid(chatId), id, fromMe: false }] : [];
+        return id ? [{ remoteJid: this.host.toEngineJid(chatId), id, fromMe: false }] : held;
       }
-      if (!isEngineChatId(chatId)) return [];
+      if (!isEngineChatId(chatId)) return held;
       const row = this.sinceDeletion(chatId, await this.readStored(chatId, storedLast));
       const received = row && !row.fromMe ? this.storedTarget(chatId, row) : null;
-      return received && (await this.matchesChat(received.key, chatId, socket)) ? [received.key] : [];
+      return received && (await this.matchesChat(received.key, chatId, socket)) ? [received.key] : held;
     }
     if (messageIds.length === 0) {
       return []; // an explicit empty list asks for nothing to be acknowledged, not for the newest

@@ -10178,12 +10178,29 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
           key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'M1' },
           message: { conversation: 'hi' },
           messageTimestamp: 1700000020,
+          status: 4, // read in the flush it came in: the chat has nothing unread
         },
       ],
     });
     await new Promise(r => setImmediate(r)); // let async processInboundMessage complete
     return adapter;
   };
+
+  /** The chat update the library raises for a message the contact sent since, which names it. */
+  const counted = (id: string, at = 1700000030) => ({
+    id: '628111@s.whatsapp.net',
+    unreadCount: 1,
+    conversationTimestamp: at,
+    messages: [
+      {
+        message: {
+          key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id },
+          message: { conversation: 'new' },
+          messageTimestamp: at,
+        },
+      },
+    ],
+  });
 
   it('sendSeen marks the last message read and returns true', async () => {
     const adapter = await readyWithMessage();
@@ -10198,7 +10215,7 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
     // Baileys raises the count with each message received and lowers it for no receipt this session
     // sends, so the chat stayed listed as unread after a read that answered success.
     const adapter = await readyWithMessage();
-    fakeSock.fire('chats.update', [{ id: '628111@s.whatsapp.net', unreadCount: 1 }]);
+    fakeSock.fire('chats.update', [counted('M2')]);
     expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 1 })]);
     expect(await adapter.sendSeen('628111@c.us')).toBe(true);
     expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 0 })]);
@@ -10216,7 +10233,7 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
         messages: [
           {
             message: {
-              key: { remoteJid: '628111@s.whatsapp.net', fromMe: beside.fromMe === true, id: 'X1' },
+              key: { remoteJid: '628111@s.whatsapp.net', fromMe: beside.fromMe === true, id: beside.id ?? 'X1' },
               message: content,
               ...(beside.stub ? { messageStubType: beside.stub } : {}),
             },
@@ -10281,7 +10298,7 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
       ['a mark set by hand', -1],
     ])('leaves %s the chat already has', async (_what, held) => {
       const adapter = await readyWithMessage();
-      fakeSock.fire('chats.update', [{ id: '628111@s.whatsapp.net', unreadCount: held }]);
+      fakeSock.fire('chats.update', [held < 0 ? { id: '628111@s.whatsapp.net', unreadCount: held } : counted('M2')]);
 
       fakeSock.fire('chats.update', counting({ secretEncryptedMessage: {} }));
 
@@ -10301,13 +10318,17 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
     });
     const settled = () => new Promise(resolve => setImmediate(resolve));
 
-    it('leaves the count of an update that adds up several messages when no message of the flush says which', async () => {
+    // A live message makes the library hand over the backlog it holds, and tell of its count with the next flush.
+    it('counts the messages that came before the update that adds them up by themselves', async () => {
       const adapter = await readyWithMessage();
-
-      fakeSock.fire('chats.update', counting({ secretEncryptedMessage: {} }, 2));
+      fakeSock.fire('chats.update', [{ id: '628111@s.whatsapp.net', unreadCount: 0 }]);
+      fakeSock.fire('messages.upsert', flush([{ conversation: 'new' }], [PIN]));
       await settled();
 
-      expect(await unread(adapter)).toBe(2);
+      fakeSock.fire('chats.update', counting(PIN, 2, { id: 'F1' }));
+      await settled();
+
+      expect(await unread(adapter)).toBe(1);
     });
 
     it('does not list the chat as unread for several messages of no content that arrive in one flush', async () => {
@@ -10320,14 +10341,14 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
       expect(await unread(adapter)).toBe(0);
     });
 
-    it('keeps the sum when a message of its own arrives in the flush beside them', async () => {
+    it('counts a message of its own that arrives in the flush beside them, and none of them', async () => {
       const adapter = await readyWithMessage();
 
-      fakeSock.fire('chats.update', counting(PIN, 3));
+      fakeSock.fire('chats.update', counting(PIN, 3, { id: 'F2' }));
       fakeSock.fire('messages.upsert', flush([PIN], [{ conversation: 'new' }], [PIN]));
       await settled();
 
-      expect(await unread(adapter)).toBe(3);
+      expect(await unread(adapter)).toBe(1);
     });
 
     it('counts only the messages of the chat the update names', async () => {
@@ -10340,14 +10361,14 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
       expect(await unread(adapter)).toBe(0);
     });
 
-    it('keeps a count that the messages of the flush do not add up to', async () => {
+    it('adds nothing for a count that the messages of the flush do not add up to', async () => {
       const adapter = await readyWithMessage();
 
       fakeSock.fire('chats.update', counting(PIN, 2));
       fakeSock.fire('messages.upsert', flush([PIN]));
       await settled();
 
-      expect(await unread(adapter)).toBe(2);
+      expect(await unread(adapter)).toBe(0);
     });
 
     // The library lowers the sum of a flush for a message the account read on another device, and takes the count away
@@ -10400,11 +10421,11 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
       await settled();
       expect(await unread(adapter)).toBe(0);
 
-      fakeSock.fire('chats.update', counting(PIN, 2));
-      fakeSock.fire('messages.upsert', flush([{ conversation: 'elsewhere' }, '628222@s.whatsapp.net']));
+      fakeSock.fire('chats.update', counting(PIN, 2, { id: 'F2' }));
+      fakeSock.fire('messages.upsert', flush([PIN], [{ conversation: 'new' }], [PIN]));
       await settled();
 
-      expect(await unread(adapter)).toBe(2);
+      expect(await unread(adapter)).toBe(1);
     });
 
     // Baileys adds a received message's count and keeps the last message of the flush alone: after a contact's text,
@@ -10417,13 +10438,15 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
       const adapter = await readyWithMessage();
 
       fakeSock.fire('chats.update', counting(content, 1, beside));
+      fakeSock.fire('messages.upsert', flush([{ conversation: 'new' }]));
 
       expect(await unread(adapter)).toBe(1);
     });
 
     it('stays read after a read when a contact then edits a message', async () => {
       const adapter = await readyWithMessage();
-      fakeSock.fire('chats.update', [{ id: '628111@s.whatsapp.net', unreadCount: 1 }]);
+      fakeSock.fire('chats.update', [counted('M2')]);
+      expect(await unread(adapter)).toBe(1);
       expect(await adapter.sendSeen('628111@c.us')).toBe(true);
 
       fakeSock.fire('chats.update', counting({ secretEncryptedMessage: {} }));
@@ -10783,8 +10806,8 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
 
   it('sendSeen keeps the count for a message that no receipt named', async () => {
     const adapter = await readyWithMessage();
-    fakeSock.fire('chats.update', [{ id: '628111@s.whatsapp.net', unreadCount: 1 }]);
-    // An older message of the chat is acknowledged; M1, the newest, is not.
+    fakeSock.fire('chats.update', [counted('M2')]);
+    // An older message of the chat is acknowledged; M1, the newest recorded, is not.
     expect(await adapter.sendSeen('628111@c.us', ['M0'])).toBe(true);
     expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 1 })]);
   });
@@ -11125,7 +11148,7 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
 
     expect(await adapter.markUnread('628111@c.us')).toBe(true);
     expect(await listed()).toBe(-1);
-    fakeSock.fire('chats.update', [{ id: '628111@s.whatsapp.net', unreadCount: 1 }]); // the echo merged with a message
+    fakeSock.fire('chats.update', [counted('M2')]); // the echo merged with a message
     expect(await listed()).toBe(1);
 
     fakeSock.chatModify.mockClear();
@@ -11795,6 +11818,21 @@ describe('BaileysAdapter chat writes keyed to a message (#1891)', () => {
     expect(fakeSock.readMessages).not.toHaveBeenCalled();
   });
 
+  // As a message that could be decrypted only on its second delivery, which came after a restart.
+  it('acknowledges the newest stored message rather than an older one that came since, unless it cannot be read', async () => {
+    const adapter = await ready();
+    const { sessionStore } = adapter as unknown as { sessionStore: BaileysSessionStore };
+    sessionStore.seedStoredPreviews([{ chatId: '628111@c.us', id: 'S1', fromMe: false, timestamp: 1700000100 }]);
+    await upsert({ remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'M1' });
+    const read = async (stored: ReturnType<typeof lookup>) => {
+      fakeSock.readMessages.mockClear();
+      await expect(adapter.sendSeen('628111@c.us', undefined, undefined, stored)).resolves.toBe(true);
+      return (fakeSock.readMessages.mock.calls as Array<[Array<{ id: string }>]>)[0][0].map(({ id }) => id);
+    };
+    expect(await read(lookup({ id: 'S1', fromMe: false, timestamp: 1700000100 }))).toEqual(['S1']);
+    expect(await read(lookup(null))).toEqual(['M1']);
+  });
+
   it('uses neither the message in memory nor the stored one when its key does not belong to the chat', async () => {
     const adapter = await ready(reported());
     fakeSock.fire('lid-mapping.update', { lid: '484848@lid', pn: '628111@s.whatsapp.net' });
@@ -12265,10 +12303,10 @@ describe('BaileysAdapter chat writes keyed to a message (#1891)', () => {
           const adapter = await started(newStore());
           fakeSock.fire('messaging-history.set', { contacts: [], messages: [] });
           fakeSock.fire('chats.upsert', undefined);
-          fakeSock.fire('chats.upsert', [{ id: PHONE, conversationTimestamp: 1700000010, unreadCount: 2 }]);
+          fakeSock.fire('chats.upsert', [{ id: PHONE, conversationTimestamp: 1700000010, name: 'Rina' }]);
           await settle();
           expect(await adapter.getChats()).toEqual([
-            expect.objectContaining({ id: '628111@c.us', timestamp: 1700000010, unreadCount: 2 }),
+            expect.objectContaining({ id: '628111@c.us', timestamp: 1700000010, name: 'Rina' }),
           ]);
         });
       });
