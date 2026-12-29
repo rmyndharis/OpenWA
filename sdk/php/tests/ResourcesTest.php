@@ -67,6 +67,18 @@ class ResourcesTest extends TestCase
         $this->assertSame('http://localhost:2785/api/sessions/s1/start?relink=false', $backend->lastCall()['url']);
     }
 
+    /** 0 turns the gap off and null follows the server again, so neither may be lost on the way out or back. */
+    public function testUpdateConfigSendsAndReadsMinGapMs(): void
+    {
+        foreach ([3000, 0, null] as $gap) {
+            $backend = new MockBackend();
+            $backend->on(200, ['minGapMs' => $gap]);
+            $config = $backend->makeClient()->sessions->updateConfig('s1', ['minGapMs' => $gap]);
+            $this->assertSame(['minGapMs' => $gap], $backend->lastCall()['body']);
+            $this->assertSame(['minGapMs' => $gap], $config);
+        }
+    }
+
     public function testQrPairingStats(): void
     {
         $backend = new MockBackend();

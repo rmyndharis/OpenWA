@@ -1441,6 +1441,8 @@ export class SessionEngineLifecycle {
           action: 'push_name_store_failed',
         }),
       );
+    // Baileys announces a new name in a presence without a type, which brings an account that asked for offline online.
+    this.reapplyOwnPresence(id);
   }
 
   /**

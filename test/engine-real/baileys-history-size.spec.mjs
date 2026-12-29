@@ -1,8 +1,7 @@
 /**
- * How far a part of the chat history is unpacked, downloaded or inside the message, through the REAL library as
- * scripts/patch-baileys-history-size.js leaves it. The limit is passed in, so nothing here unpacks 256 MB.
- *
- * Needs the install-time patches applied (npm install runs them). No network: globalThis.fetch is replaced.
+ * How far the REAL library unpacks a part of the chat history, downloaded or inside the message: without a limit a small
+ * file can fill the memory of the gateway (GHSA-9xf3-r85r-v86j, GHSA-mxpf-29q3-gxf6). The limit is passed in, so nothing
+ * here unpacks 256 MB. No network: globalThis.fetch is replaced.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';

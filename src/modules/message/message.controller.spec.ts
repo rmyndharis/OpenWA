@@ -438,7 +438,8 @@ describe('MessageController - live chat history', () => {
 describe('MessageController - caller-supplied batch ids', () => {
   const bulk = {
     getBatchStatus: jest.fn().mockResolvedValue({ batchId: 'history', status: 'processing' }),
-    createBatch: jest.fn().mockResolvedValue({ batchId: 'run/1?x', status: 'pending', messages: [] }),
+    createBatch: jest.fn().mockResolvedValue({ batchId: 'run/1?x', status: 'pending', messages: [{}, {}] }),
+    itemInterval: () => 60_000,
   };
   const messages = { getChatHistory: jest.fn().mockResolvedValue([]) };
 
@@ -476,6 +477,21 @@ describe('MessageController - caller-supplied batch ids', () => {
     const res = await controller.sendBulk('s1', {} as SendBulkMessageDto);
 
     expect(res.statusUrl).toBe('/api/sessions/s1/messages/batch/run%2F1%3Fx');
+  });
+
+  it('estimates the end of a batch from the time between its items', async () => {
+    const controller = new MessageController(
+      messages as unknown as MessageService,
+      bulk as unknown as BulkMessageService,
+      new ChatScopeService(),
+    );
+    const before = Date.now();
+
+    const { estimatedCompletionTime } = await controller.sendBulk('s1', {} as SendBulkMessageDto);
+
+    const estimate = new Date(estimatedCompletionTime!).getTime() - 2 * 60_000;
+    expect(estimate).toBeGreaterThanOrEqual(before);
+    expect(estimate).toBeLessThanOrEqual(Date.now());
   });
 });
 

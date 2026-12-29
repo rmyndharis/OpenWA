@@ -33,8 +33,8 @@ class OpenWAApiError(OpenWAError):
         error_kind: Value of the ``error`` field in the NestJS envelope.
         code: The body's machine-readable ``code`` (e.g. ``SEND_PACING_LIMITED``), if any.
         reason: The body's ``reason``: with ``SEND_PACING_LIMITED``, the rule that refused the send
-            (``daily_cap``, ``cold_daily_cap``, ``breaker_open`` or ``quiet_hours``; later gateways can
-            add rules). None on every other error and from a gateway that does not send it.
+            (``daily_cap``, ``cold_daily_cap``, ``breaker_open``, ``quiet_hours`` or ``min_gap``; later
+            gateways can add rules). None on every other error and from a gateway that does not send it.
         retry_after_seconds: Seconds to wait before retrying: the body's ``retryAfterSeconds``
             when present, else the ``Retry-After`` header (seconds or an HTTP date), else None.
         headers: The response headers, when the error came from a response.
@@ -139,7 +139,8 @@ class OpenWARateLimitError(OpenWAApiError):
     when only sends still in flight caused it, the rest of the failure
     breaker's cooldown (SEND_PACING_BREAKER_COOLDOWN_MS, 15 minutes by
     default) after a run of send failures, the end of the window during quiet
-    hours, otherwise up to the next UTC day. ``reason`` names the rule that refused.
+    hours, the rest of the minimum gap after the session's last send, otherwise
+    up to the next UTC day. ``reason`` names the rule that refused.
     """
 
 

@@ -46,6 +46,7 @@ const realCaptureSessionWrites = sessionWriteScope.captureSessionWrites;
 /** Pacing is off by default in these tests; the governor's own spec covers its behaviour. */
 const inertPacing = (): SendPacingService =>
   ({
+    handOver: (_: string, send: () => unknown) => send(),
     assertSendAllowed: jest.fn().mockResolvedValue(undefined),
     recordSendFailure: jest.fn(),
     recordSendSuccess: jest.fn(),
@@ -127,6 +128,7 @@ describe('MessageSendService', () => {
         {
           provide: SendPacingService,
           useValue: {
+            handOver: (_: string, send: () => unknown) => send(),
             assertSendAllowed: jest.fn().mockResolvedValue(undefined),
             recordSendFailure: jest.fn(),
             recordSendSuccess: jest.fn(),

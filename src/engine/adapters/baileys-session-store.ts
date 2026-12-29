@@ -353,6 +353,8 @@ export interface SyncedAction {
    * from a library whose report does not say.
    */
   reset?: boolean;
+  /** The action was taken back, as WhatsApp does with the one of a contact deleted on the phone. */
+  removed?: boolean;
 }
 
 /** The later of two datings of one chat's deletions: its time and whether it is ordered, the ids named by both. */
@@ -754,14 +756,9 @@ export class BaileysSessionStore {
    * `name: displayName || name || username || undefined`, and a later `{ ...existing, ...partial }`
    * spread would wipe a saved address-book name that arrived first via `contacts.upsert`.
    *
-   * KNOWN LIMIT: a saved name therefore cannot be cleared, so a contact deleted or renamed blank on
-   * the phone keeps its old name here, stays in `GET /contacts`, and (being named) is pinned against
-   * eviction. Making an absent name authoritative is NOT a safe fix on its own: the same method
-   * serves `contacts.update`, which Baileys emits as `{ id, notify }` for the pushname on every
-   * inbound message, so absent-means-clear there would wipe the address book message by message.
-   * Only an app-state `contactAction` could carry that meaning, and whether WhatsApp expresses a
-   * deletion as a contactAction with empty fields is unverified here; settling it needs a live
-   * account, not a guess on this path.
+   * So a name is never cleared here, not by the `name: undefined` of a contact event either: the app-state sync also
+   * writes it for a contact it holds no name of. A contact deleted on the phone is told by the action that was taken
+   * back ({@link noteSyncAction}).
    */
   private assignDefined(target: BaileysContact, source: Partial<BaileysContact>): void {
     for (const key of Object.keys(source) as (keyof BaileysContact)[]) {
@@ -1261,11 +1258,17 @@ export class BaileysSessionStore {
    * Take in an action of the app-state sync (scripts/patch-baileys-sync-actions.js). A deletion is dated by
    * the newest message it covered, a system message included, else when it was made: one reported as a change waits for its
    * `chats.delete`, one of the sync after a link for the end of its resync, where Baileys emits nothing. Any
-   * other change of a chat is noted with its time.
+   * other change of a chat is noted with its time. One that was taken back says nothing of a chat: of these only a
+   * contact's means something, that it was deleted from the address book, which leaves the name it gave itself.
    */
   noteSyncAction(action: SyncedAction): void {
     const { id, type } = action ?? {};
     if (!id || !type) return;
+    if (action.removed) {
+      const contact = type === 'contact' || type === 'lid_contact' ? this.contacts.get(id) : undefined;
+      if (contact?.name) this.contacts.set(id, { ...contact, name: undefined });
+      return;
+    }
     const at = typeof action.at === 'number' && action.at > 0 ? action.at : undefined;
     if (type === 'deleteChat') {
       const range = action.messageRange;

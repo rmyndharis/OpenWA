@@ -286,7 +286,7 @@ export class BatchMessageErrorDto {
   @ApiPropertyOptional({
     description:
       'With `SEND_PACING_LIMITED`: the rule that refused the send, `daily_cap`, `cold_daily_cap`, `breaker_open` or ' +
-      '`quiet_hours`. Later releases can add rules.',
+      '`quiet_hours`. Later releases can add rules. Never `min_gap`: a batch waits for the minimum gap.',
     example: 'daily_cap',
   })
   reason?: string;

@@ -44,6 +44,7 @@ describe('CatalogService', () => {
     const engines = new EngineRegistry();
     if (engine) engines.set('s1', engine as IWhatsAppEngine);
     const sendPacing = {
+      handOver: jest.fn((_: string, send: () => unknown) => send()),
       assertSendAllowed: jest.fn().mockResolvedValue(undefined),
       recordSendSuccess: jest.fn(),
       recordSendFailure: jest.fn(),
@@ -291,9 +292,11 @@ describe('CatalogService', () => {
         settledDuringSend = release.mock.calls.length;
         return Promise.resolve(sent);
       });
-      const { svc } = makeService({ sendProduct }, pacing, passThroughHooks());
+      const { svc, pacing: governor } = makeService({ sendProduct }, pacing, passThroughHooks());
 
       await expect(svc.sendProduct('s1', '628123@c.us', 'prod-1')).resolves.toEqual(sent);
+      // Through the governor, so the minimum gap counts from this call.
+      expect(governor.handOver).toHaveBeenCalledWith('s1', expect.any(Function));
       expect(settledDuringSend).toBe(0);
       expect(release.mock.calls).toEqual([[true]]);
     });

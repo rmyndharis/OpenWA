@@ -135,6 +135,10 @@ write a `messages` row, so status posts and message edits are checked against th
 counting into it. Clearing or deleting a chat removes its stored rows, so that chat's sends today
 stop counting toward either cap, and the next send to it counts as a new conversation.
 
+Also opt-in, with `SEND_PACING_ENABLED` on or off: `SEND_PACING_MIN_GAP_MS`, or a session's own
+`config.minGapMs`, sets the least time between two sends of a session. A send that comes sooner is
+refused, and a bulk batch waits.
+
 Still not implemented: there are no per-minute or per-hour caps and no media-specific delay. With
 pacing off — the default — the guidelines below are operator discipline, not something the gateway
 enforces.

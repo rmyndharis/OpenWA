@@ -48,6 +48,7 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
 import { ACTIVE_STATUSES, Session, SessionStatus } from './entities/session.entity';
 import { STOP_MOVES, type SessionRowWrite } from './session-row-park';
 import { notifySessionQuietHoursChanged, sessionQuietHoursError } from '../../common/utils/quiet-hours';
+import { sessionMinGap } from '../message/send-pacing.config';
 import {
   CreateSessionDto,
   QuietHoursSettingDto,
@@ -727,7 +728,9 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       sessionId: saved.id,
       action: 'create',
     });
-    if (saved.config?.quietHours !== undefined) notifySessionQuietHoursChanged(saved.id, saved.config);
+    if (saved.config?.quietHours !== undefined || saved.config?.minGapMs !== undefined) {
+      notifySessionQuietHoursChanged(saved.id, saved.config);
+    }
 
     // Execute hook after session created (outside transaction since hooks do external I/O). Plugins get
     // the session as the REST API returns it, not the entity: the entity carries proxyUrl (credentials
@@ -789,7 +792,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   }
 
   /**
-   * Project the opaque `config` column onto the five keys the gateway actually reads, resolved
+   * Project the opaque `config` column onto the six keys the gateway actually reads, resolved
    * through the same clamp the engine uses — so a legacy row holding an out-of-range value reports
    * what will really happen rather than what someone once wrote.
    */
@@ -803,6 +806,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       reconnectBaseDelay: baseDelay,
       linkPreview: linkPreviewDefault(config),
       quietHours: storedQuietHours(config),
+      minGapMs: sessionMinGap(config),
     };
   }
 
@@ -853,6 +857,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         'reconnectBaseDelay',
         'linkPreview',
         'quietHours',
+        'minGapMs',
       ] as const) {
         const value = dto[key];
         if (value === undefined) continue;
@@ -870,9 +875,9 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         { config: config as QueryDeepPartialEntity<Record<string, unknown>> },
       );
       if (affected !== 0) {
-        // The pacing governor keeps each session's quiet hours in memory; update its copy so the change
-        // applies from the next send rather than at its next reload.
-        if (dto.quietHours !== undefined) notifySessionQuietHoursChanged(id, config);
+        // The pacing governor keeps each session's quiet hours and minimum gap in memory; update its copy so
+        // the change applies from the next send rather than at its next reload.
+        if (dto.quietHours !== undefined || dto.minGapMs !== undefined) notifySessionQuietHoursChanged(id, config);
         return this.projectConfig(config);
       }
       if (attempt >= 5) {
@@ -2057,9 +2062,9 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
 
   /**
    * Publish the account's own global presence (appear online/offline). A successful call is
-   * remembered for the life of this engine and re-applied once each time the connection opens.
-   * The intent is stored only after the publish succeeds, so a refusal (Baileys has no push name
-   * yet) does not get replayed as if the caller had been told it applied.
+   * remembered for the life of this engine and re-applied once each time the connection opens, and
+   * when the account's push name changes. The intent is stored only after the publish succeeds, so
+   * a failed one does not get replayed as if the caller had been told it applied.
    */
   async setOnlinePresence(id: string, available: boolean): Promise<void> {
     await this.findOne(id);

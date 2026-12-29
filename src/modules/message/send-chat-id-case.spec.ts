@@ -110,6 +110,7 @@ describe.each([
     engines.set(sessionId, build(sessionId, store, handed));
     const hooks = new HookManager();
     const pacing = {
+      handOver: (_: string, send: () => unknown) => send(),
       assertSendAllowed: (_session: string, chatId: unknown) => {
         paced.push(chatId);
         return Promise.resolve(() => undefined);

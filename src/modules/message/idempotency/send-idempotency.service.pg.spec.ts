@@ -225,6 +225,7 @@ const utcInstant = (wallText: string): number => new Date(`${wallText.replace(' 
       {} as never,
       {} as never,
       {
+        handOver: (_: string, send: () => unknown) => send(),
         assertSendAllowed: jest.fn().mockResolvedValue(undefined),
         recordSendSuccess: jest.fn(),
         recordSendFailure: jest.fn(),

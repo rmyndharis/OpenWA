@@ -82,11 +82,6 @@ const PATCHERS = [
     '@whiskeysockets/baileys/lib/Utils/decode-wa-message.js',
     m => m.EDITS.map(([, find]) => find).join('\n'),
   ],
-  [
-    'patch-baileys-history-size.js',
-    '@whiskeysockets/baileys/lib/Utils/history.js',
-    m => m.EDITS.map(([, find]) => find).join('\n'),
-  ],
   ['patch-wwebjs-chat-removed.js', 'whatsapp-web.js/src/Client.js', m => m.ANCHOR],
   [
     'patch-wwebjs-login-route.js',

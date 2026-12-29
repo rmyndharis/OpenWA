@@ -174,6 +174,9 @@ const SOCKET_EVENTS = [
 /** The events scripts/patch-baileys-sync-actions.js adds to the socket's emitter, which Baileys' types do not name. */
 const SYNC_ACTION_EVENTS = ['openwa.sync-action', 'openwa.sync-actions.done'] as const;
 
+/** Whether a session announces the account as online when it connects (`BAILEYS_MARK_ONLINE_ON_CONNECT`). */
+const marksOnlineOnConnect = (): boolean => process.env.BAILEYS_MARK_ONLINE_ON_CONNECT !== 'false';
+
 type UntypedListener = (...args: never[]) => void;
 
 /** The socket's emitter, including events Baileys' types do not name and optional teardown methods on mocks. */
@@ -847,7 +850,7 @@ export class BaileysLifecycle {
         // BAILEYS_MARK_ONLINE_ON_CONNECT=false to stay invisible; the default preserves prior
         // behavior. Note this only gates the on-connect presence: the typing / chat-state API still
         // sends per-chat presence for that call regardless.
-        markOnlineOnConnect: process.env.BAILEYS_MARK_ONLINE_ON_CONNECT !== 'false',
+        markOnlineOnConnect: marksOnlineOnConnect(),
         scheduledMessageCache: this.scheduledMessages,
         // Baileys defaults this to `async () => undefined` (Defaults/index.js). Without a real
         // implementation, WhatsApp's message-retry protocol — triggered whenever a recipient's client
@@ -998,6 +1001,15 @@ export class BaileysLifecycle {
           const name = update.me?.name;
           if (name && name !== this.pushName && this.sock === sock && this.status === EngineStatus.READY) {
             this.pushName = name;
+            // The library announces the name in a presence without a type, which WhatsApp takes for `available`.
+            if (!marksOnlineOnConnect()) {
+              void sock.sendPresenceUpdate('unavailable').catch(error => {
+                this.host.logger.warn('Could not stay offline after the account name changed', {
+                  sessionId: this.host.config.sessionId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              });
+            }
             this.host.getOnPushNameChanged()?.(name);
           }
         });

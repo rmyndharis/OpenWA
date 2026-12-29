@@ -1,5 +1,5 @@
 /**
- * Remaining OpenWA receipts/resend guards on Baileys 7.3.1; the original patch addressed two things Baileys 7.2.4 made of a receipt, in lib/Socket/messages-recv.js and lib/Socket/messages-send.js.
+ * Two things Baileys 7.3.1 makes of a receipt, in lib/Socket/messages-recv.js and lib/Socket/messages-send.js.
  *
  * **The receipts of several recipients in one stanza.** For a message to a group, a status or a broadcast list WhatsApp can
  * write one
@@ -9,7 +9,7 @@
  *   </receipt>
  *
  * where the type of the stanza is every user's, or `<participants message_id="...">`, where each user has a type. Baileys
- * 7.2.4 looks for one recipient in the attributes of the stanza, finds none and acknowledges it, so those receipts are
+ * 7.3.1 looks for one recipient in the attributes of the stanza, finds none and acknowledges it, so those receipts are
  * gone: no member is reported and an own group message never counts as delivered or read. For a broadcast list it reports
  * the id of the stanza, which names no message.
  *
@@ -18,21 +18,18 @@
  * `<list>` by name: another node can stand in front of it.
  *
  * **Who may ask for a message again.** A device that cannot read a message answers with a receipt of type `retry` that
- * names it. Baileys 7.2.4 answers whoever asks (GHSA-x2pr-g2wh-m7pq): somebody who knew the id of a group message or a
- * status could have it sent to them, and the keys in their receipt replaced the session with them. OpenWA is asked first
- * here which of the ids they may have (`openwaMayResend`), told at the send whom the message goes to (`openwaSentTo`), and
- * a request for none ends before any key work, one that names no message included. The answer follows 7.3.1: it goes to
- * the device that asked and to no other, a phone included, where a phone's request had the message sent to the whole group
- * again; that of a status is addressed to the status and carries its key; and the keys of the device are fetched only when
- * no session with it is left. A deletion, a pin and an edit carry the `edit` of their first send, as in WhatsApp Web,
- * which drops a deletion or a pin without it.
+ * names it (GHSA-x2pr-g2wh-m7pq). Baileys 7.3.1 checks who asks, but after a restart it gives a status to whoever knows
+ * its id, and it cannot confirm a member the list of their group leaves out, as that of a community does with all but its
+ * admins. OpenWA keeps known recipients and checks membership, and is asked first here which of the ids they may have (`openwaMayResend`), told at the send
+ * whom the message goes to (`openwaSentTo`): its answer takes the place of the library's, and a request for none ends
+ * before any key work, one that names no message included. A deletion, a pin and an edit carry the `edit` of their first
+ * send, as in WhatsApp Web, which drops a deletion or a pin without it.
  *
  * Two files. The edits of `messages-send.js` do no harm on their own, so a run cut between them is finished by the next
  * one. Exact and self-disabling like the other patchers: an unknown shape fails before anything is written.
  *
- * **RETIRE THIS** once a release carries WhiskeySockets/Baileys#3391, merged after 7.3.1, and sends a change again with its
- * `edit`, which 7.3.1 does not. The rest of the second part is in 7.3.1, with a check of the library's own in place of
- * OpenWA's.
+ * **RETIRE THIS** once a release carries WhiskeySockets/Baileys#3391, merged after 7.3.1, remembers over a restart who got
+ * a status, gives a message to the members a list leaves out, and sends a change again with its `edit`.
  */
 'use strict';
 
@@ -99,6 +96,15 @@ const ASKED_REPLACE = `        // OpenWA: only what the requester may have; a re
         }
 ${ASKED_FIND}`;
 
+const CHECK_FIND = `            return isAllowedGroupHistoryRetry(historyBundle, requester);
+        }
+`;
+const CHECK_REPLACE = `${CHECK_FIND}        // OpenWA: its own answer stands for everything else
+        if (config.openwaMayResend) {
+            return true;
+        }
+`;
+
 const AGAIN_FIND = '                await relayMessage(key.remoteJid, msg, msgRelayOpts);\n';
 const AGAIN_REPLACE = `                // OpenWA: it can have been deleted for everyone while the session was prepared
                 if (await config.openwaIsWithdrawn?.(ids[i]))
@@ -119,7 +125,6 @@ const FILES = [
     [
       ['recipient record', SENT_FIND, SENT_REPLACE],
       ['reaction record', REACTED_FIND, REACTED_REPLACE],
-      // 7.3.1 already routes a group OR status resend to the named participant.
     ],
   ],
   [
@@ -128,7 +133,7 @@ const FILES = [
       ['receipt list', LIST_FIND, LIST_REPLACE],
       ['grouped receipt', GROUPED_FIND, GROUPED_REPLACE],
       ['requester check', ASKED_FIND, ASKED_REPLACE],
-      // 7.3.1 already sends only to the requester and uses non-forced assertSessions.
+      ['library check', CHECK_FIND, CHECK_REPLACE],
       ['repeated change', AGAIN_FIND, AGAIN_REPLACE],
     ],
   ],

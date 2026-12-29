@@ -1854,6 +1854,9 @@ func TestUpdateSessionConfigEmitsThreeStates(t *testing.T) {
 		{"quiet hours are sent", UpdateSessionConfigRequest{QuietHours: &QuietHoursSetting{Start: 22, End: 7}}, `{"quietHours":{"start":22,"end":7}}`},
 		{"disabling quiet hours sends false", UpdateSessionConfigRequest{DisableQuietHours: true}, `{"quietHours":false}`},
 		{"clearing quiet hours sends null and wins", UpdateSessionConfigRequest{ClearQuietHours: true, DisableQuietHours: true}, `{"quietHours":null}`},
+		{"a minimum gap is sent", UpdateSessionConfigRequest{MinGapMs: Ptr(3000)}, `{"minGapMs":3000}`},
+		{"no minimum gap sends 0", UpdateSessionConfigRequest{MinGapMs: Ptr(0)}, `{"minGapMs":0}`},
+		{"clearing the minimum gap sends null and wins", UpdateSessionConfigRequest{MinGapMs: Ptr(3000), ClearMinGapMs: true}, `{"minGapMs":null}`},
 	}
 	for _, c := range cases {
 		b, err := json.Marshal(c.req)
@@ -1888,6 +1891,27 @@ func TestSessionConfigQuietHours(t *testing.T) {
 	}
 	if (SessionConfig{}) != (SessionConfig{}) {
 		t.Fatal("two zero configs differ")
+	}
+}
+
+// 0 is no gap for this session, while null is nil: the session follows SEND_PACING_MIN_GAP_MS.
+func TestSessionConfigMinGapMs(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"minGapMs":null}`: "nil",
+		`{"minGapMs":0}`:    "0",
+		`{"minGapMs":3000}`: "3000",
+	} {
+		var cfg SessionConfig
+		if err := json.Unmarshal([]byte(body), &cfg); err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		got := "nil"
+		if cfg.MinGapMs != nil {
+			got = fmt.Sprint(*cfg.MinGapMs)
+		}
+		if got != want {
+			t.Fatalf("%s: got %s, want %s", body, got, want)
+		}
 	}
 }
 

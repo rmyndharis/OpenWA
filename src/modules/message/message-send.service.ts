@@ -346,8 +346,18 @@ export class MessageSendService {
     sessionId: string,
     initiatedDuringMessageSent: boolean,
     invoke: () => Promise<T>,
+    by?: 'album',
   ): Promise<T> {
-    // Every sender reaches the engine here, so a keyed send's claim records the hand-over at this one point.
+    // Every sender reaches the engine here, so the minimum gap and a keyed send's claim record the hand-over at this
+    // one point.
+    return this.pacing.handOver(sessionId, () => this.askEngine(sessionId, initiatedDuringMessageSent, invoke), by);
+  }
+
+  private async askEngine<T extends MessageResult | { albumId: string }>(
+    sessionId: string,
+    initiatedDuringMessageSent: boolean,
+    invoke: () => Promise<T>,
+  ): Promise<T> {
     await handOverSend();
     if (!initiatedDuringMessageSent) {
       return invoke();
@@ -738,7 +748,11 @@ export class MessageSendService {
   ): Promise<{ engine: IWhatsAppEngine; photos: AlbumPhoto[] }> {
     const opts = writtenAs === dto.chatId ? { whilePreparing: true } : { whilePreparing: true, writtenAs };
     for (const index of dto.items.keys()) {
-      const release = await this.pacing.assertSendAllowed(sessionId, dto.chatId, opts);
+      const release = await this.pacing.assertSendAllowed(
+        sessionId,
+        dto.chatId,
+        index === 0 ? opts : { ...opts, sameSend: true },
+      );
       admissions[index] = release;
       if (release) lifetime.onRetire(release);
       lifetime.assertCurrent();
@@ -792,8 +806,10 @@ export class MessageSendService {
           throw error;
         }
         spend(index);
+        this.pacing.noteAlbumPhoto(sessionId);
       },
       tileSent: async (index, result) => {
+        this.pacing.noteAlbumPhoto(sessionId);
         if (releaseEcho) {
           this.hookManager?.markEchoOrigin?.(sessionId, result.id);
           releaseEcho();
@@ -807,8 +823,11 @@ export class MessageSendService {
     };
     try {
       const media = photos.map(photo => photo.media);
-      const { albumId } = await this.runEngineSend(sessionId, false, () =>
-        engine.sendAlbumMessage(chatId, media, progress),
+      const { albumId } = await this.runEngineSend(
+        sessionId,
+        false,
+        () => engine.sendAlbumMessage(chatId, media, progress),
+        'album',
       );
       return { albumId, messages };
     } catch (error) {

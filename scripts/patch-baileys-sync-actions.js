@@ -18,7 +18,8 @@
  * time (epoch ms), a deletion's message range, whether it is the sync after a link (`initial`), and whether a
  * mute, archive, pin or read cleared what it concerns (`reset`: an unmute, a mute that names no end, an unarchive,
  * unpin or read, which is what a deletion leaves, so one dated after a deletion is no sign that its chat exists
- * again); stamps
+ * again), and whether the action was taken back (`removed`: a contact deleted on the phone is a `contact` or
+ * `lid_contact` taken back, and nothing follows from any other); stamps
  * each field of a `chats.update` the action brings with that time and the value the action set, as the property
  * `Symbol.for('openwa.sync-action.<field>')`, which a merge or a spread keeps and Object.keys does not list. One
  * per field, because the event buffer merges the updates of one chat: a field another update changed since still
@@ -48,7 +49,7 @@ const ACTION_REPLACE =
   '    // that time and the value it set. Every use of `ev` below is an emit.\n' +
   '    const openwaActionAt = toNumber(action?.timestamp);\n' +
   '    const openwaReset = action?.muteAction ? !(action.muteAction.muted && toNumber(action.muteAction.muteEndTimestamp)) : action?.archiveChatAction ? !action.archiveChatAction.archived : action?.markChatAsReadAction ? !!action.markChatAsReadAction.read : action?.pinAction ? !action.pinAction.pinned : undefined;\n' +
-  "    ev.emit('openwa.sync-action', { type, id, at: openwaActionAt, messageRange: action?.deleteChatAction?.messageRange, initial: isInitialSync, reset: openwaReset });\n" +
+  "    ev.emit('openwa.sync-action', { type, id, at: openwaActionAt, messageRange: action?.deleteChatAction?.messageRange, initial: isInitialSync, reset: openwaReset, removed: syncAction.operation === proto.SyncdMutation.SyncdOperation.REMOVE });\n" +
   '    const openwaEv = ev;\n' +
   "    const openwaDated = update => Object.assign({ ...update }, ...Object.keys(update).filter(field => field !== 'id' && field !== 'conditional').map(field => ({ [Symbol.for('openwa.sync-action.' + field)]: { at: openwaActionAt, value: update[field] } })));\n" +
   "    ev = { emit: (event, data) => openwaEv.emit(event, event === 'chats.update' ? data.map(openwaDated) : data) };\n";

@@ -941,6 +941,7 @@ type OpenAPISessionConfigResponseDto struct {
 	ReconnectBaseDelay   float64  `json:"reconnectBaseDelay"`
 	LinkPreview          *bool    `json:"linkPreview"`
 	QuietHours           any      `json:"quietHours"`
+	MinGapMs             *int64   `json:"minGapMs"`
 }
 
 type OpenAPISessionGroupSummaryDto struct {
@@ -1097,6 +1098,7 @@ type OpenAPIUpdateSessionConfigDto struct {
 	ReconnectBaseDelay   OpenAPINullable[int64] `json:"reconnectBaseDelay,omitempty"`
 	LinkPreview          OpenAPINullable[bool]  `json:"linkPreview,omitempty"`
 	QuietHours           OpenAPINullable[any]   `json:"quietHours,omitempty"`
+	MinGapMs             OpenAPINullable[int64] `json:"minGapMs,omitempty"`
 }
 
 type OpenAPIUpdateSessionProxyDto struct {

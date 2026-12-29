@@ -87,8 +87,9 @@ public class OpenWAApiError extends OpenWAError {
 
     /**
      * The body's {@code reason}: with {@code SEND_PACING_LIMITED}, the rule that refused the send
-     * ({@code daily_cap}, {@code cold_daily_cap}, {@code breaker_open} or {@code quiet_hours}; later
-     * gateways can add rules). {@code null} on every other error and from a gateway that does not send it.
+     * ({@code daily_cap}, {@code cold_daily_cap}, {@code breaker_open}, {@code quiet_hours} or
+     * {@code min_gap}; later gateways can add rules). {@code null} on every other error and from a gateway
+     * that does not send it.
      */
     public String reason() {
         return reason;

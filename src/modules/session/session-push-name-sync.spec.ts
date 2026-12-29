@@ -36,7 +36,7 @@ function fixture() {
       return Promise.resolve({ affected: 1 });
     }),
   };
-  const engines: Array<{ initialize: jest.Mock }> = [];
+  const engines: Array<{ initialize: jest.Mock; setOnlinePresence: jest.Mock }> = [];
   const factory = {
     create: jest.fn(() => {
       const engine = {
@@ -57,6 +57,7 @@ function fixture() {
   const webhooks = { dispatch: jest.fn().mockResolvedValue(undefined) };
   const hooks = { execute: jest.fn().mockResolvedValue({ continue: true }) };
   const registry = new EngineRegistry();
+  const getOwnIntent = jest.fn<boolean | undefined, [string]>();
   const lifecycle = new SessionEngineLifecycle(
     repository as never,
     {} as never,
@@ -66,7 +67,7 @@ function fixture() {
     {} as never,
     state as never,
     restrictions as never,
-    { clear: jest.fn(), getOwnIntent: jest.fn() } as never,
+    { clear: jest.fn(), getOwnIntent } as never,
     events as never,
     webhooks as never,
     hooks as never,
@@ -80,7 +81,20 @@ function fixture() {
     ).length;
   const authenticatedWebhooks = (): number =>
     webhooks.dispatch.mock.calls.filter(([, event]) => event === 'session.authenticated').length;
-  return { lifecycle, registry, repository, stored, events, hooks, callbacks, pushNameWrites, authenticatedWebhooks };
+  const presences = (): boolean[] => (engines[0].setOnlinePresence.mock.calls as [boolean][]).map(([online]) => online);
+  return {
+    lifecycle,
+    registry,
+    repository,
+    stored,
+    events,
+    hooks,
+    callbacks,
+    pushNameWrites,
+    authenticatedWebhooks,
+    getOwnIntent,
+    presences,
+  };
 }
 
 describe('the push name an engine syncs after its ready event', () => {
@@ -99,6 +113,22 @@ describe('the push name an engine syncs after its ready event', () => {
     expect(f.authenticatedWebhooks()).toBe(1);
     expect(f.events.emitSessionAuthenticated).toHaveBeenCalledTimes(1);
     expect(f.hooks.execute.mock.calls.filter(([hook]) => hook === 'session:ready')).toHaveLength(1);
+  });
+
+  // Baileys announces the name in a presence without a type, which brings the account online.
+  it.each([
+    ['published again after the name, when the caller set one', false, [false]],
+    ['left alone, when the caller set none', undefined, []],
+  ])('has the own presence %s', async (_case, intent, published) => {
+    const f = fixture();
+    await f.lifecycle.start(ID);
+    f.callbacks().onReady?.(PHONE, '');
+    f.getOwnIntent.mockReturnValue(intent);
+
+    f.callbacks().onPushNameChanged?.('Synced Later');
+    await settle();
+
+    expect(f.presences()).toEqual(published);
   });
 
   it.each([

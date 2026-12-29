@@ -76,6 +76,7 @@ describe('a keyed Baileys send refused before its message is built', () => {
         {
           provide: SendPacingService,
           useValue: {
+            handOver: (_: string, send: () => unknown) => send(),
             assertSendAllowed: jest.fn().mockResolvedValue(jest.fn()),
             recordSendFailure: jest.fn(),
             recordSendSuccess: jest.fn(),
