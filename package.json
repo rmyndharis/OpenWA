@@ -169,5 +169,8 @@
       "ioredis": "$ioredis"
     },
     "puppeteer": "$puppeteer"
+  },
+  "optionalDependencies": {
+    "longmemory": "^2.1.6"
   }
 }
