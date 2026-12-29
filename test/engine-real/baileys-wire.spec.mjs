@@ -442,6 +442,25 @@ test('a group call is reported as a call and not as a message too', async t => {
   assert.deepEqual(seen(session), [['PLAIN', 'text', 'hello']]);
 });
 
+test('a group WhatsApp suspends or releases, and reports to its admins switched on or off, tell of an update', async t => {
+  const told = [];
+  const session = await startSocketSession(t, undefined, { onGroupEvent: event => told.push(event) });
+  const from = '120363000000000000@g.us';
+  const tags = ['suspended', 'unsuspended', 'allow_admin_reports', 'not_allow_admin_reports'];
+  for (const tag of tags) {
+    session.inject({
+      tag: 'notification',
+      attrs: { id: tag, type: 'w:gp2', from, participant: PEER, t: String(now()) },
+      content: [{ tag, attrs: {} }],
+    });
+  }
+  await session.settled(() => told.length >= tags.length, 'the updates');
+  assert.deepEqual(
+    told.map(({ kind, groupId, changes }) => [kind, groupId, changes]),
+    tags.map(() => ['update', from, {}]),
+  );
+});
+
 const DAY = 86_400;
 const timed = (id, setAt, sentAgo) =>
   messageNode(
