@@ -771,6 +771,7 @@ export class MessageSendService {
     const progress: AlbumProgress = {
       beforeTile: async (index, albumId) => {
         state.albumId = albumId;
+        this.pacing.noteAlbumPhoto(sessionId);
         const { input, media } = photos[index];
         releaseEcho = initiatedDuringMessageSent ? this.hookManager?.beginEchoOriginSend?.(sessionId) : undefined;
         try {
@@ -794,7 +795,6 @@ export class MessageSendService {
           throw error;
         }
         spend(index);
-        this.pacing.noteAlbumPhoto(sessionId);
       },
       tileSent: async (index, result) => {
         this.pacing.noteAlbumPhoto(sessionId);

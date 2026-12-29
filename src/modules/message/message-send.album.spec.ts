@@ -275,14 +275,17 @@ describe('MessageSendService.sendAlbum', () => {
     describe('when the session is about to be deleted, and stays after all', () => {
       const almostDelete = () => closeSessionWrites(ds, 's1').release();
 
-      it('counts once the row of the first photo is being written, as the header is out', async () => {
+      it('counts once the row of the first photo is being written, for the gap too, as the header is out', async () => {
         const save = messages.save.bind(messages) as (...args: unknown[]) => Promise<unknown>;
         jest.spyOn(messages, 'save').mockImplementationOnce((async (...args: unknown[]) => {
           const saved = await save(...args);
           almostDelete();
           return saved;
         }) as never);
+        pacingConfig.minGapMs = 4_000;
         await expectError(sender.sendAlbum('s1', album(2)));
+        expect(pacing.minGapWaitMs('s1')).toBe(4_000);
+        pacingConfig.minGapMs = null;
         await expect(counted()).resolves.toBe(true);
       });
 

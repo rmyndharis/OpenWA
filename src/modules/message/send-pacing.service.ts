@@ -182,8 +182,7 @@ const UNSETTLED_ADMISSION_MAX_MS = 5 * 60_000;
  * out, it hands the admission back at once. Called with `true`, once PENDING is written or the engine returned
  * or failed with an unknown outcome, it holds the admission for ADMISSION_WINDOW_MS while the row or own-send
  * echo lands, or for as long as a send admitted after it is held, if that is longer. Called with nothing after
- * `true`, for a send that failed without going out once its row was written, it frees the send's place in the hour
- * alone: the row counts for the day.
+ * `true`, for a send that never went out after all (neverWentOut), it frees the send's place in the hour alone.
  */
 export type SettleAdmission = (mayHaveSent?: boolean) => void;
 
