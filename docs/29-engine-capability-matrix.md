@@ -1178,8 +1178,9 @@ adapter boundary — none silently stubs.
   `false`, so one holding only this account's own sends answers `POST chats/read` with
   `{"success": false}`, where whatsapp-web.js marks it read from the page-side chat object without
   needing any local history. The `unreadCount` a restart kept of such a chat goes back to `0` all the
-  same, or no read could reset it before the chat's next message; an unread mark stays, since undoing it
-  takes a message.
+  same, or no read could reset it before the chat's next message. An unread mark set by hand on it is
+  undone without a receipt, which makes the read a success, as long as the chat holds a message to key
+  the write to, one of the account's own included.
   With message ids, a group id the message store never held (history backfill) takes its receipt's
   participant from the author the gateway stored for it; one with no stored author is left out of the
   receipt, and the answer is `false` when no id could be named, or when all of them are the account's own messages.
@@ -1235,8 +1236,7 @@ adapter boundary — none silently stubs.
   delivers in one batch with a message, as after a reconnect, arrives as that message's count alone, so the read
   sends the receipt and the mark stays on the account. The undo of a mark on the phone delivered in one batch with a
   newer message is not seen either, and the next read then sends the write once more than needed.
-  That write is keyed as the four writes are, except that the stored message standing in for a session
-  with none in memory is the newest _received_ one, and it is never sent without a range: what the
+  That write is keyed as the four writes are, but never sent without a range: what the
   phone does with a read mark that names no message is not established. It does not change the answer.
   When WhatsApp refuses it or does not confirm it within the request budget, a warning is logged,
   `POST chats/read` still answers `{"success": true}` for the receipt, and the chat stays marked unread: it is

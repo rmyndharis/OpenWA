@@ -197,7 +197,7 @@ describe('a read of a chat marked unread by hand, with a message arriving while 
 
     expect(counts(store)).toEqual({ [CHAT]: 1 });
     expect(logger.warn).toHaveBeenCalledWith(
-      'Sent the read receipt of a chat but could not undo its unread mark',
+      'Could not undo the unread mark of a chat',
       expect.objectContaining({ chatId: CHAT }),
     );
   });

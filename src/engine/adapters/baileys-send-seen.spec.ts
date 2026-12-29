@@ -325,9 +325,74 @@ describe('sendSeen', () => {
       // The count is reset, the mark is kept: the account's other devices still show it.
       expect(clearUnread).toHaveBeenCalledWith('628123@c.us', false);
       expect(warn).toHaveBeenCalledWith(
-        'Sent the read receipt of a chat but could not undo its unread mark',
+        'Could not undo the unread mark of a chat',
         expect.objectContaining({ chatId: '628123@c.us' }),
       );
+    });
+
+    // A chat that holds none but the account's own messages, as the chat with itself: there is no receipt to send.
+    describe('that has received no message', () => {
+      const own = { key: { ...LAST.key, fromMe: true }, timestamp: LAST.timestamp, jid: LAST.jid };
+      const none = { lastMessage: () => own, lastInboundMessage: () => null };
+
+      it.each([
+        ['', undefined],
+        [', also where the one it received cannot be named', 'M0'],
+      ])('undoes the mark, and answers for it%s', async (_case, received) => {
+        const chatModify = jest.fn().mockResolvedValue(undefined);
+        const [clearUnread, keepUnread] = [jest.fn(), jest.fn()];
+        const newestInboundId = () => received;
+        const { host, readMessages } = marked(chatModify, { ...none, newestInboundId, clearUnread, keepUnread });
+        await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us')).resolves.toBe(true);
+        expect(readMessages).not.toHaveBeenCalled();
+        expect(chatModify).toHaveBeenCalledWith(expect.objectContaining({ markRead: true }), LAST.jid);
+        expect(clearUnread).toHaveBeenCalledWith('628123@c.us', true);
+        expect(keepUnread).not.toHaveBeenCalled();
+      });
+
+      it('keys the undo to the newest stored message whoever sent it, after a restart', async () => {
+        const chatModify = jest.fn().mockResolvedValue(undefined);
+        const row = { id: 'S1', fromMe: true, timestamp: 5 };
+        const lookup = jest.fn((whoever?: boolean) => Promise.resolve(whoever ? row : null));
+        const { host } = marked(chatModify, { ...none, lastMessage: () => null, lidOf: () => null });
+        await expect(
+          new BaileysContacts(host, 500).sendSeen('628123@c.us', undefined, undefined, lookup),
+        ).resolves.toBe(true);
+        expect(chatModify).toHaveBeenCalledWith(
+          {
+            markRead: true,
+            lastMessages: [{ key: { remoteJid: LAST.jid, id: 'S1', fromMe: true }, messageTimestamp: 5 }],
+          },
+          LAST.jid,
+        );
+      });
+
+      it('answers false when WhatsApp refuses, and keeps the mark', async () => {
+        const clearUnread = jest.fn();
+        const { host } = marked(jest.fn().mockRejectedValue(new Error('refused')), { ...none, clearUnread });
+        await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us')).resolves.toBe(false);
+        expect(clearUnread).not.toHaveBeenCalledWith('628123@c.us', true);
+      });
+
+      it('lists the chat unread for a message that came while the mark was being undone', async () => {
+        let received: typeof LAST | null = null;
+        const keepUnread = jest.fn();
+        const chatModify = jest.fn().mockImplementation(() => Promise.resolve((received = LAST)));
+        const { host } = marked(chatModify, { ...none, newestInboundId: () => received?.key.id, keepUnread });
+        await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us')).resolves.toBe(true);
+        expect(keepUnread).toHaveBeenCalledWith('628123@c.us');
+      });
+
+      it.each([
+        ['for a read of the messages the caller names', ['M1'], true],
+        ['for a chat without the mark', undefined, false],
+      ])('writes nothing %s', async (_case, messageIds, isMarked) => {
+        const chatModify = jest.fn();
+        const getStoredMessages = () => Promise.resolve([stored(own.key)]);
+        const { host } = marked(chatModify, { ...none, getStoredMessages, isMarkedUnread: () => isMarked });
+        await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us', messageIds)).resolves.toBe(false);
+        expect(chatModify).not.toHaveBeenCalled();
+      });
     });
 
     // Baileys emits the replay of the write before chatModify resolves, and its event buffer holds it while it is open: the
@@ -523,7 +588,7 @@ describe('sendSeen', () => {
         await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us')).resolves.toBe(true);
         expect(steps).toEqual(['clear counts', 'write', 'keep unread']);
         expect(warn).toHaveBeenCalledWith(
-          'Sent the read receipt of a chat but could not undo its unread mark',
+          'Could not undo the unread mark of a chat',
           expect.objectContaining({ chatId: '628123@c.us' }),
         );
       });

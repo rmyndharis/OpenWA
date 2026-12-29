@@ -11117,6 +11117,28 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
     );
   });
 
+  // Baileys raises the echo of the write in its event buffer, which stays on for up to 30 seconds after a connect.
+  it('markUnread lists the chat marked at once, and its echo and a message in between change nothing of the mark', async () => {
+    const adapter = await readyWithMessage();
+    const listed = async (): Promise<number | undefined> => (await adapter.getChats())[0].unreadCount;
+    fakeSock.chatModify.mockRejectedValueOnce(new Error('refused'));
+    await expect(adapter.markUnread('628111@c.us')).rejects.toThrow();
+    expect(await listed()).toBe(0);
+
+    expect(await adapter.markUnread('628111@c.us')).toBe(true);
+    expect(await listed()).toBe(-1);
+    fakeSock.fire('chats.update', [{ id: '628111@s.whatsapp.net', unreadCount: 1 }]); // the echo merged with a message
+    expect(await listed()).toBe(1);
+
+    fakeSock.chatModify.mockClear();
+    expect(await adapter.sendSeen('628111@c.us')).toBe(true);
+    expect(await listed()).toBe(0);
+    expect(fakeSock.chatModify).toHaveBeenCalledWith(
+      expect.objectContaining({ markRead: true }),
+      '628111@s.whatsapp.net',
+    );
+  });
+
   // WhatsApp applies an unread mark with no range to a chat in the list (#1891), so a listed chat the
   // session knows no message of is still marked; an id the account has no chat with is not.
   it('markUnread marks a listed chat with no known message without a range, and declines an unknown id', async () => {

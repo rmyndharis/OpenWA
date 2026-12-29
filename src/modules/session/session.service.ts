@@ -2165,7 +2165,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * message names the account in `to`, a sent one in `from`; with no account known, none is answered.
    *
    * A received group message counts only with its sender, which the key needs; `receivedOnly` asks
-   * for the newest received message, the one a read receipt acknowledges.
+   * for the newest received message, the one a read receipt acknowledges, unless the engine asks for the
+   * newest `whoever` sent it, which the undo of an unread mark is keyed to.
    */
   private storedLastMessage(
     sessionId: string,
@@ -2173,7 +2174,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     engine: IWhatsAppEngine,
     { receivedOnly = false }: { receivedOnly?: boolean } = {},
   ): StoredChatMessageLookup {
-    return async () => {
+    return async (whoever = !receivedOnly) => {
       const linkedPhone = engine.getPhoneNumber();
       if (!linkedPhone) return null;
       const own = In(ownAccountIds(linkedPhone));
@@ -2191,10 +2192,10 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       const sent = { ...base, direction: MessageDirection.OUTGOING, from: own };
       const where: FindOptionsWhere<Message>[] =
         parseWaId(chatId).kind === 'group'
-          ? [{ ...received, author: Not(IsNull()) }, ...(receivedOnly ? [] : [sent])]
-          : receivedOnly
-            ? [received]
-            : [received, sent];
+          ? [{ ...received, author: Not(IsNull()) }, ...(whoever ? [sent] : [])]
+          : whoever
+            ? [received, sent]
+            : [received];
       const newest: FindOneOptions<Message> = {
         where,
         order: { timestamp: 'DESC', createdAt: 'DESC' },

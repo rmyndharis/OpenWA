@@ -76,6 +76,8 @@ export interface BaileysContactsHost {
   readNamed?(chatId: string, ids: string[]): void;
   /** Take what a read or a clear of the whole chat covered off its count, for the messages that came meanwhile. */
   readCovered?(chatId: string, covered: CoveredUnread): void;
+  /** The write marking the chat unread, keyed to `jid`, was confirmed: its echo can wait in Baileys' event buffer. */
+  listMarkedUnread?(jid: string): void;
   /** List the chat unread again after a zero that a message the read did not name had been counted under. */
   keepUnread?(chatId: string): void;
   /**
@@ -506,12 +508,21 @@ export class BaileysContacts {
     const chatId = messageIds?.length ? sendChatId(id) : id;
     const socket = this.sock();
     const keys = await this.receiptKeys(socket, chatId, messageIds, authors, stored);
-    // Nothing known to mark read: Baileys leaves the account's own messages out of a receipt. A count that a restart kept
-    // for messages the gateway holds none of is reset all the same, or no read could before the chat's next message.
+    const newestStored = stored && ((): ReturnType<StoredChatMessageLookup> => stored(true));
+    // Nothing known to mark read: Baileys leaves the account's own messages out of a receipt. Two things a read of the
+    // whole chat still settles, or no read could before the chat's next message: a count that a restart kept for messages
+    // the gateway holds none of, and a mark set by hand, which stands on a chat of the account's own messages as well.
     if (keys.every(key => key.fromMe)) {
-      const unknown = !this.host.newestInboundId?.(chatId) && !this.host.hasUnrecordedInbound?.(chatId);
-      if (!messageIds && unknown) this.host.clearUnread(chatId, false);
-      return false;
+      if (messageIds) return false;
+      const newest = this.host.newestInboundId?.(chatId);
+      const processing = (): boolean => this.host.hasUnrecordedInbound?.(chatId) ?? false;
+      const marked = this.host.isMarkedUnread(chatId);
+      if (!newest && !processing()) this.host.clearUnread(chatId, false);
+      if (!marked || !(await this.undoUnreadMark(socket, chatId, newestStored))) return false;
+      this.host.clearUnread(chatId, true);
+      // A message that came while the mark was being undone is unread, as below.
+      if (this.host.newestInboundId?.(chatId) !== newest || processing()) this.host.keepUnread?.(chatId);
+      return true;
     }
     // What the read covers of the messages counted: with the newest recorded all of those, else the ones it names.
     const covered = this.coversNewest(chatId, keys, messageIds) ? this.host.unreadRecorded?.(chatId) : undefined;
@@ -537,7 +548,7 @@ export class BaileysContacts {
     // is not covered by this read, so only the marks wait for the write.
     this.host.clearUnread(chatId, false);
     if (!marked) return true;
-    if (await this.undoUnreadMark(socket, chatId, stored)) this.host.clearUnread(chatId, true);
+    if (await this.undoUnreadMark(socket, chatId, newestStored)) this.host.clearUnread(chatId, true);
     // Baileys replays the write as a chat update with a count of zero, which also lands on a message that
     // arrived meanwhile: the chat is listed unread again for it.
     if (this.overtaken(chatId, keys, messageIds)) this.host.keepUnread?.(chatId);
@@ -573,7 +584,7 @@ export class BaileysContacts {
    * key it to: what the phone does with a read mark that names no message has not been established (for
    * an unread mark it has, see {@link markUnread}).
    *
-   * Never fails the read. The receipt is out by now and is what the answer reports, so a mark WhatsApp
+   * Never fails the read. A receipt is out by now and is what the answer reports, so a mark WhatsApp
    * does not confirm is logged and the chat stays marked unread until the next read of it.
    *
    * Answers whether WhatsApp confirmed the write. Baileys then clears the mark on the one record the write
@@ -596,7 +607,7 @@ export class BaileysContacts {
       if (socket.ev?.isBuffering?.()) this.host.expectReadEcho?.(range.jid);
       return true;
     } catch (err) {
-      this.host.logger.warn('Sent the read receipt of a chat but could not undo its unread mark', {
+      this.host.logger.warn('Could not undo the unread mark of a chat', {
         chatId,
         error: err instanceof Error ? err.message : String(err),
       });
@@ -839,6 +850,7 @@ export class BaileysContacts {
       sock.chatModify({ markRead: false, lastMessages: range.lastMessages }, range.jid),
       'the unread mark',
     );
+    this.host.listMarkedUnread?.(range.jid);
     return true;
   }
 

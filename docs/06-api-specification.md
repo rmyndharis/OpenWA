@@ -1127,8 +1127,9 @@ Returns HTTP `200`, matching the OpenAPI contract.
 
 > **`success: false` is a real outcome on the Baileys engine.** The read receipt is sent against the
 > newest message the chat received, in memory or stored, so a chat with neither (one holding only
-> the account's own sends included) is reported as declined rather than marked read. The
-> whatsapp-web.js engine reads the chat from the page and needs no local history, but it still
+> the account's own sends included) is reported as declined rather than marked read, unless it was
+> marked unread by hand: the mark is then undone without a receipt, and `success` tells whether
+> WhatsApp confirmed it. The whatsapp-web.js engine reads the chat from the page and needs no local history, but it still
 > answers `success: false` for a chat the page cannot find or when the page declines the read.
 
 **Errors:** `400` validation, session not started, or a malformed `chatId` (§6.1) · `401` · `403` · `404` session not found · `409` the session is not connected (engine exists but is not `ready`) · `503` WhatsApp did not answer within the request budget, or the engine’s browser page died — the change may or may not have been applied
