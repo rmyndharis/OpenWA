@@ -6,11 +6,15 @@ import { type IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.in
 import { HookManager, type HookContext } from '../../core/hooks';
 import { Session } from '../session/entities/session.entity';
 import { Message, MessageDirection, MessageStatus } from './entities/message.entity';
+import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { MessageSendService } from './message-send.service';
 import { SEND_PACING_LIMITED, SendPacingService } from './send-pacing.service';
 import { computeSendPacingConfig } from './send-pacing.config';
 import { closeSessionWrites } from '../../common/utils/session-write-scope';
+import { markNeverWritten } from '../../common/errors/engine-not-sent.error';
+import { runClaimedSend } from './idempotency/run-idempotent-send';
+import type { SendIdempotencyService } from './idempotency/send-idempotency.service';
 
 const NOW = new Date('2026-06-01T12:00:00Z');
 const deferred = () => {
@@ -111,7 +115,7 @@ describe('MessageSendService preparation pacing', () => {
     await ds.destroy();
   });
 
-  describe('with a minimum gap', () => {
+  describe('with a minimum gap or an hourly cap', () => {
     const text = (body: string) => sender.sendText('s1', { chatId: 'first@c.us', text: body });
     const refusal = async (promise: Promise<unknown>) => {
       const error = await promise.then(
@@ -166,6 +170,35 @@ describe('MessageSendService preparation pacing', () => {
       await text('goes out');
       expect(await refusal(text('too soon'))).toBe('min_gap');
     });
+
+    it.each([false, true])(
+      'counts one toward the hourly cap unless it proves not to go out (caps on: %p)',
+      async on => {
+        pacingConfig = { ...pacingConfig, enabled: on, warmupSchedule: [100], minGapMs: null, maxPerHour: 2 };
+        hooks.register('moderation', 'message:sending', () => Promise.resolve({ continue: false }));
+        await expect(text('blocked')).rejects.toThrow('blocked by plugin');
+        hooks.unregisterPlugin('moderation');
+        await expect(sender.sendImage('s1', { chatId: 'first@c.us' })).rejects.toThrow(HttpException);
+        // Tried again and again while the session is not connected, which leaves a FAILED row each time.
+        for (let i = 0; i < 3; i++) {
+          engine.sendTextMessage.mockRejectedValueOnce(new EngineNotReadyError());
+          await expect(text('too early')).rejects.toThrow(EngineNotReadyError);
+        }
+        // To a group the account has left, which WhatsApp refuses before the message is written.
+        engine.sendTextMessage.mockRejectedValueOnce(markNeverWritten(new Error('forbidden')));
+        await expect(text('left')).rejects.toThrow('forbidden');
+        // Under an Idempotency-Key whose claim is not its own any more.
+        const store = { handOver: jest.fn().mockRejectedValue(new Error('claim taken over')), release: jest.fn() };
+        const claimed = runClaimedSend(store as unknown as SendIdempotencyService, 'claim', () => text('keyed'));
+        await expect(claimed).rejects.toThrow('claim taken over');
+        await expect(messages.countBy({ status: MessageStatus.FAILED })).resolves.toBe(5);
+
+        engine.sendTextMessage.mockRejectedValueOnce(new Error('timeout'));
+        await expect(text('perhaps')).rejects.toThrow('timeout');
+        await text('goes out');
+        expect(await refusal(text('one too many'))).toBe('hourly_cap');
+      },
+    );
   });
 
   it.each(['daily', 'cold'])('holds the %s allowance while a hook takes more than five minutes', async cap => {

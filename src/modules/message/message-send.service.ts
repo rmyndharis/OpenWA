@@ -44,7 +44,7 @@ import {
 } from '../../engine/interfaces/whatsapp-engine.interface';
 import { Message, MessageDirection, MessageEngineRef, MessageStatus, isRequestedRow } from './entities/message.entity';
 import { HookManager, applySendingGate } from '../../core/hooks';
-import { SendPacingService, SettleAdmission, countsTowardSendBreaker } from './send-pacing.service';
+import { SendPacingService, SettleAdmission, countsTowardSendBreaker, neverWentOut } from './send-pacing.service';
 import type { AlbumProgress } from '../../engine/interfaces/whatsapp-engine.interface';
 import { TemplateService } from '../template/template.service';
 import { renderedLength, renderTemplate, TemplateRenderError } from '../../common/utils/template-render';
@@ -288,6 +288,8 @@ export class MessageSendService {
   private readonly recovery?: RecoveryQueue;
   // The rows whose SENT write is kept to run again: the pending reaper leaves them alone meanwhile.
   private readonly rerunRows = new Set<string>();
+  // The settle of each single send by its row: a failure that proves it never went out frees its place in the hour.
+  private readonly settles = new WeakMap<Message, SettleAdmission>();
 
   constructor(
     @InjectRepository(Message, 'data')
@@ -520,6 +522,7 @@ export class MessageSendService {
       );
       lifetime.assertCurrent();
       persisted = true;
+      if (release) this.settles.set(message, release);
       return { finalDto, engine, prepared, message, sessionLinkPreview, initiatedDuringMessageSent };
     } catch (error) {
       // Nothing was handed to the engine yet, whatever failed: a keyed send frees its key for it.
@@ -544,6 +547,7 @@ export class MessageSendService {
     input: unknown,
     error: unknown,
   ): Promise<never> {
+    if (neverWentOut(error)) this.settles.get(message)?.();
     // A keyed send whose claim refused the hand-over never reached the engine: nothing failed there to record or tell
     // plugins about. Its row is failed at once all the same, not left PENDING for the reaper; a database that refuses
     // this write as well leaves it to the reaper.
@@ -727,6 +731,7 @@ export class MessageSendService {
     admissions: Array<SettleAdmission | undefined>,
   ): Promise<{ engine: IWhatsAppEngine; photos: AlbumPhoto[] }> {
     const opts = writtenAs === dto.chatId ? { whilePreparing: true } : { whilePreparing: true, writtenAs };
+    const subscriptions: Array<() => void> = [];
     for (const index of dto.items.keys()) {
       const release = await this.pacing.assertSendAllowed(
         sessionId,
@@ -734,7 +739,7 @@ export class MessageSendService {
         index === 0 ? opts : { ...opts, sameSend: true },
       );
       admissions[index] = release;
-      if (release) lifetime.onRetire(release);
+      if (release) subscriptions.push(lifetime.onRetire(release));
       lifetime.assertCurrent();
     }
     // Each photo is gated as a single image send would be; the gate keeps every one in the album's chat.
@@ -745,7 +750,10 @@ export class MessageSendService {
       lifetime.assertCurrent();
     }
     const engine = this.getEngine(sessionId);
-    return { engine, photos: inputs.map(input => ({ input, media: this.buildMediaInput(input) })) };
+    const photos = inputs.map(input => ({ input, media: this.buildMediaInput(input) }));
+    // From here on the album is handed over, and what became of it settles the admissions.
+    for (const unsubscribe of subscriptions) unsubscribe();
+    return { engine, photos };
   }
 
   private async deliverAlbum(
@@ -763,6 +771,7 @@ export class MessageSendService {
     const progress: AlbumProgress = {
       beforeTile: async (index, albumId) => {
         state.albumId = albumId;
+        this.pacing.noteAlbumPhoto(sessionId);
         const { input, media } = photos[index];
         releaseEcho = initiatedDuringMessageSent ? this.hookManager?.beginEchoOriginSend?.(sessionId) : undefined;
         try {
@@ -786,7 +795,6 @@ export class MessageSendService {
           throw error;
         }
         spend(index);
-        this.pacing.noteAlbumPhoto(sessionId);
       },
       tileSent: async (index, result) => {
         this.pacing.noteAlbumPhoto(sessionId);
@@ -811,6 +819,8 @@ export class MessageSendService {
       );
       return { albumId, messages };
     } catch (error) {
+      // Its header may be out with no row to show for it.
+      if (state.albumId !== undefined || !neverWentOut(error)) spend(0);
       return await this.failAlbum(sessionId, chatId, photos, state, error);
     } finally {
       releaseEcho?.();

@@ -200,9 +200,9 @@ export function buildSendingExecuteOptions<T>(
  * (`bulk-message.service.ts`, the `blockedByPlugin` branch).
  *
  * CONTRACT NOTE — the gate does NOT see every attempted send. When send pacing is enabled
- * (`SEND_PACING_ENABLED`) or a minimum gap or quiet hours are set, the pacing governor runs BEFORE this gate at every
- * call site, so a send it refuses fires no `message:sending` at all: a plugin cannot observe, moderate or rewrite traffic
- * that policy already forbids. A plugin treating this hook as a complete record of send ATTEMPTS
+ * (`SEND_PACING_ENABLED`) or a minimum gap, an hourly cap or quiet hours are set, the pacing governor runs BEFORE this
+ * gate at every call site, so a send it refuses fires no `message:sending` at all: a plugin cannot observe, moderate or
+ * rewrite traffic that policy already forbids. A plugin treating this hook as a complete record of send ATTEMPTS
  * will therefore miss paced-out ones; it remains a complete record of sends that were actually
  * attempted against WhatsApp. Refusals surface to the client as `429` with `code:
  * SEND_PACING_LIMITED`, distinct from a plugin veto's `400`.

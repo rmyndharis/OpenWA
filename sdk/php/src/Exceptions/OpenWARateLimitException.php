@@ -15,8 +15,9 @@ namespace OpenWA\Exceptions;
  * seconds when only sends still in flight caused it, the rest of the failure
  * breaker's cooldown (SEND_PACING_BREAKER_COOLDOWN_MS, 15 minutes by default)
  * after a run of send failures, the end of the window during quiet hours, the
- * rest of the minimum gap after the session's last send, otherwise up to the
- * next UTC day. getReason() names the rule that refused.
+ * rest of the minimum gap after the session's last send, up to an hour once the
+ * hourly cap is used up, otherwise up to the next UTC day. getReason() names the
+ * rule that refused.
  */
 class OpenWARateLimitException extends OpenWAApiException
 {
