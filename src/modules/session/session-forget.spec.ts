@@ -120,7 +120,7 @@ describe('what a session whose row is gone leaves in memory', () => {
 
   it('MessageProjector.forgetSession() drops what the engine stores, the edit marks, the webhook cache and its listeners keep', () => {
     const messageStore = { forgetSession: jest.fn() };
-    const chatStates = { forgetSession: jest.fn(), onRefusedWrite: jest.fn(), askHeldElsewhere: jest.fn() };
+    const chatStates = { forgetSession: jest.fn(), onRefusedWrite: jest.fn(), askClaimGone: jest.fn() };
     const webhooks = { forgetSession: jest.fn() };
     const projector = new MessageProjector(
       {} as never,
@@ -167,7 +167,7 @@ describe('what a session whose row is gone leaves in memory', () => {
       }),
     };
     const messageStore = { forgetSession: jest.fn() };
-    const chatStates = { forgetSession: jest.fn(), onRefusedWrite: jest.fn(), askHeldElsewhere: jest.fn() };
+    const chatStates = { forgetSession: jest.fn(), onRefusedWrite: jest.fn(), askClaimGone: jest.fn() };
     const webhooks = { forgetSession: jest.fn() };
     const projector = new MessageProjector(
       {} as never,

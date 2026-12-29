@@ -819,7 +819,7 @@ describe('What the database refused, across a restart', () => {
     expect(await ds.getRepository(ChatState).findOneBy({ sessionId, chatId: CHAT })).toMatchObject({ pinned: true });
   });
 
-  it('writes no unread count of a session another node took over, before it knows of that and after', async () => {
+  it('writes no unread count of a session it lost, before it knows of that and after, whoever holds it by then', async () => {
     const ownership = new SessionOwnershipService(ds.getRepository(Session));
     await crash();
     outage = 'off';
@@ -832,13 +832,20 @@ describe('What the database refused, across a restart', () => {
     expect(await ownership.claim(sessionId)).toBe(true);
     expect(await written(2)).toBe(2);
 
-    const held = { nodeId: 'another-node', leaseExpiresAt: new Date(Date.now() + 60_000) };
-    await ds.getRepository(Session).update(sessionId, held);
-    expect([ownership.owns(sessionId), await written(3)]).toEqual([true, 2]);
-
+    // Taken over, by a node that runs or that is gone too, and let go of again.
+    for (const [nodeId, leaseMs] of [
+      ['another-node', 60_000] as const,
+      ['another-node', -60_000] as const,
+      [null, 0] as const,
+    ]) {
+      const row = { nodeId, leaseExpiresAt: new Date(Date.now() + leaseMs) };
+      await ds.getRepository(Session).update(sessionId, row);
+      expect([ownership.owns(sessionId), await written(3)]).toEqual([true, 2]);
+    }
     await ownership.renew();
-    await ds.getRepository(Session).update(sessionId, { nodeId: null, leaseExpiresAt: null });
     expect([ownership.owns(sessionId), await written(4, true)]).toEqual([false, 2]);
+    expect(await ownership.claim(sessionId)).toBe(true);
+    expect(await written(1)).toBe(1);
   });
 
   it('stores history messages refused before a crash once the database answers', async () => {
