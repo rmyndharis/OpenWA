@@ -173,7 +173,9 @@ const UNSETTLED_ADMISSION_MAX_MS = 5 * 60_000;
  * Settles the admission assertSendAllowed held. Called with nothing, for a send that provably never went
  * out, it hands the admission back at once. Called with `true`, once PENDING is written or the engine returned
  * or failed with an unknown outcome, it holds the admission for ADMISSION_WINDOW_MS while the row or own-send
- * echo lands, or for as long as a send admitted after it is held, if that is longer.
+ * echo lands, or for as long as a send admitted after it is held, if that is longer. Called with nothing after
+ * `true`, for a send that failed without going out once its row was written, it frees the send's place in the hour
+ * alone: the row counts for the day.
  */
 export type SettleAdmission = (mayHaveSent?: boolean) => void;
 
@@ -492,8 +494,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
 
     this.assertBreakerClosed(sessionId, config);
     // Refused before the reads below; passed only once every other rule has let the send through.
-    this.assertUnderHourlyCap(sessionId, maxPerHour);
-    this.assertMinGap(sessionId, gapMs);
+    this.assertSpaced(sessionId, gapMs, maxPerHour);
     const session = await this.sessionRepository.findOne({ where: { id: sessionId } });
     // No row means the send is about to fail on its own for a better reason than pacing; let it.
     if (!session) return;
@@ -572,6 +573,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
       else this.holds.set(sessionId, { dayStartMs: dayStart.getTime(), admissions: [admission] });
       let settled = false;
       return (mayHaveSent = false) => {
+        if (!mayHaveSent) giveBackPass?.();
         if (settled || admission.settledSent) return;
         settled = true;
         admission.unsettled = false;
@@ -581,7 +583,6 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
           return;
         }
         // Handed back, it holds nothing.
-        giveBackPass?.();
         admission.until = admission.heldUntil = 0;
         const admissions = this.holds.get(sessionId)?.admissions;
         const index = admissions?.indexOf(admission) ?? -1;
@@ -951,35 +952,46 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     );
   }
 
-  /** Refuse a send that comes sooner after the session's last one than its minimum gap. */
-  private assertMinGap(sessionId: string, gapMs: number): void {
-    const wait = this.minGapWaitMs(sessionId, gapMs);
-    if (wait === 0) return;
-    this.gaps.get(sessionId)!.refused = true;
-    this.refuse('min_gap', sessionId, Math.ceil(wait / 1000), {
-      reason: `Sends of this session must be at least ${gapMs} ms apart`,
-    });
+  /**
+   * How long that many items of a batch, at least `intervalMs` apart, take from now on, if the session sends nothing
+   * else meanwhile: the last one goes out this long from now, and has its interval as well.
+   */
+  batchDurationMs(sessionId: string, items: number, intervalMs: number): number {
+    const now = Date.now();
+    const maxPerHour = this.maxPerHour(sessionId);
+    const passed = [...(this.gaps.get(sessionId)?.passed ?? [])];
+    let at = now + this.batchWaitMs(sessionId);
+    for (let item = 0; item < items; item++) {
+      const earlier = maxPerHour ? passed.at(-maxPerHour) : undefined;
+      if (earlier !== undefined) at = Math.max(at, earlier + HOUR_MS);
+      passed.push(at);
+      at += Math.max(intervalMs, this.minGapMs(sessionId));
+    }
+    return at - now;
   }
 
-  /** Refuse a send of a session that sent as many as its hourly cap allows in the last 60 minutes. */
-  private assertUnderHourlyCap(sessionId: string, maxPerHour: number): void {
-    const wait = this.hourlyWaitMs(sessionId, maxPerHour);
-    if (wait === 0) return;
+  /** Refuse a send that the session's minimum gap or hourly cap keeps back, for the longer of the two waits. */
+  private assertSpaced(sessionId: string, gapMs: number, maxPerHour: number): void {
+    const gapWait = this.minGapWaitMs(sessionId, gapMs);
+    const hourlyWait = this.hourlyWaitMs(sessionId, maxPerHour);
+    if (gapWait === 0 && hourlyWait === 0) return;
     this.gaps.get(sessionId)!.refused = true;
-    this.refuse('hourly_cap', sessionId, Math.ceil(wait / 1000), {
+    if (gapWait > hourlyWait) {
+      this.refuse('min_gap', sessionId, Math.ceil(gapWait / 1000), {
+        reason: `Sends of this session must be at least ${gapMs} ms apart`,
+      });
+    }
+    this.refuse('hourly_cap', sessionId, Math.ceil(hourlyWait / 1000), {
       reason: `This session sends at most ${maxPerHour} message(s) an hour`,
-      maxPerHour,
     });
   }
 
   /**
    * Let the send through as the session's next one, to the minimum gap and to the hourly cap. Its settle takes that
-   * back while it has not reached the engine. The hour counts a send from here, also one that fails at the engine, as
-   * the daily cap does.
+   * back while it has not reached the engine, and frees its place in the hour also once it proved not to go out.
    */
   private passSpacing(sessionId: string, gapMs: number, maxPerHour: number): SettleAdmission | undefined {
-    this.assertUnderHourlyCap(sessionId, maxPerHour);
-    this.assertMinGap(sessionId, gapMs);
+    this.assertSpaced(sessionId, gapMs, maxPerHour);
     if (!gapMs && !maxPerHour) return undefined;
     const gap = this.gaps.get(sessionId) ?? {};
     const at = Date.now();
@@ -999,6 +1011,8 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
       const index = maxPerHour ? gap.passed!.lastIndexOf(at) : -1;
       if (index !== -1) gap.passed!.splice(index, 1);
       if (onItsWay && gap.onItsWay === onItsWay) gap.onItsWay = undefined;
+      // Not the state of others, when this one was dropped before.
+      if (this.gaps.get(sessionId) !== gap) return;
       if (!gap.last && !gap.onItsWay && !gap.passed?.length) this.gaps.delete(sessionId);
     };
   }

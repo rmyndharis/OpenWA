@@ -223,19 +223,81 @@ describe('MessageSendService.sendAlbum', () => {
     expect(pacing.minGapWaitMs('s1')).toBe(0);
   });
 
-  it.each([false, true])('is one send to the hourly cap once its header is out (caps on: %p)', async enabled => {
-    pacingConfig = { ...pacingConfig, enabled, warmupSchedule: [100], maxPerHour: 3 };
-    onHook('message:sending', () => ({ continue: false }));
-    await expectError(sender.sendAlbum('s1', album(3)));
-    hooks.unregisterPlugin('test');
+  describe.each([false, true])('under an hourly cap (caps on: %p)', enabled => {
+    beforeEach(() => {
+      pacingConfig = { ...pacingConfig, enabled, warmupSchedule: [100], maxPerHour: 1 };
+    });
+    /** Whether the album before took the one place of the hour. */
+    const counted = async (): Promise<boolean> => {
+      failAt = undefined;
+      const answer = await sender.sendAlbum('s1', album(2)).then(
+        () => undefined,
+        (error: HttpException) => (error.getResponse() as { reason?: string }).reason,
+      );
+      return answer === 'hourly_cap';
+    };
 
-    // One goes out whole, one has only its header out, and one its header and a photo.
-    await sender.sendAlbum('s1', album(3));
-    for (failAt of [0, 1]) await expectError(sender.sendAlbum('s1', album(3)));
+    it('is one send, however many photos it has', async () => {
+      await sender.sendAlbum('s1', album(4));
+      await expect(counted()).resolves.toBe(true);
+    });
 
-    const refused = await expectError(sender.sendAlbum('s1', album(3)));
-    expect((refused.getResponse() as { reason: string }).reason).toBe('hourly_cap');
-    expect(engine.sendAlbumMessage).toHaveBeenCalledTimes(3);
+    it.each([0, 1])('counts when photo %d fails, whatever the failure proves about the photo', async index => {
+      failAt = index;
+      failure = markNothingSent(new HttpException('the photo cannot be read', 400));
+      await expectError(sender.sendAlbum('s1', album(3)));
+      await expect(counted()).resolves.toBe(true);
+    });
+
+    it.each([
+      ['may have gone out', new Error('timeout'), true],
+      ['proves not to have', markNothingSent(new HttpException('not connected', 409)), false],
+    ])('counts by its header, which %s', async (_label, error, isCounted) => {
+      engine.sendAlbumMessage.mockRejectedValueOnce(error);
+      await expectError(sender.sendAlbum('s1', album(2)));
+      await expect(counted()).resolves.toBe(isCounted);
+    });
+
+    it('does not count when a hook refuses a photo', async () => {
+      onHook('message:sending', () => ({ continue: false }));
+      await expectError(sender.sendAlbum('s1', album(2)));
+      hooks.unregisterPlugin('test');
+      await expect(counted()).resolves.toBe(false);
+    });
+
+    it('counts when the database refuses the row of the first photo, as the header is out', async () => {
+      jest.spyOn(messages, 'save').mockRejectedValueOnce(new Error('disk full'));
+      await expectError(sender.sendAlbum('s1', album(2)));
+      await expect(counted()).resolves.toBe(true);
+    });
+
+    describe('when the session is about to be deleted, and stays after all', () => {
+      const almostDelete = () => closeSessionWrites(ds, 's1').release();
+
+      it('counts once a photo goes out', async () => {
+        beforeSent = index => Promise.resolve(index === 0 ? almostDelete() : undefined);
+        await expectError(sender.sendAlbum('s1', album(2)));
+        beforeSent = () => Promise.resolve();
+        await expect(counted()).resolves.toBe(true);
+      });
+
+      it('gives its place back at once while its photos are still with the hooks', async () => {
+        const taken: boolean[] = [];
+        onHook('message:sending', async () => {
+          const isTaken = () =>
+            pacing.assertSendAllowed('s1', CHAT).then(
+              settle => settle?.(),
+              () => true,
+            );
+          taken.push((await isTaken()) === true);
+          almostDelete();
+          taken.push((await isTaken()) === true);
+          return { continue: true };
+        });
+        await expectError(sender.sendAlbum('s1', album(2)));
+        expect(taken).toEqual([true, false]);
+      });
+    });
   });
 
   it('admits every photo with the pacing governor before any hook, and releases all when one is refused', async () => {

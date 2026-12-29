@@ -449,6 +449,16 @@ describe('SendPacingService', () => {
       await expectPacingRefusal(service.assertSendAllowed('s1'));
     });
 
+    it('keeps a send on its way in sight when one from before the others is given up last', async () => {
+      const { service } = build({ enabled: false, minGapMs: 5_000 });
+      const first = await service.assertSendAllowed('s1');
+      at(5 * 60_000);
+      (await service.assertSendAllowed('s1'))?.();
+      await service.assertSendAllowed('s1');
+      first?.();
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+    });
+
     it.each([false, true])('leaves the gap as it was when nothing goes out (caps on: %p)', async enabled => {
       const { service } = build({ enabled, minGapMs: 5_000 });
       const gaps = (service as unknown as { gaps: Map<string, unknown> }).gaps;
@@ -757,7 +767,7 @@ describe('SendPacingService', () => {
     });
 
     it.each([false, true])(
-      'counts a send from when it is let through, unless it is given up (caps on: %p)',
+      'counts a send from when it is let through, until it proves not to go out (caps on: %p)',
       async on => {
         const { service } = build({ enabled: on, maxPerHour: 2, warmupSchedule: [1000] });
         const { gaps } = service as unknown as { gaps: Map<string, unknown> };
@@ -768,16 +778,29 @@ describe('SendPacingService', () => {
         vetoed?.();
         expect(gaps.size).toBe(0);
 
-        // One that fails at the engine was tried, whatever the failure proves.
+        // One that may have gone out counts.
         (await letThrough())?.(true);
-        const refused = markNothingSent(new HttpException('no media', 400));
+        await expect(service.handOver('s1', () => Promise.reject(new Error('timeout')))).rejects.toThrow('timeout');
+        // One whose row was written before the engine turned it away does not.
+        const turnedAway = await letThrough();
+        turnedAway?.(true);
+        const refused = markNothingSent(new HttpException('not connected', 409));
         await expect(service.handOver('s1', () => Promise.reject(refused))).rejects.toBe(refused);
-        // Giving up another, or the first once more, takes its place from none.
-        (await letThrough())?.();
+        turnedAway?.();
+        // Nor does either take the place of another when it is given up once more.
+        turnedAway?.();
         vetoed?.();
         expect(await passes(service)).toBe(1);
       },
     );
+
+    it('still counts for the day a send that frees its place in the hour once its row was written', async () => {
+      const { service } = build({ maxPerHour: 1, warmupSchedule: [1] });
+      const failed = await service.assertSendAllowed('s1', 'a@c.us', { whilePreparing: true });
+      failed?.(true);
+      failed?.();
+      expect((await refusal(service)).reason).toBe('daily_cap');
+    });
 
     it('is judged after the breaker, and counts no send another rule refuses', async () => {
       const { service } = build({ maxPerHour: 1, breakerThreshold: 1, warmupSchedule: [1000] });
@@ -789,17 +812,49 @@ describe('SendPacingService', () => {
       for (let i = 0; i < 3; i++) expect((await refusal(capped.service)).reason).toBe('daily_cap');
     });
 
-    it('tells the wait for the cap when the minimum gap is not over either', async () => {
-      const { service } = build({ enabled: false, minGapMs: 5_000, maxPerHour: 2 });
+    it('names the rule that keeps the send back the longest when the minimum gap is not over either', async () => {
+      const { service } = build({ enabled: false, minGapMs: 5 * MINUTE, maxPerHour: 2 });
       await send(service);
-      at(1_000);
-      expect(await refusal(service)).toMatchObject({ reason: 'min_gap', retryAfterSeconds: 4 });
-      at(5_000);
+      at(MINUTE);
+      expect(await refusal(service)).toMatchObject({ reason: 'min_gap', retryAfterSeconds: 4 * 60 });
+      at(5 * MINUTE);
       await send(service);
 
-      at(6_000);
-      expect(await refusal(service)).toMatchObject({ reason: 'hourly_cap', retryAfterSeconds: 3_594 });
-      expect(service.batchWaitMs('s1')).toBe(HOUR - 6_000);
+      at(6 * MINUTE);
+      expect(await refusal(service)).toMatchObject({ reason: 'hourly_cap', retryAfterSeconds: 54 * 60 });
+      expect(service.batchWaitMs('s1')).toBe(54 * MINUTE);
+
+      // The second is an hour old in a minute, and the third was sent three minutes ago.
+      at(HOUR + MINUTE);
+      await send(service);
+      at(HOUR + 4 * MINUTE);
+      expect(await refusal(service)).toMatchObject({ reason: 'min_gap', retryAfterSeconds: 2 * 60 });
+      expect(service.batchWaitMs('s1')).toBe(2 * MINUTE);
+    });
+
+    it('says how long the items of a batch take, with what went out before', async () => {
+      const { service } = build({ enabled: false, minGapMs: null, maxPerHour: null });
+      const minutes = (items: number) => service.batchDurationMs('s1', items, 5_000) / MINUTE;
+      expect(minutes(6)).toBe(0.5);
+      notifySessionQuietHoursChanged('s1', { minGapMs: MINUTE });
+      expect(minutes(6)).toBe(6);
+
+      notifySessionQuietHoursChanged('s1', { maxPerHour: 2 });
+      expect(minutes(2)).toBe(10 / 60);
+      expect(minutes(6)).toBe(120 + 10 / 60);
+      await send(service);
+      at(10 * MINUTE);
+      await send(service);
+      // The two places are free again at 60 and at 70 minutes, and an hour later each time.
+      at(20 * MINUTE);
+      expect([1, 2, 3].map(minutes)).toEqual([40 + 5 / 60, 50 + 5 / 60, 100 + 5 / 60]);
+      // The first item waits for the gap after the send before it.
+      notifySessionQuietHoursChanged('s1', { minGapMs: 15 * MINUTE });
+      expect(minutes(1)).toBe(5 + 15);
+      // This far apart, the items never use the cap up.
+      notifySessionQuietHoursChanged('s1', { maxPerHour: 2, minGapMs: 30 * MINUTE });
+      at(3 * HOUR);
+      expect(minutes(4)).toBe(120);
     });
 
     it.each([false, true])(

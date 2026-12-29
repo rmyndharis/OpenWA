@@ -6,6 +6,7 @@ import { type IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.in
 import { HookManager, type HookContext } from '../../core/hooks';
 import { Session } from '../session/entities/session.entity';
 import { Message, MessageDirection, MessageStatus } from './entities/message.entity';
+import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { MessageSendService } from './message-send.service';
 import { SEND_PACING_LIMITED, SendPacingService } from './send-pacing.service';
@@ -167,19 +168,27 @@ describe('MessageSendService preparation pacing', () => {
       expect(await refusal(text('too soon'))).toBe('min_gap');
     });
 
-    it.each([false, true])('counts one toward the hourly cap once it has a row (caps on: %p)', async enabled => {
-      pacingConfig = { ...pacingConfig, enabled, warmupSchedule: [100], minGapMs: null, maxPerHour: 2 };
-      hooks.register('moderation', 'message:sending', () => Promise.resolve({ continue: false }));
-      await expect(text('blocked')).rejects.toThrow('blocked by plugin');
-      hooks.unregisterPlugin('moderation');
-      await expect(sender.sendImage('s1', { chatId: 'first@c.us' })).rejects.toThrow(HttpException);
+    it.each([false, true])(
+      'counts one toward the hourly cap unless it proves not to go out (caps on: %p)',
+      async on => {
+        pacingConfig = { ...pacingConfig, enabled: on, warmupSchedule: [100], minGapMs: null, maxPerHour: 2 };
+        hooks.register('moderation', 'message:sending', () => Promise.resolve({ continue: false }));
+        await expect(text('blocked')).rejects.toThrow('blocked by plugin');
+        hooks.unregisterPlugin('moderation');
+        await expect(sender.sendImage('s1', { chatId: 'first@c.us' })).rejects.toThrow(HttpException);
+        // Tried again and again while the session is not connected, which leaves a FAILED row each time.
+        for (let i = 0; i < 3; i++) {
+          engine.sendTextMessage.mockRejectedValueOnce(new EngineNotReadyError());
+          await expect(text('too early')).rejects.toThrow(EngineNotReadyError);
+        }
+        await expect(messages.countBy({ status: MessageStatus.FAILED })).resolves.toBe(3);
 
-      await text('goes out');
-      engine.sendTextMessage.mockRejectedValueOnce(new HttpException('no such chat', 400));
-      await expect(text('nobody')).rejects.toThrow('no such chat');
-      expect(await refusal(text('one too many'))).toBe('hourly_cap');
-      expect(engine.sendTextMessage).toHaveBeenCalledTimes(2);
-    });
+        engine.sendTextMessage.mockRejectedValueOnce(new Error('timeout'));
+        await expect(text('perhaps')).rejects.toThrow('timeout');
+        await text('goes out');
+        expect(await refusal(text('one too many'))).toBe('hourly_cap');
+      },
+    );
   });
 
   it.each(['daily', 'cold'])('holds the %s allowance while a hook takes more than five minutes', async cap => {

@@ -880,8 +880,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         { config: config as QueryDeepPartialEntity<Record<string, unknown>> },
       );
       if (affected !== 0) {
-        // The pacing governor keeps each session's quiet hours and minimum gap in memory; update its copy so
-        // the change applies from the next send rather than at its next reload.
+        // The pacing governor keeps these settings of each session in memory; update its copy so the change
+        // applies from the next send rather than at its next reload.
         if (PACED_CONFIG_KEYS.some(key => dto[key] !== undefined)) notifySessionQuietHoursChanged(id, config);
         return this.projectConfig(config);
       }

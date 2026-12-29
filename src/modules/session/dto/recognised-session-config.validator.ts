@@ -35,10 +35,10 @@ export function normaliseSessionConfig(value: unknown): unknown {
 }
 
 /**
- * The most a create body's `config` may hold, in bytes of JSON. Only the seven recognised keys are read (under 200
- * bytes at their largest) and every session read loads and parses the whole stored column, so the rest is capped at what an
- * operator plausibly keeps beside them. It bounds what is created, not what is stored: a row that already holds more
- * (restored, or stored before the bound) still loads and still takes PATCH /config.
+ * The most a create body's `config` may hold, in bytes of JSON. Only the seven recognised keys are read (about 220
+ * bytes at their largest) and every session read loads and parses the whole stored column, so the rest is capped at
+ * what an operator plausibly keeps beside them. It bounds what is created, not what is stored: a row that already holds
+ * more (restored, or stored before the bound) still loads and still takes PATCH /config.
  */
 export const MAX_SESSION_CONFIG_BYTES = 16 * 1024;
 

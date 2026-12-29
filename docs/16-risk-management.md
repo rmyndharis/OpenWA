@@ -558,10 +558,11 @@ The gateway enforces HTTP request throttling (`@nestjs/throttler`, registered gl
 | `SIMULATE_TYPING` / `SIMULATE_TYPING_MAX_MS`          | on / 5000 ms               | Typing pause, text sends only (`send-text` / `send-template`) |
 
 These bound API traffic and bulk pacing — they are **not** per-session WhatsApp send caps. The
-gateway counts no messages per minute or hour, and counts per UTC day only when
-`SEND_PACING_ENABLED=true`, which is off by default; with it off, staying inside WhatsApp's
-undocumented limits remains entirely the operator's responsibility. The thresholds below are targets
-for operator-side monitoring, not values the gateway enforces.
+gateway counts no messages per minute, per hour only when `SEND_PACING_MAX_PER_HOUR` or a session's
+`config.maxPerHour` sets a cap, and per UTC day only when `SEND_PACING_ENABLED=true`. Both are off by
+default; without them, staying inside WhatsApp's undocumented limits remains entirely the operator's
+responsibility. The thresholds below are targets for operator-side monitoring, not values the
+gateway enforces.
 
 **Monitoring Metrics:**
 

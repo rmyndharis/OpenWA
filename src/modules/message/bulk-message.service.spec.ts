@@ -503,8 +503,7 @@ describe('BulkMessageService.processBatch', () => {
   let hookManager: { execute: jest.Mock };
   let pacing: {
     handOver: jest.Mock;
-    minGapMs: jest.Mock;
-    maxPerHour: jest.Mock;
+    batchDurationMs: jest.Mock;
     batchWaitMs: jest.Mock;
     assertSendAllowed: jest.Mock;
     assertOutsideQuietHours: jest.Mock;
@@ -544,8 +543,7 @@ describe('BulkMessageService.processBatch', () => {
     };
     pacing = {
       handOver: jest.fn((_: string, send: () => unknown) => send()),
-      minGapMs: jest.fn().mockReturnValue(0),
-      maxPerHour: jest.fn().mockReturnValue(0),
+      batchDurationMs: jest.fn(),
       batchWaitMs: jest.fn().mockReturnValue(0),
       assertSendAllowed: jest.fn().mockResolvedValue(undefined),
       assertOutsideQuietHours: jest.fn(),
@@ -2408,20 +2406,16 @@ describe('BulkMessageService.processBatch', () => {
       expect(engine.sendTextMessage).toHaveBeenCalledTimes(1);
     });
 
-    it('takes the longer of its delay and the gap for each item, and an hour more each time the cap is used up', () => {
+    it('is estimated with its own delay, three seconds unless it sets one', () => {
+      pacing.batchDurationMs.mockReturnValue(120_000);
       const batch = makeBatch(5);
       batch.options = { delayBetweenMessages: 5_000, randomizeDelay: false, stopOnError: false };
-      expect(service.leastDurationMs(batch)).toBe(25_000);
-      pacing.minGapMs.mockReturnValue(60_000);
-      expect(service.leastDurationMs(batch)).toBe(300_000);
-
-      pacing.maxPerHour.mockReturnValue(5);
-      expect(service.leastDurationMs(batch)).toBe(300_000);
-      pacing.maxPerHour.mockReturnValue(2);
-      expect(service.leastDurationMs(batch)).toBe(2 * 3_600_000 + 60_000);
-      // Spaced this far apart, the items never use the cap up.
-      pacing.minGapMs.mockReturnValue(3_600_000);
-      expect(service.leastDurationMs(batch)).toBe(5 * 3_600_000);
+      expect(service.leastDurationMs(batch)).toBe(120_000);
+      service.leastDurationMs({ ...batch, options: { ...batch.options, delayBetweenMessages: 0 } });
+      expect(pacing.batchDurationMs.mock.calls).toEqual([
+        ['s1', 5, 5_000],
+        ['s1', 5, 3_000],
+      ]);
     });
   });
 

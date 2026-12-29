@@ -511,6 +511,20 @@ describe('StatusService media validation and selection', () => {
       expect(engine.postImageStatus).not.toHaveBeenCalled();
     });
 
+    it('hands the pacing admission back when the engine proves that nothing was posted, and only then', async () => {
+      const settle = jest.fn();
+      pacing.assertSendAllowed.mockResolvedValue(settle);
+      const post = () => service.postTextStatus('s1', 'hello', { recipients: ['628111@c.us'] });
+      await post();
+      engine.postTextStatus.mockRejectedValueOnce(new Error('timeout'));
+      await expect(post()).rejects.toThrow('timeout');
+      expect(settle).not.toHaveBeenCalled();
+
+      engine.postTextStatus.mockRejectedValueOnce(new EngineNotReadyError());
+      await expect(post()).rejects.toThrow(EngineNotReadyError);
+      expect(settle.mock.calls).toEqual([[]]);
+    });
+
     // The chat path gates first and validates afterwards, so a rewritten chat payload is always
     // re-checked. The status path validates the caller's input before the gate, so the gate's
     // OUTPUT has to be re-checked explicitly or a plugin rewrite becomes a way past the byte cap.

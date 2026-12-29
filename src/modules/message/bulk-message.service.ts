@@ -1772,16 +1772,9 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     }
   }
 
-  /**
-   * How long the batch takes at least: its own delay for each item, or the session's minimum gap when that is longer,
-   * and an hour more each time it has used up the session's hourly cap.
-   */
+  /** How long the batch takes at least, with its own delay and what the session's minimum gap and hourly cap add. */
   leastDurationMs({ sessionId, options, messages }: Pick<MessageBatch, 'sessionId' | 'options' | 'messages'>): number {
-    const items = messages.length;
-    const interval = Math.max(options?.delayBetweenMessages || 3000, this.pacing.minGapMs(sessionId));
-    const maxPerHour = this.pacing.maxPerHour(sessionId);
-    const hours = maxPerHour ? Math.ceil(items / maxPerHour) - 1 : 0;
-    return Math.max(items * interval, hours * 60 * 60_000 + (items - hours * maxPerHour) * interval);
+    return this.pacing.batchDurationMs(sessionId, messages.length, options?.delayBetweenMessages || 3000);
   }
 
   private calculateDelay(options: { delayBetweenMessages: number; randomizeDelay: boolean }): number {

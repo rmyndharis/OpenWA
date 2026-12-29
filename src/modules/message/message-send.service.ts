@@ -44,7 +44,7 @@ import {
 } from '../../engine/interfaces/whatsapp-engine.interface';
 import { Message, MessageDirection, MessageEngineRef, MessageStatus, isRequestedRow } from './entities/message.entity';
 import { HookManager, applySendingGate } from '../../core/hooks';
-import { SendPacingService, SettleAdmission, countsTowardSendBreaker } from './send-pacing.service';
+import { SendPacingService, SettleAdmission, countsTowardSendBreaker, sentNothing } from './send-pacing.service';
 import type { AlbumProgress } from '../../engine/interfaces/whatsapp-engine.interface';
 import { TemplateService } from '../template/template.service';
 import { renderedLength, renderTemplate, TemplateRenderError } from '../../common/utils/template-render';
@@ -288,6 +288,8 @@ export class MessageSendService {
   private readonly recovery?: RecoveryQueue;
   // The rows whose SENT write is kept to run again: the pending reaper leaves them alone meanwhile.
   private readonly rerunRows = new Set<string>();
+  // The settle of each single send by its row: a failure that proves it never went out frees its place in the hour.
+  private readonly settles = new WeakMap<Message, SettleAdmission>();
 
   constructor(
     @InjectRepository(Message, 'data')
@@ -520,6 +522,7 @@ export class MessageSendService {
       );
       lifetime.assertCurrent();
       persisted = true;
+      if (release) this.settles.set(message, release);
       return { finalDto, engine, prepared, message, sessionLinkPreview, initiatedDuringMessageSent };
     } catch (error) {
       // Nothing was handed to the engine yet, whatever failed: a keyed send frees its key for it.
@@ -544,6 +547,7 @@ export class MessageSendService {
     input: unknown,
     error: unknown,
   ): Promise<never> {
+    if (sentNothing(error)) this.settles.get(message)?.();
     // A keyed send whose claim refused the hand-over never reached the engine: nothing failed there to record or tell
     // plugins about. Its row is failed at once all the same, not left PENDING for the reaper; a database that refuses
     // this write as well leaves it to the reaper.
@@ -734,7 +738,8 @@ export class MessageSendService {
         index === 0 ? opts : { ...opts, sameSend: true },
       );
       admissions[index] = release;
-      if (release) lifetime.onRetire(release);
+      // A photo that has its row by then was spent.
+      lifetime.onRetire(() => admissions[index]?.());
       lifetime.assertCurrent();
     }
     // Each photo is gated as a single image send would be; the gate keeps every one in the album's chat.
@@ -811,6 +816,8 @@ export class MessageSendService {
       );
       return { albumId, messages };
     } catch (error) {
+      // Its header may be out with no row to show for it.
+      if (!sentNothing(error)) spend(0);
       return await this.failAlbum(sessionId, chatId, photos, state, error);
     } finally {
       releaseEcho?.();
