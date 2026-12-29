@@ -57,8 +57,8 @@ export class SessionsResource {
 
   /**
    * Update a session's configuration, in any state, without a restart or re-linking the account.
-   * `autoRejectCalls`, `linkPreview` and `quietHours` apply immediately; `maxReconnectAttempts` and
-   * `reconnectBaseDelay` apply on the next start.
+   * `autoRejectCalls`, `linkPreview`, `quietHours` and `minGapMs` apply immediately; `maxReconnectAttempts`
+   * and `reconnectBaseDelay` apply on the next start.
    */
   updateConfig(id: string, body: UpdateSessionConfigRequest): Promise<SessionConfig> {
     return this.client.request<SessionConfig>({

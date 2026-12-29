@@ -1749,6 +1749,15 @@ class TestSessions:
         client.sessions.delete("s1")
         assert backend.calls[-1].method == "DELETE"
 
+    # 0 turns the gap off and None follows the server again, so neither may be lost on the way out or back.
+    @pytest.mark.parametrize("gap", [3000, 0, None])
+    def test_update_config_sends_and_reads_min_gap_ms(self, gap: int | None) -> None:
+        backend = MockBackend()
+        backend.on("PATCH", "/sessions/s1/config", body={"minGapMs": gap})
+        config = make_client(backend).sessions.update_config("s1", {"minGapMs": gap})
+        assert backend.calls[-1].body == {"minGapMs": gap}
+        assert config["minGapMs"] == gap
+
     def test_qr_pairing_stats(self):
         backend = MockBackend()
         backend.on("GET", "/qr", body={"qrCode": "data:image/png;base64,xxx", "status": "qr_ready"})

@@ -298,6 +298,9 @@ type SessionConfig struct {
 	// Kept raw because the value is a union; decode an object into a QuietHoursSetting. A pointer, so that
 	// a SessionConfig stays comparable with ==.
 	QuietHours *json.RawMessage `json:"quietHours"`
+	// MinGapMs is this session's own minimum gap between two sends, in milliseconds: 0 for none even when
+	// SEND_PACING_MIN_GAP_MS sets one. Nil when it follows SEND_PACING_MIN_GAP_MS.
+	MinGapMs *int `json:"minGapMs"`
 }
 
 // QuietHoursSetting is a quiet-hours window in whole local hours: Start inclusive, End exclusive (0-23,
@@ -313,7 +316,8 @@ type QuietHoursSetting struct {
 // with no restart, re-link or QR scan. AutoRejectCalls applies immediately, on Baileys only (whatsapp-web.js
 // stores the flag but cannot reject a call). LinkPreview applies immediately too, on both engines: it is
 // the default preview of a send-text or send-template that sets neither linkPreview nor customLinkPreview.
-// QuietHours applies from the next send. MaxReconnectAttempts and ReconnectBaseDelay apply on the next start.
+// QuietHours and MinGapMs apply from the next send. MaxReconnectAttempts and ReconnectBaseDelay apply on the
+// next start.
 //
 // The route needs THREE states per field, not two: a key that is absent leaves the value unchanged, a
 // key sent as explicit null clears it back to the default, and a value sets it. A `*int` with
@@ -330,6 +334,10 @@ type UpdateSessionConfigRequest struct {
 	QuietHours *QuietHoursSetting `json:"-"`
 	// DisableQuietHours sends `false`: no quiet hours for this session, even when SEND_QUIET_HOURS sets them.
 	DisableQuietHours bool `json:"-"`
+	// MinGapMs sets this session's own minimum gap between two sends, in whole milliseconds up to 3600000: a
+	// send that comes sooner is refused with 429 SEND_PACING_LIMITED. 0 means no gap for this session, even
+	// when SEND_PACING_MIN_GAP_MS sets one. Nil leaves it unchanged.
+	MinGapMs *int `json:"-"`
 
 	// ClearMaxReconnectAttempts sends an explicit null, restoring unlimited reconnect attempts. It
 	// wins over MaxReconnectAttempts if both are set.
@@ -343,6 +351,9 @@ type UpdateSessionConfigRequest struct {
 	// ClearQuietHours sends an explicit null, so the session follows SEND_QUIET_HOURS again. It wins
 	// over DisableQuietHours and QuietHours.
 	ClearQuietHours bool `json:"-"`
+	// ClearMinGapMs sends an explicit null, so the session follows SEND_PACING_MIN_GAP_MS again. It wins
+	// over MinGapMs if both are set.
+	ClearMinGapMs bool `json:"-"`
 }
 
 // MarshalJSON emits only the fields the caller actually addressed: a Clear* flag becomes an explicit
@@ -376,6 +387,11 @@ func (r UpdateSessionConfigRequest) MarshalJSON() ([]byte, error) {
 		out["quietHours"] = false
 	} else if r.QuietHours != nil {
 		out["quietHours"] = *r.QuietHours
+	}
+	if r.ClearMinGapMs {
+		out["minGapMs"] = nil
+	} else if r.MinGapMs != nil {
+		out["minGapMs"] = *r.MinGapMs
 	}
 	return json.Marshal(out)
 }

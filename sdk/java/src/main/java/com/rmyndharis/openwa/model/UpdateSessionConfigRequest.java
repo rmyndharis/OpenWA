@@ -2,8 +2,8 @@ package com.rmyndharis.openwa.model;
 
 /**
  * Partial update of a session's configuration — no re-link and no QR scan. {@code autoRejectCalls},
- * {@code linkPreview} and {@code quietHours} apply immediately; {@code maxReconnectAttempts} and
- * {@code reconnectBaseDelay} apply on the next start.
+ * {@code linkPreview}, {@code quietHours} and {@code minGapMs} apply immediately;
+ * {@code maxReconnectAttempts} and {@code reconnectBaseDelay} apply on the next start.
  *
  * <p>The route needs THREE states per field, not two: an absent key leaves the value unchanged, a key
  * sent as explicit null clears it back to the default, and a value sets it. A record of nullable
@@ -25,7 +25,38 @@ public record UpdateSessionConfigRequest(
         boolean clearLinkPreview,
         QuietHoursSetting quietHours,
         boolean disableQuietHours,
-        boolean clearQuietHours) {
+        boolean clearQuietHours,
+        Integer minGapMs,
+        boolean clearMinGapMs) {
+
+    /** Back-compatible constructor without {@code minGapMs} or {@code clearMinGapMs}. */
+    public UpdateSessionConfigRequest(
+            Boolean autoRejectCalls,
+            Integer maxReconnectAttempts,
+            Integer reconnectBaseDelay,
+            Boolean linkPreview,
+            boolean clearAutoRejectCalls,
+            boolean clearMaxReconnectAttempts,
+            boolean clearReconnectBaseDelay,
+            boolean clearLinkPreview,
+            QuietHoursSetting quietHours,
+            boolean disableQuietHours,
+            boolean clearQuietHours) {
+        this(
+                autoRejectCalls,
+                maxReconnectAttempts,
+                reconnectBaseDelay,
+                linkPreview,
+                clearAutoRejectCalls,
+                clearMaxReconnectAttempts,
+                clearReconnectBaseDelay,
+                clearLinkPreview,
+                quietHours,
+                disableQuietHours,
+                clearQuietHours,
+                null,
+                false);
+    }
 
     /** Back-compatible constructor without the quiet-hours fields. */
     public UpdateSessionConfigRequest(
@@ -89,6 +120,8 @@ public record UpdateSessionConfigRequest(
         private QuietHoursSetting quietHours;
         private boolean disableQuietHours;
         private boolean clearQuietHours;
+        private Integer minGapMs;
+        private boolean clearMinGapMs;
 
         /**
          * Auto-reject incoming calls. Baileys only: whatsapp-web.js stores the flag but cannot reject a
@@ -162,6 +195,22 @@ public record UpdateSessionConfigRequest(
             return this;
         }
 
+        /**
+         * Minimum gap between two sends of this session, in whole milliseconds up to 3600000: a send that comes
+         * sooner is refused with {@code 429 SEND_PACING_LIMITED}. 0 means no gap for this session, even when
+         * {@code SEND_PACING_MIN_GAP_MS} sets one.
+         */
+        public Builder minGapMs(Integer v) {
+            this.minGapMs = v;
+            return this;
+        }
+
+        /** Send an explicit null for minGapMs, so the session follows {@code SEND_PACING_MIN_GAP_MS} again. */
+        public Builder clearMinGapMs() {
+            this.clearMinGapMs = true;
+            return this;
+        }
+
         public UpdateSessionConfigRequest build() {
             return new UpdateSessionConfigRequest(
                     autoRejectCalls,
@@ -174,7 +223,9 @@ public record UpdateSessionConfigRequest(
                     clearLinkPreview,
                     quietHours,
                     disableQuietHours,
-                    clearQuietHours);
+                    clearQuietHours,
+                    minGapMs,
+                    clearMinGapMs);
         }
     }
 }

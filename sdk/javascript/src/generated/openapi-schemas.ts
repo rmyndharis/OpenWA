@@ -1002,6 +1002,7 @@ export interface SessionConfigResponseDto {
   reconnectBaseDelay: number;
   linkPreview: boolean | null;
   quietHours: QuietHoursSettingDto | false | null;
+  minGapMs: number | null;
 }
 
 export interface SessionGroupSummaryDto {
@@ -1156,6 +1157,7 @@ export interface UpdateSessionConfigDto {
   reconnectBaseDelay?: number | null;
   linkPreview?: boolean | null;
   quietHours?: QuietHoursSettingDto | false | null;
+  minGapMs?: number | null;
 }
 
 export interface UpdateSessionProxyDto {

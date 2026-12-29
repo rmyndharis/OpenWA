@@ -42,12 +42,14 @@ class SessionsResource
 
     /**
      * Update a session's configuration, in any state, without a restart, re-link or QR scan.
-     * `autoRejectCalls`, `linkPreview` and `quietHours` apply immediately; `maxReconnectAttempts` and
-     * `reconnectBaseDelay` apply on the next start. `quietHours` is `['start' => 22, 'end' => 7,
+     * `autoRejectCalls`, `linkPreview`, `quietHours` and `minGapMs` apply immediately; `maxReconnectAttempts`
+     * and `reconnectBaseDelay` apply on the next start. `quietHours` is `['start' => 22, 'end' => 7,
      * 'timeZone' => 'Asia/Riyadh']` (timeZone optional), `false` to opt out of SEND_QUIET_HOURS, or
-     * `null` to follow it again.
+     * `null` to follow it again. `minGapMs` is the minimum gap between two sends of this session, in whole
+     * milliseconds up to 3600000 (a send that comes sooner is refused with 429 SEND_PACING_LIMITED), `0` to
+     * opt out of SEND_PACING_MIN_GAP_MS, or `null` to follow it again.
      *
-     * @param array<string,mixed> $body autoRejectCalls, maxReconnectAttempts, reconnectBaseDelay, linkPreview, quietHours
+     * @param array<string,mixed> $body autoRejectCalls, maxReconnectAttempts, reconnectBaseDelay, linkPreview, quietHours, minGapMs
      *
      * @return array<string,mixed>
      */
