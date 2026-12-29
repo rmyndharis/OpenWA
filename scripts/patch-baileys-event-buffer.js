@@ -385,6 +385,10 @@ const PARTS = [
   },
 ];
 
+/** The library's own text: `source` with every edit of this patch taken back, so that no part takes another's for the library's. */
+const upstreamOf = source =>
+  PARTS.flatMap(part => part.sites).reduce((text, [, find, replace]) => text.split(replace).join(find), source);
+
 /** Apply the transform, part by part. Returns {skipped, reason} or {note}, never a partial write. */
 function applyEventBufferPatch(baileysDir = DEFAULT_BAILEYS) {
   const file = path.join(baileysDir, BUFFER_PATH);
@@ -400,7 +404,7 @@ function applyEventBufferPatch(baileysDir = DEFAULT_BAILEYS) {
       reasons.push('already patched');
       continue;
     }
-    if (part.carriesFix(patched)) {
+    if (part.carriesFix(upstreamOf(source))) {
       reasons.push(part.upstream);
       continue;
     }
@@ -445,7 +449,7 @@ if (require.main === module) run();
 function isApplied(baileysDir = DEFAULT_BAILEYS) {
   try {
     const source = fs.readFileSync(path.join(baileysDir, BUFFER_PATH), 'utf8');
-    return PARTS.every(part => source.includes(part.marker) || part.carriesFix(source));
+    return PARTS.every(part => source.includes(part.marker) || part.carriesFix(upstreamOf(source)));
   } catch {
     return true;
   }

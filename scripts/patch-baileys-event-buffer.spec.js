@@ -857,3 +857,19 @@ test('a reformatted merge of group updates is refused rather than read as fixed'
   const { dir } = fakeBaileys(t, shape().replace('existing = data.groupUpdates[', 'existing=data.groupUpdates['));
   assert.throws(() => applyEventBufferPatch(dir), /expected exactly 1/);
 });
+
+test('an RSVP kept apart only by the edit of another part is no fix of the library', t => {
+  // Both sites of the third part reformatted: the merge the first part writes looks for eventResponses as well.
+  const moved = ANSWER_SITES.reduce((text, [, find]) => text.replace(find, () => find.replace('if (', 'if(')), shape());
+  const { dir, file } = fakeBaileys(t, moved);
+  assert.throws(() => applyEventBufferPatch(dir), /expected exactly 1 messages\.upsert absorb site .* found 0/);
+  assert.equal(fs.readFileSync(file, 'utf8'), moved);
+
+  // Nor does the startup guard read it as applied where the other parts are.
+  const others = [...SITES, ...CHAT_SITES, ...EDIT_SITES];
+  fs.writeFileSync(
+    file,
+    others.reduce((text, [, find, replace]) => text.replace(find, () => replace), moved),
+  );
+  assert.equal(isApplied(dir), false);
+});
