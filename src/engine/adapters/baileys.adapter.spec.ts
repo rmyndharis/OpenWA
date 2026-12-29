@@ -10595,13 +10595,11 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
         fakeSock.fire('chats.update', [{ id: JID, unreadCount: 3, conversationTimestamp: 1700000050 }]);
         fakeSock.fire('messages.upsert', {
           type: 'notify',
-          messages: [
-            {
-              key: { remoteJid: JID, fromMe: false, id: 'M5' },
-              message: { conversation: 'more' },
-              messageTimestamp: 1700000050,
-            },
-          ],
+          messages: ['M3', 'M4', 'M5'].map(id => ({
+            key: { remoteJid: JID, fromMe: false, id },
+            message: { conversation: 'more' },
+            messageTimestamp: 1700000050,
+          })),
         });
         await new Promise(r => setImmediate(r));
         confirm();
@@ -10638,13 +10636,11 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
         fakeSock.fire('chats.update', [{ id: JID, unreadCount: 3, conversationTimestamp: 1700000050 }]);
         fakeSock.fire('messages.upsert', {
           type: 'notify',
-          messages: [
-            {
-              key: { remoteJid: JID, fromMe: false, id: 'M5' },
-              message: { conversation: 'more' },
-              messageTimestamp: 1700000050,
-            },
-          ],
+          messages: ['M3', 'M4', 'M5'].map(id => ({
+            key: { remoteJid: JID, fromMe: false, id },
+            message: { conversation: 'more' },
+            messageTimestamp: 1700000050,
+          })),
         });
         await new Promise(r => setImmediate(r));
         confirm();
@@ -10793,7 +10789,8 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
     expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 1 })]);
   });
 
-  it('sendSeen takes the messages it names off the count a restart kept, and leaves the newest stored one', async () => {
+  // How many of the messages from before the restart are unread is known, and not which.
+  it('sendSeen reads a chat whose count a restart kept with the newest stored message, not with an older one', async () => {
     const adapter = newAdapter();
     await adapter.initialize({});
     fakeSock.fire('connection.update', { connection: 'open' });
@@ -10801,9 +10798,7 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
     sessionStore.seedStoredPreviews([{ chatId: '628111@c.us', id: 'M2', fromMe: false, timestamp: 1700000020 }]);
     sessionStore.seedUnread([{ chatId: '628111@s.whatsapp.net', unreadCount: 2 }]);
     expect(await adapter.sendSeen('628111@c.us', ['M1'])).toBe(true);
-    expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 1 })]);
-    expect(await adapter.sendSeen('628111@c.us', ['M1'])).toBe(true);
-    expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 1 })]);
+    expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 2 })]);
     expect(await adapter.sendSeen('628111@c.us', ['M1', 'M2'])).toBe(true);
     expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 0 })]);
   });
@@ -10943,7 +10938,10 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
       const adapter = await readyWithMessage();
       const releases = [holdDownload(), holdDownload(), holdDownload()];
       fakeSock.fire('chats.update', [{ id: PHONE_JID, unreadCount: 3, conversationTimestamp: 1700000050 }]);
-      ['B0', 'B1', 'B2'].forEach((id, i) => fakeSock.fire('messages.upsert', received(id, 1700000030 + i * 10, image)));
+      fakeSock.fire('messages.upsert', {
+        type: 'notify',
+        messages: ['B0', 'B1', 'B2'].flatMap((id, i) => received(id, 1700000030 + i * 10, image).messages),
+      });
       await until(() => downloads() === 3, 'the downloads of the burst');
 
       expect(await adapter.sendSeen('628111@c.us', ['M1'])).toBe(true); // three are still downloading
@@ -11177,23 +11175,21 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
   });
 
   it('clearChatMessages resets the unread count of the chat, but not under a message that came meanwhile', async () => {
-    const adapter = await readyWithMessage();
-    const counted = (count: number) => [{ id: '628111@s.whatsapp.net', unreadCount: count }];
-    fakeSock.fire('chats.update', counted(1));
-    fakeSock.chatModify.mockImplementationOnce(async () => {
-      fakeSock.fire('chats.update', counted(1));
-      fakeSock.fire('messages.upsert', {
-        type: 'notify',
-        messages: [
-          {
-            key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'M2' },
-            message: { conversation: 'wait' },
-            messageTimestamp: 1700000021,
-          },
-        ],
-      });
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    fakeSock.fire('connection.update', { connection: 'open' });
+    // As the library hands a message over: the chat update that counts it, then the message.
+    const receive = async (id: string, messageTimestamp: number): Promise<void> => {
+      const jid = '628111@s.whatsapp.net';
+      const message = { key: { remoteJid: jid, fromMe: false, id }, message: { conversation: id }, messageTimestamp };
+      const chat = { id: jid, unreadCount: 1, conversationTimestamp: messageTimestamp, messages: [{ message }] };
+      fakeSock.fire('chats.update', [chat]);
+      fakeSock.fire('messages.upsert', { type: 'notify', messages: [message] });
       await new Promise(r => setImmediate(r)); // let async processInboundMessage complete
-    });
+    };
+    await receive('M1', 1700000020);
+    await receive('M2', 1700000021);
+    fakeSock.chatModify.mockImplementationOnce(() => receive('M3', 1700000022));
     expect(await adapter.clearChatMessages('628111@c.us')).toBe(true);
     expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 1 })]);
     expect(await adapter.clearChatMessages('628111@c.us')).toBe(true);

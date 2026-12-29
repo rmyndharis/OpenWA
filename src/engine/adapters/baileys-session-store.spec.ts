@@ -1305,7 +1305,7 @@ describe('BaileysSessionStore', () => {
       expect(store.lastInboundMessage(PHONE)?.key.id).toBe('IN');
     });
 
-    describe('followLastInbound: the messages still being processed that would be newer than the newest received', () => {
+    describe('followsLastInbound: a message still being processed that would be the newest received', () => {
       const pending = (over: Partial<{ chatJid: string; id: string; timestamp: number; order: number }> = {}) => ({
         chatJid: PHONE,
         id: 'NEW',
@@ -1319,48 +1319,46 @@ describe('BaileysSessionStore', () => {
       });
 
       it('is true for a message of a later second', () => {
-        expect(store.followLastInbound('628111@c.us', [pending()])).toHaveLength(1);
+        expect(store.followsLastInbound('628111@c.us', [pending()])).toBe(true);
       });
 
       it('is true for a message of the same second that was observed later', () => {
-        expect(store.followLastInbound('628111@c.us', [pending({ timestamp: 100, order: 9 })])).toHaveLength(1);
+        expect(store.followsLastInbound('628111@c.us', [pending({ timestamp: 100, order: 9 })])).toBe(true);
       });
 
       it('is false for a message of the same second that was observed earlier', () => {
-        expect(store.followLastInbound('628111@c.us', [pending({ timestamp: 100, order: 0 })])).toHaveLength(0);
+        expect(store.followsLastInbound('628111@c.us', [pending({ timestamp: 100, order: 0 })])).toBe(false);
       });
 
       it('is false for a message of an earlier second', () => {
-        expect(store.followLastInbound('628111@c.us', [pending({ timestamp: 99 })])).toHaveLength(0);
+        expect(store.followsLastInbound('628111@c.us', [pending({ timestamp: 99 })])).toBe(false);
       });
 
       it('is false for a repeat delivery of the newest message recorded', () => {
-        expect(store.followLastInbound('628111@c.us', [pending({ id: 'IN', timestamp: 100, order: 9 })])).toHaveLength(
-          0,
-        );
-        expect(store.followLastInbound('628111@c.us', [pending({ id: 'IN', timestamp: 101 })])).toHaveLength(0);
+        expect(store.followsLastInbound('628111@c.us', [pending({ id: 'IN', timestamp: 100, order: 9 })])).toBe(false);
+        expect(store.followsLastInbound('628111@c.us', [pending({ id: 'IN', timestamp: 101 })])).toBe(false);
       });
 
       it('is false for a message of another chat, and for none', () => {
-        expect(store.followLastInbound('628111@c.us', [pending({ chatJid: '628222@s.whatsapp.net' })])).toHaveLength(0);
-        expect(store.followLastInbound('628111@c.us', [])).toHaveLength(0);
+        expect(store.followsLastInbound('628111@c.us', [pending({ chatJid: '628222@s.whatsapp.net' })])).toBe(false);
+        expect(store.followsLastInbound('628111@c.us', [])).toBe(false);
       });
 
       it('is true when any one of several qualifies', () => {
         const older = pending({ id: 'OLD', timestamp: 90 });
-        expect(store.followLastInbound('628111@c.us', [older, pending()])).toHaveLength(1);
+        expect(store.followsLastInbound('628111@c.us', [older, pending()])).toBe(true);
       });
 
       it('is true for any message of the chat when none has been recorded', () => {
         const fresh = new BaileysSessionStore();
-        expect(fresh.followLastInbound('628111@c.us', [pending({ timestamp: 1, order: 0 })])).toHaveLength(1);
+        expect(fresh.followsLastInbound('628111@c.us', [pending({ timestamp: 1, order: 0 })])).toBe(true);
       });
 
       it('finds the chat under any spelling of it', () => {
         store.addLidMappings([{ lid: LID, pn: PHONE }]);
-        expect(store.followLastInbound('628111@c.us', [pending({ chatJid: LID })])).toHaveLength(1);
-        expect(store.followLastInbound(LID, [pending({ chatJid: PHONE })])).toHaveLength(1);
-        expect(store.followLastInbound(PHONE, [pending({ chatJid: '628111@c.us' })])).toHaveLength(1);
+        expect(store.followsLastInbound('628111@c.us', [pending({ chatJid: LID })])).toBe(true);
+        expect(store.followsLastInbound(LID, [pending({ chatJid: PHONE })])).toBe(true);
+        expect(store.followsLastInbound(PHONE, [pending({ chatJid: '628111@c.us' })])).toBe(true);
       });
     });
 

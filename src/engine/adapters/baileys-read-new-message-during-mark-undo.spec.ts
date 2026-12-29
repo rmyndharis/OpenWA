@@ -42,7 +42,7 @@ function wire(socket: Record<string, jest.Mock>) {
     listChats: () => store.listChats(),
     lastMessage: (chatId: string) => store.lastMessage(chatId),
     lastInboundMessage: (chatId: string) => store.lastInboundMessage(chatId),
-    hasUnrecordedInbound: (chatId: string) => store.followLastInbound(chatId, pending).length > 0,
+    hasUnrecordedInbound: (chatId: string) => store.followsLastInbound(chatId, pending),
     isMarkedUnread: (chatId: string) => store.isMarkedUnread(chatId),
     clearUnread: (chatId: string, marks?: boolean) => store.clearUnread(chatId, marks),
     keepUnread: (chatId: string) => store.keepUnread(chatId),

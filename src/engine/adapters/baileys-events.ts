@@ -9,6 +9,7 @@ import {
   hasNoContentOfItsOwn,
   isDroppedStatus,
   isNoiseOnly,
+  isNonContent,
   mapBaileysStatus,
   normalizeBaileysContent,
   setBaileysText,
@@ -44,7 +45,6 @@ import { BaileysGroupPresenceEvents } from './baileys-group-presence-events';
 import { BaileysChangeGuard } from './baileys-change-guard';
 import { BaileysMessageChanges } from './baileys-message-changes';
 import { BaileysPollEventResponses } from './baileys-poll-event-responses';
-import type { PendingInbound } from './baileys-session-store';
 
 export { differentWaIds, keyChatIds, isWhatsAppMediaSource, keptInboundRaw, revivedInbound };
 export type { GroupMember, StoredChange, BaileysEventsHost };
@@ -214,6 +214,17 @@ export class BaileysEvents {
   }
 
   handleMessagesUpsert(event: { messages: WAMessage[]; type: string; requestId?: string }): void {
+    const lib = this.host.getLoadedLib?.();
+    // One with a request is what the phone handed over for a message that came without its content.
+    this.host.placeInbound?.(
+      event.messages.flatMap(message => {
+        if (!message.key?.remoteJid) return [];
+        const counts = !!message.message && (!lib || countedMessageKind(message, lib) === 'content');
+        // Of a read in the same flush, the event buffer leaves the status on the message alone.
+        return [{ message, counts, isRead: mapBaileysStatus(message.status) === 'read' }];
+      }),
+      !!event.requestId,
+    );
     for (const rawMsg of event.messages) {
       if (!rawMsg.message || !rawMsg.key?.remoteJid) {
         continue; // protocol/empty messages carry no neutral content
@@ -222,9 +233,6 @@ export class BaileysEvents {
       // comments on. The encrypted copy is dropped as non-content (BAILEYS_NON_CONTENT_TYPES), and so is this one.
       if (rawMsg.commentMetadata) continue;
       const msg = this.withOwnStatusDirection(rawMsg);
-      // One that Baileys' event buffer merged a read into was taken off the count there.
-      const isUnread = mapBaileysStatus(msg.status) !== 'read' && this.countsUnread(msg);
-      const isNew = msg.key.fromMe !== true && !!msg.key.id && this.host.noteInbound?.(msg.key.id, isUnread);
       // A receipt that arrives while this message's own upsert is still in Baileys' event buffer is merged
       // into the upsert and raised as no message-receipt.update, which the echo skip below would then drop
       // with the rest of the echo.
@@ -265,8 +273,6 @@ export class BaileysEvents {
         });
         continue;
       }
-      // The phone handed this one over for a message that came without its content. Baileys counts neither.
-      if (event.requestId && isNew && isUnread) this.host.countUnread?.(msg);
       // Media download concurrency is bounded inside BaileysInboundMedia.resolveInboundMedia so
       // non-media messages (text, edits, revokes, reactions) are never head-of-line blocked behind
       // slow downloads. The catch below is a safety net so unexpected errors still emit without media.
@@ -328,27 +334,20 @@ export class BaileysEvents {
    * Baileys has counted as unread already, which it does when the message arrives and not once it is recorded: where
    * each belongs, and its place in the order observed. What Baileys takes for no message (a reaction, an edit sent as
    * a protocol message) is not listed, nor what this session drops as no message of its own (see
-   * countedMessageKind), which would otherwise keep a chat unread until the next read.
+   * isNonContent), which would otherwise keep a chat unread until the next read.
    */
-  receivedInFlight(): PendingInbound[] {
+  receivedInFlight(): Array<{ chatJid: string; id: string; timestamp: number; order: number }> {
     const b = this.host.getLoadedLib?.();
     const received = [];
     for (const [id, { key, message, timestamp, order }] of this.inboundInFlight) {
-      if (key.fromMe === true || !key.remoteJid || !this.countsUnread({ key, message }, b)) continue;
+      if (key.fromMe === true || !key.remoteJid) continue;
+      if (b) {
+        const content = normalizeBaileysContent(message, b.normalizeMessageContent);
+        if (!b.isRealMessage({ key, message }) || isNonContent(content, b.getContentType)) continue;
+      }
       received.push({ chatJid: baileysChatJid(key.remoteJid, key.participant, false), id, timestamp, order });
     }
     return received;
-  }
-
-  /** {@link receivedInFlight}, looked at when it is first asked for and once for the whole batch: one can name thousands. */
-  private receivedOnce(): () => PendingInbound[] {
-    let received: PendingInbound[] | undefined;
-    return () => (received ??= this.receivedInFlight());
-  }
-
-  /** Whether a message the chat received is one to read, for Baileys and for this session. */
-  private countsUnread(msg: WAMessage, b = this.host.getLoadedLib?.()): boolean {
-    return !b || countedMessageKind(msg, b) === 'content';
   }
 
   /** Whether processing `msg` downloads its media (checked before processing starts). */
@@ -373,7 +372,6 @@ export class BaileysEvents {
 
   handleMessagesUpdate(updates: BaileysMessageUpdate[]): void {
     const isSelf = selfMatcherFor(this.host);
-    const received = this.receivedOnce();
     for (const u of updates) {
       const status = mapBaileysStatus(u.update?.status);
       // An ack is a receipt somebody else gave for a message the account sent. Baileys raises the same update for one of
@@ -411,7 +409,7 @@ export class BaileysEvents {
         (played || u.update?.status === READ_STATUS) &&
         ((u.key.fromMe === false && !u.key.participant) || chatKind(chat) === 'channel')
       ) {
-        this.host.readElsewhere?.(chat, u.key.id, received, played);
+        this.host.readElsewhere?.(chat, u.key.id, played);
       }
       // The library keeps a channel post's server id for this socket only, and a delete needs it.
       const serverId = u.update?.key?.server_id;
@@ -443,11 +441,10 @@ export class BaileysEvents {
   ): void {
     // A group's receipts are raised here alone, with that of another device of the account for a message it read there.
     const isSelf = selfMatcherFor(this.host);
-    const received = this.receivedOnce();
     for (const { key, receipt } of Array.isArray(updates) ? updates : []) {
       if (!key?.id || key.fromMe !== false || chatKind(key.remoteJid ?? '') !== 'group') continue;
       if (receipt?.readTimestamp && isSelf(receipt.userJid)) {
-        this.host.readElsewhere?.(key.remoteJid!, key.id, received);
+        this.host.readElsewhere?.(key.remoteJid!, key.id);
       }
     }
     this.groupPresence.handleMessageReceiptUpdate(updates);

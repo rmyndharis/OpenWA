@@ -88,6 +88,7 @@ describe('the unread counts of Baileys chats, kept in the chat states', () => {
   const receive = (store: BaileysSessionStore, chat: string, ...ids: string[]): void => {
     for (const id of ids) {
       store.upsertChats([counted(chat, id)]);
+      store.placeInbound([{ message: message(chat, id), counts: true, isRead: false }], false);
       store.recordMessage(message(chat, id), 'text');
     }
   };
@@ -130,7 +131,7 @@ describe('the unread counts of Baileys chats, kept in the chat states', () => {
     receive(restarted, GROUP, 'M4');
     expect(listed(restarted)).toEqual({ [GROUP]: 4 });
     // The phone read M1 while the gateway was down.
-    restarted.readElsewhere(GROUP, 'M1', () => []);
+    restarted.readElsewhere(GROUP, 'M1');
     expect(listed(restarted)).toEqual({ [GROUP]: 3 });
     await after.flushUnread(SID);
 
@@ -162,7 +163,7 @@ describe('the unread counts of Baileys chats, kept in the chat states', () => {
     receive(store, GROUP, 'M1', 'M2', 'M3');
     await states.flushUnread(SID);
     const { store: restarted } = await start([preview(GROUP, 'M3')]);
-    restarted.readElsewhere(GROUP, 'M3', () => []);
+    restarted.readElsewhere(GROUP, 'M3');
     expect(listed(restarted)).toEqual({ [GROUP]: 0 });
   });
 
@@ -525,6 +526,39 @@ describe('the unread counts of Baileys chats, kept in the chat states', () => {
       await elsewhere.states.flushUnread(SID);
       await states.flushUnread(SID);
       expect((await row(GROUP))?.unreadCount).toBe(1);
+    });
+
+    it('that was out when the session stopped is not made again either', async () => {
+      const { states, store } = await start();
+      receive(store, GROUP, 'M1');
+      const { refuse } = holdUpdate();
+      const out = states.flushUnread(SID);
+      await tick();
+      const stopped = states.flushUnread(SID, true);
+      refuse(unavailable());
+      await Promise.all([out, stopped]);
+
+      await states.flushUnread(SID);
+      expect(updates()).toHaveBeenCalledTimes(1);
+      // The next engine here notes its own.
+      receive((await start([], states)).store, GROUP, 'M2');
+      await states.flushUnread(SID);
+      expect((await row(GROUP))?.unreadCount).toBe(1);
+    });
+
+    it('that is refused gives way to a later one of the same chat', async () => {
+      const { states, store } = await start();
+      receive(store, GROUP, 'M1');
+      receive(store, PHONE, 'P1');
+      const { refuse } = holdUpdate();
+      const first = states.flushUnread(SID);
+      await tick();
+      receive(store, GROUP, 'M2');
+      const second = states.flushUnread(SID);
+      refuse(unavailable());
+      await Promise.all([first, second]);
+      await states.flushUnread(SID);
+      expect([(await row(GROUP))?.unreadCount, (await row(PHONE))?.unreadCount]).toEqual([2, 1]);
     });
 
     it('takes what was counted when it was queued: a message after a deletion queued behind it is not lost', async () => {

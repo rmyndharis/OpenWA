@@ -189,41 +189,23 @@ describe('sendSeen', () => {
     expect(clearUnread.mock.calls).toEqual(resets);
   });
 
-  describe('what an overtaken read takes off the count', () => {
-    const lowered = async (messageIds: string[] | undefined, overrides: Record<string, unknown>) => {
-      const readCovered = jest.fn();
-      const readNamed = jest.fn();
-      const host = makeHost({
-        getSocket: () => ({ readMessages: jest.fn().mockResolvedValue(undefined) }) as unknown as WASocket,
-        unreadRecorded: () => ({ count: 5, upTo: 9 }),
-        hasUnrecordedInbound: () => true,
-        readCovered,
-        readNamed,
-        ...overrides,
-      });
-      await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us', messageIds)).resolves.toBe(true);
-      return { covered: readCovered.mock.calls as unknown[][], named: readNamed.mock.calls as unknown[][] };
-    };
-
-    it('is all that was recorded when it names the newest of that, or no message at all', async () => {
-      const all = { covered: [['628123@c.us', { count: 5, upTo: 9 }]], named: [] };
-      expect(await lowered(undefined, {})).toEqual(all);
-      expect(await lowered(['M1'], {})).toEqual(all);
+  it.each([
+    ['the newest message recorded', undefined, {}, ['M1']],
+    ['the messages it names, not what came meanwhile', ['M1'], {}, ['M1']],
+    ['those also when a newer one is recorded', ['M0', 'M00'], { hasUnrecordedInbound: () => false }, ['M0', 'M00']],
+  ])('reads the chat up to %s when it is overtaken', async (_what, messageIds, overrides, upTo) => {
+    const readUpTo = jest.fn();
+    const clearUnread = jest.fn();
+    const host = makeHost({
+      getSocket: () => ({ readMessages: jest.fn().mockResolvedValue(undefined) }) as unknown as WASocket,
+      hasUnrecordedInbound: () => true,
+      readUpTo,
+      clearUnread,
+      ...overrides,
     });
-
-    it('is what was counted when the read went out, not what came meanwhile', async () => {
-      let count = 5;
-      const getSocket = () => ({ readMessages: jest.fn(() => Promise.resolve((count = 6))) }) as unknown as WASocket;
-      const { covered } = await lowered(undefined, { getSocket, unreadRecorded: () => ({ count, upTo: 9 }) });
-      expect(covered).toEqual([['628123@c.us', { count: 5, upTo: 9 }]]);
-    });
-
-    it('is the messages it names when the newest is not among them', async () => {
-      expect(await lowered(['M0', 'M00'], { hasUnrecordedInbound: () => false })).toEqual({
-        covered: [],
-        named: [['628123@c.us', ['M0', 'M00']]],
-      });
-    });
+    await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us', messageIds)).resolves.toBe(true);
+    expect(readUpTo.mock.calls).toEqual([['628123@c.us', upTo]]);
+    expect(clearUnread).not.toHaveBeenCalled();
   });
 
   // A channel's posts are addressed to nobody, so the stored lookup, which asks for messages to the account, finds none.

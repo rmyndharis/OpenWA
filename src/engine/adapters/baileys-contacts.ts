@@ -27,7 +27,7 @@ import {
 import { storedKeyInChat, storedKeyInChatPersisted } from './baileys-message-mapper';
 import { wmexRefusalCode } from './baileys-channels';
 import { mapServerRefusal, refusedStatusCode } from './baileys-groups';
-import type { CoveredUnread, OwnChatWriteField } from './baileys-session-store';
+import type { OwnChatWriteField } from './baileys-session-store';
 
 /**
  * Contacts/profile/chats-domain operations extracted from BaileysAdapter. The adapter keeps the
@@ -66,20 +66,16 @@ export interface BaileysContactsHost {
    * the newest it has received once recorded. Baileys has counted it as unread by then, so no read has named it.
    */
   hasUnrecordedInbound?(chatId: string): boolean;
-  /** What a read of the newest message recorded covers of those counted unread. */
-  unreadRecorded?(chatId: string): CoveredUnread;
   /** Whether the chat carries an unread mark set by hand (a negative unread count). */
   isMarkedUnread(chatId: string): boolean;
   /** Set the chat's counts of unread messages back to zero, or with `marks` the marks set by hand, never both. */
   clearUnread(chatId: string, marks?: boolean): void;
-  /** Take the messages a read named off the chat's count, which leaves its newest one unread. */
-  readNamed?(chatId: string, ids: string[]): void;
-  /** Take what a read or a clear of the whole chat covered off its count, for the messages that came meanwhile. */
-  readCovered?(chatId: string, covered: CoveredUnread): void;
+  /** The chat was read or cleared up to the newest of the messages `ids`: leave the count of what came after it. */
+  readUpTo?(chatId: string, ids: string[]): void;
   /** The write marking the chat unread, keyed to `jid`, was confirmed: its echo can wait in Baileys' event buffer. */
   listMarkedUnread?(jid: string): void;
-  /** List the chat unread again after a zero that a message the read did not name had been counted under. */
-  keepUnread?(chatId: string): void;
+  /** List the chat unread again after a zero that a message newer than those `read` had been counted under. */
+  keepUnread?(chatId: string, read?: string[]): void;
   /**
    * The write undoing an unread mark was confirmed while Baileys' event buffer holds the replay of that write, so its
    * zero reaches the session after the read has returned. `jid` is the id the write was keyed to.
@@ -524,8 +520,7 @@ export class BaileysContacts {
       if (this.host.newestInboundId?.(chatId) !== newest || processing()) this.host.keepUnread?.(chatId);
       return true;
     }
-    // What the read covers of the messages counted: with the newest recorded all of those, else the ones it names.
-    const covered = this.coversNewest(chatId, keys, messageIds) ? this.host.unreadRecorded?.(chatId) : undefined;
+    const named = keys.flatMap(key => (key.fromMe || !key.id ? [] : [key.id]));
     // readMessages reaches fetchPrivacySettings, which destructures the query result and throws a
     // raw TypeError on an unanswered one — no Boom, so nothing downstream can classify it. Marking
     // a chat read is idempotent, so bounding it is safe: a repeat costs nothing.
@@ -535,12 +530,8 @@ export class BaileysContacts {
     // badge was back on the next reload. The count is this session's own bookkeeping and is reset here.
     // Only a mark set by hand lives in the account's app state and costs a second round trip to undo.
     if (this.overtaken(chatId, keys, messageIds)) {
-      if (covered) this.host.readCovered?.(chatId, covered);
-      else
-        this.host.readNamed?.(
-          chatId,
-          keys.flatMap(key => (key.fromMe || !key.id ? [] : [key.id])),
-        );
+      // Read up to what it names, as the newest message alone stands for the whole chat: what came after that is left.
+      this.host.readUpTo?.(chatId, named);
       return true;
     }
     const marked = this.host.isMarkedUnread(chatId);
@@ -551,7 +542,7 @@ export class BaileysContacts {
     if (await this.undoUnreadMark(socket, chatId, newestStored)) this.host.clearUnread(chatId, true);
     // Baileys replays the write as a chat update with a count of zero, which also lands on a message that
     // arrived meanwhile: the chat is listed unread again for it.
-    if (this.overtaken(chatId, keys, messageIds)) this.host.keepUnread?.(chatId);
+    if (this.overtaken(chatId, keys, messageIds)) this.host.keepUnread?.(chatId, named);
     return true;
   }
 
@@ -857,8 +848,7 @@ export class BaileysContacts {
   async clearChatMessages(chatId: string, stored?: StoredChatMessageLookup): Promise<boolean> {
     this.host.ensureReady();
     const socket = this.sock();
-    const newest = this.host.lastInboundMessage(chatId)?.key.id;
-    const cleared = this.host.unreadRecorded?.(chatId);
+    const newest = this.host.newestInboundId?.(chatId);
     const range = await this.chatWriteRange(socket, chatId, stored);
     if (!range) {
       return false; // the clear removes messages up to the one it is keyed to; never guess one
@@ -870,10 +860,10 @@ export class BaileysContacts {
       'the chat clear',
     );
     // Nothing cleared is left to read, and WhatsApp Web marks the chat seen too. A message that came since was not in it.
-    if (this.host.lastInboundMessage(chatId)?.key.id === newest && !this.host.hasUnrecordedInbound?.(chatId)) {
+    if (this.host.newestInboundId?.(chatId) === newest && !this.host.hasUnrecordedInbound?.(chatId)) {
       this.host.clearUnread(chatId, false);
-    } else if (cleared) {
-      this.host.readCovered?.(chatId, cleared);
+    } else if (newest) {
+      this.host.readUpTo?.(chatId, [newest]);
     }
     return true;
   }

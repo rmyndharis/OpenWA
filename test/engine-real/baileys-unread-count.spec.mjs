@@ -130,6 +130,42 @@ for (const { what, chat, from, receipt } of CHATS) {
   });
 }
 
+test('a message is counted by itself, whatever the library counts for its flush', async t => {
+  const session = await startSocketSession(t);
+  const receipts = () => session.written.filter(xml => /^<ack .*class='receipt'/.test(xml)).length;
+  const read = readOnPhone(['M1'], { from: PHONE, recipient: PEER });
+  session.sock.ev.buffer();
+  for (const id of ['M1', 'M2']) {
+    session.inject(messageNode({ from: PEER, id, offline: '0' }, { conversation: id }));
+  }
+  // The library takes one off the count of the flush for each receipt, the second of the same message included.
+  for (let i = 0; i < 2; i++) session.inject({ ...read, attrs: { ...read.attrs, offline: '0' } });
+  await until(() => receipts() > 1, 'both receipts');
+  session.sock.ev.flush();
+  await lists(session, CHAT, 1);
+
+  // A live message makes the library hand over what it holds of the backlog, and tell how many they were after that.
+  session.sock.ev.buffer();
+  session.inject(messageNode({ from: PEER, id: 'M3', offline: '0' }, { conversation: 'M3' }));
+  session.inject(messageNode({ from: PEER, id: 'M4' }, { conversation: 'M4' }));
+  await until(() => session.written.filter(xml => /^<receipt .*id='M4'/.test(xml)).length, 'the live message');
+  session.sock.ev.flush();
+  await lists(session, CHAT, 3);
+  session.inject(readOnPhone(['M2', 'M3'], { from: PHONE, recipient: PEER }));
+  await lists(session, CHAT, 1);
+});
+
+test('a message read on the phone before it could be decrypted is not unread when it comes again', async t => {
+  const session = await startSocketSession(t);
+  session.inject(messageNode({ from: PEER, id: 'M1' }, { conversation: 'M1' }));
+  await lists(session, CHAT, 1);
+  session.inject(readOnPhone(['M1', 'M2'], { from: PHONE, recipient: PEER }));
+  await lists(session, CHAT, 0);
+  session.inject(messageNode({ from: PEER, id: 'M2' }, { conversation: 'M2' }));
+  session.inject(messageNode({ from: PEER, id: 'M3' }, { conversation: 'M3' }));
+  await lists(session, CHAT, 1);
+});
+
 test('a status viewed on the phone reads no chat of its author', async t => {
   const session = await startSocketSession(t);
   session.inject(messageNode({ from: PEER, id: 'M1' }, { conversation: 'M1' }));

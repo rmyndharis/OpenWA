@@ -161,15 +161,10 @@ export interface BaileysEventsHost {
   recordMessage(msg: WAMessage, type?: MessageType, order?: number, withhold?: boolean): void;
   /** Reserve a message's place in the observed order on arrival, ahead of any limiter, store or media wait. */
   nextMessageOrder?(): number;
-  /** Note a message the chat received ahead of that, and whether it counts as unread. Answers whether it is new. */
-  noteInbound?: BaileysSessionStore['noteInbound'];
-  /**
-   * Another device of the account read message `messageId` of the chat, or played it, while the ones `received` tells
-   * are still being processed (see BaileysEvents.receivedInFlight): the chat's unread count goes down.
-   */
+  /** Count the messages of one flush that their chats have to read, before anything else is done with them. */
+  placeInbound?: BaileysSessionStore['placeInbound'];
+  /** Another device of the account read a message the chat received, or played it: what came after it is unread. */
   readElsewhere?: BaileysSessionStore['readElsewhere'];
-  /** Count a message the chat received that Baileys counts for no chat. */
-  countUnread?(message: WAMessage): void;
   /** Apply a message edit to the chat preview, when `accept` (if given) accepts the key the preview holds. */
   recordMessageEdit(
     chatId: string,

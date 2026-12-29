@@ -255,237 +255,306 @@ describe('the unread count and mark of one record after a restart', () => {
   });
 });
 
-describe('the unread count of messages that come one at a time', () => {
-  const message = (id: string, unreadCount = 1): Partial<Chat> => ({
-    unreadCount,
-    messages: [{ message: { key: { remoteJid: PHONE, fromMe: false, id } } }],
+const AT = 1_700_000_000;
+type Flush = { chat?: string; at?: number; told?: number; read?: string[]; empty?: string[]; first?: boolean };
+/**
+ * The messages of one flush as Baileys hands them over: the chat update with its own count of them (`told`), then the
+ * messages, or those `first`. Of a message `read` in the same flush it leaves the status, and one that could not be
+ * decrypted, or can be opened on the phone alone, comes `empty`.
+ */
+const deliver = (store: BaileysSessionStore, ids: string[], flush: Flush = {}): void => {
+  const { chat = PHONE, at = 0, told = ids.length, read = [], empty = [], first = false } = flush;
+  const messages = ids.map((id): WAMessage => ({
+    key: { remoteJid: chat, fromMe: false, id },
+    messageTimestamp: AT + at,
+  }));
+  const update = { id: chat, conversationTimestamp: AT + at, messages: [{ message: messages.at(-1) }] };
+  const tell = (): void => store.upsertChats([{ ...update, ...(told ? { unreadCount: told } : {}) }]);
+  if (!first) tell();
+  store.placeInbound(
+    messages.map(message => {
+      const id = message.key.id!;
+      return { message, counts: !empty.includes(id), isRead: read.includes(id) };
+    }),
+    false,
+  );
+  if (first) tell();
+  for (const message of messages) if (!empty.includes(message.key.id!)) store.recordMessage(message, 'text');
+};
+
+describe('the messages a chat has to read', () => {
+  it.each([
+    ['as many as there are', 3],
+    // One taken off for each of two receipts of a message read before.
+    ['fewer', 1],
+    ['none', 0],
+    // A pin, or a message delivered again on another socket.
+    ['more', 5],
+  ])('are counted as they come where Baileys tells of %s', (_what, told) => {
+    const store = new BaileysSessionStore();
+    deliver(store, ['M1']);
+    deliver(store, ['M2', 'M3', 'M4'], { told });
+    expect(cellOf(store)).toBe('u=4 mc=F');
   });
 
-  it('adds up, and starts again from a read', () => {
+  it('are counted once where they come ahead of the chat update that tells of them', () => {
     const store = new BaileysSessionStore();
-    for (const id of ['M1', 'M2', 'M3']) upsert(store, message(id));
-    expect(cellOf(store)).toBe('u=3 mc=F');
-    upsert(store, { unreadCount: 0 });
-    upsert(store, message('M4'));
+    deliver(store, ['M1'], { first: true });
     expect(cellOf(store)).toBe('u=1 mc=F');
+    deliver(store, ['M2', 'M3'], { first: true });
+    expect(cellOf(store)).toBe('u=3 mc=F');
   });
 
-  it('is not raised by the last message delivered again, read or not', () => {
+  it('are counted where some came before the chat had a record, and its update tells of them with later ones', () => {
     const store = new BaileysSessionStore();
-    upsert(store, message('M1'));
-    upsert(store, message('M2'));
-    upsert(store, message('M2'));
-    expect(cellOf(store)).toBe('u=2 mc=F');
+    const early: WAMessage = { key: { remoteJid: PHONE, fromMe: false, id: 'M1' }, messageTimestamp: AT };
+    store.placeInbound([{ message: early, counts: true, isRead: false }], false);
+    deliver(store, ['M2', 'M3'], { told: 3 });
+    expect(cellOf(store)).toBe('u=3 mc=F');
+  });
+
+  it('are counted once however often they are delivered, read or not', () => {
+    const store = new BaileysSessionStore();
+    deliver(store, ['M1', 'M2', 'M3']);
+    deliver(store, ['M1', 'M3', 'M4'], { told: 3 });
+    deliver(store, ['M4'], { told: 0 });
+    expect(cellOf(store)).toBe('u=4 mc=F');
     store.clearUnread(PHONE);
-    upsert(store, message('M2'));
+    deliver(store, ['M2', 'M4'], { told: 2 });
     expect(cellOf(store)).toBe('u=0 mc=F');
   });
 
-  // One that could not be read is told without a count, and one scheduled before the link comes in the history sealed.
-  it('is raised by a message the chat was told of before, but not as one to read', () => {
+  it('leave out one that came without its content until it comes with it, unless it was read by then', () => {
     const store = new BaileysSessionStore();
-    upsert(store, { messages: message('M1').messages });
-    upsert(store, message('M1'));
+    deliver(store, ['M1', 'E1', 'E2'], { told: 1, empty: ['E1', 'E2'] });
+    store.readElsewhere(PHONE, 'E2');
     expect(cellOf(store)).toBe('u=1 mc=F');
-    store.upsertChats([{ id: LID, messages: message('S1').messages }], true);
-    upsert(store, message('S1'), LID);
-    expect(cellOf(store, LID)).toBe('u=1 mc=F');
+    deliver(store, ['E1']);
+    expect(cellOf(store)).toBe('u=2 mc=F');
+    // The receipt says that the chat was read up to it.
+    deliver(store, ['E2']);
+    expect(cellOf(store)).toBe('u=0 mc=F');
   });
 
-  it('stays that of the last flush in the chat of statuses, which are viewed one by one and expire unread', () => {
+  it('count one the phone hands over once, and list its chat', () => {
+    const store = new BaileysSessionStore();
+    const handOver = (id: string): void => {
+      const message: WAMessage = { key: { remoteJid: PHONE, fromMe: false, id }, messageTimestamp: AT };
+      store.placeInbound([{ message, counts: true, isRead: false }], true);
+    };
+    handOver('AD');
+    expect(cellOf(store)).toBe('u=1 mc=F');
+    expect(store.listChats()).toEqual([expect.objectContaining({ unreadCount: 1, timestamp: AT })]);
+    deliver(store, ['M1']);
+    handOver('M1');
+    deliver(store, ['AD']);
+    expect(cellOf(store)).toBe('u=2 mc=F');
+  });
+
+  it('leave out those the account sent', () => {
+    const store = new BaileysSessionStore();
+    deliver(store, ['M1']);
+    const own: WAMessage = { key: { remoteJid: PHONE, fromMe: true, id: 'O1' }, messageTimestamp: AT + 1 };
+    store.placeInbound([{ message: own, counts: true, isRead: false }], false);
+    expect(cellOf(store)).toBe('u=1 mc=F');
+  });
+
+  // One scheduled before the link comes in the history sealed.
+  it('count one the history told of, but not as one to read', () => {
+    const store = new BaileysSessionStore();
+    const sealed = { key: { remoteJid: PHONE, fromMe: false, id: 'S1' } };
+    const message = { ...sealed, message: { conditionalRevealMessage: {} } } as WAMessage;
+    store.upsertChats([{ id: PHONE, unreadCount: 2, messages: [{ message }] }], true);
+    deliver(store, ['S1']);
+    expect(cellOf(store)).toBe('u=3 mc=F');
+  });
+
+  it('are counted once where the history chunk that tells of them comes with them, or just before', () => {
+    const store = new BaileysSessionStore();
+    const [m3, m4] = ['M3', 'M4'].map((id): WAMessage => ({ key: { remoteJid: PHONE, fromMe: false, id } }));
+    store.upsertChats([{ id: PHONE, unreadCount: 4, messages: [{ message: m4 }] }], true);
+    store.placeInbound(
+      [m3, m4].map(message => ({ message, counts: true, isRead: false })),
+      false,
+    );
+    expect(cellOf(store)).toBe('u=4 mc=F');
+    store.readElsewhere(PHONE, 'M3');
+    expect(cellOf(store)).toBe('u=1 mc=F');
+
+    // The newest of a chunk can be delivered as well, and is told of again then.
+    store.upsertChats([{ id: LID, unreadCount: 2, messages: [{ message: { key: { ...m4.key, id: 'L2' } } }] }], true);
+    deliver(store, ['L2'], { chat: LID });
+    expect(cellOf(store, LID)).toBe('u=2 mc=F');
+  });
+
+  it('are those of the last flush in the chat of statuses, which are viewed one by one and expire unread', () => {
     const store = new BaileysSessionStore();
     for (const count of [1, 2, 1]) upsert(store, { unreadCount: count }, 'status@broadcast');
     expect(cellOf(store, 'status@broadcast')).toBe('u=1 mc=F');
   });
 
-  it('is that of the history chunk where one tells it', () => {
+  it('are those a history chunk tells of, and the ones that come after it', () => {
     const store = new BaileysSessionStore();
-    upsert(store, message('M1'));
-    store.upsertChats([{ id: PHONE, ...message('M1', 5) }], true);
+    deliver(store, ['M1']);
+    store.upsertChats([{ id: PHONE, unreadCount: 5 }], true);
     expect(cellOf(store)).toBe('u=5 mc=F');
-    upsert(store, message('M2'));
+    deliver(store, ['M2']);
     expect(cellOf(store)).toBe('u=6 mc=F');
+    store.readElsewhere(PHONE, 'M1');
+    expect(cellOf(store)).toBe('u=1 mc=F');
+  });
+
+  it('are the newest of those a history chunk counts, where they came before it', () => {
+    const store = new BaileysSessionStore();
+    deliver(store, ['M1', 'M2', 'M3', 'M4']);
+    store.upsertChats([{ id: PHONE, unreadCount: 6 }], true);
+    store.readElsewhere(PHONE, 'M1');
+    expect(cellOf(store)).toBe('u=3 mc=F');
+    // The account's phone had read more when it made the chunk.
+    store.upsertChats([{ id: PHONE, unreadCount: 2 }], true);
+    store.readElsewhere(PHONE, 'M3');
+    expect(cellOf(store)).toBe('u=1 mc=F');
   });
 });
 
-describe('the unread count of a chat read on another device of the account', () => {
-  const AT = 1_700_000_000;
-  const receive = (store: BaileysSessionStore, id: string, at: number, chat = PHONE): void => {
-    const message: WAMessage = { key: { remoteJid: chat, fromMe: false, id }, messageTimestamp: AT + at };
-    upsert(store, { unreadCount: 1, conversationTimestamp: AT + at, messages: [{ message }] }, chat);
-    store.noteInbound(id, true);
-    store.recordMessage(message, 'text');
-  };
-  const holding = (...ids: string[]): BaileysSessionStore => {
+describe('a chat read up to a message', () => {
+  const READERS: Array<[string, (store: BaileysSessionStore, id: string, chat?: string) => void]> = [
+    ['the session', (store, id, chat = PHONE) => store.readUpTo(chat, [id])],
+    ['another device of the account', (store, id, chat = PHONE) => store.readElsewhere(chat, id)],
+  ];
+  const twins = (): BaileysSessionStore => {
     const store = new BaileysSessionStore();
-    ids.forEach((id, at) => receive(store, id, at));
+    store.addLidMappings([{ lid: LID, pn: PHONE }]);
     return store;
   };
+  const cells = (store: BaileysSessionStore): Cell[] => [cellOf(store, LID), cellOf(store)];
 
-  it('goes down by each message read, and to zero for the newest', () => {
-    const store = holding('M1', 'M2', 'M3', 'M4');
-    store.readElsewhere(PHONE, 'M1', () => []);
-    expect(cellOf(store)).toBe('u=3 mc=F');
-    store.readElsewhere(PHONE, 'M4', () => []);
-    expect(cellOf(store)).toBe('u=0 mc=F');
-    store.readElsewhere(PHONE, 'M2', () => []);
-    expect(cellOf(store)).toBe('u=0 mc=F');
-  });
-
-  it('keeps a message that is still being processed, and lowers for one of those read already', () => {
-    const store = holding('M1');
-    upsert(store, { unreadCount: 1, conversationTimestamp: AT + 1 }); // M2, counted and not recorded yet
-    const inFlight = [{ chatJid: PHONE, id: 'M2', timestamp: AT + 1, order: 2 }];
-    store.readElsewhere(PHONE, 'M1', () => inFlight);
-    expect(cellOf(store)).toBe('u=1 mc=F');
-    store.readElsewhere(PHONE, 'M2', () => inFlight);
-    expect(cellOf(store)).toBe('u=0 mc=F');
-  });
-
-  it('reads the chat with the newest of those still being processed, played or read', () => {
-    for (const played of [false, true]) {
-      const store = holding('M1');
-      upsert(store, { unreadCount: 2, conversationTimestamp: AT + 2 }); // M2 and M3
-      const inFlight = [3, 2].map(n => ({ chatJid: PHONE, id: `M${n}`, timestamp: AT + n - 1, order: n }));
-      store.readElsewhere(PHONE, 'M2', () => inFlight, played);
-      expect(cellOf(store)).toBe(played ? 'u=3 mc=F' : 'u=2 mc=F');
-      store.readElsewhere(PHONE, 'M3', () => inFlight, played);
+  describe.each(READERS)('by %s', (_who, read) => {
+    it('holds what came after it, whatever is read again', () => {
+      const store = new BaileysSessionStore();
+      deliver(store, ['M1', 'M2', 'M3', 'M4', 'M5']);
+      read(store, 'M2');
+      expect(cellOf(store)).toBe('u=3 mc=F');
+      for (const id of ['M2', 'M1']) read(store, id);
+      expect(cellOf(store)).toBe('u=3 mc=F');
+      read(store, 'M5');
       expect(cellOf(store)).toBe('u=0 mc=F');
-    }
+      deliver(store, ['M6', 'M7']);
+      for (const id of ['M5', 'M3', 'M1']) read(store, id);
+      expect(cellOf(store)).toBe('u=2 mc=F');
+      read(store, 'M6');
+      expect(cellOf(store)).toBe('u=1 mc=F');
+    });
+
+    it.each([
+      ['a read of the whole chat', (store: BaileysSessionStore) => store.clearUnread(PHONE)],
+      ['the undo of a mark', (store: BaileysSessionStore) => upsert(store, { unreadCount: 0 })],
+      ['a mark set by hand', (store: BaileysSessionStore) => upsert(store, { unreadCount: -1 })],
+      ['its deletion', (store: BaileysSessionStore) => store.removeChats([PHONE])],
+    ])('holds what came after %s when an older message is read', (_what, happen) => {
+      const store = new BaileysSessionStore();
+      deliver(store, ['M1', 'M2', 'M3']);
+      happen(store);
+      deliver(store, ['M4', 'M5'], { at: 5 });
+      for (const id of ['M1', 'M3']) read(store, id);
+      expect(cellOf(store)).toMatch(/^u=2 /);
+    });
+
+    it('is no chat of another message', () => {
+      const store = new BaileysSessionStore();
+      deliver(store, ['M1', 'M2']);
+      deliver(store, ['X1', 'X2'], { chat: '1@g.us' });
+      read(store, 'X1');
+      expect(cellOf(store)).toBe('u=2 mc=F');
+    });
+
+    it('holds what came since the start for the newest stored message', () => {
+      const store = new BaileysSessionStore();
+      store.seedStoredPreviews([
+        { chatId: '628111@c.us', id: 'OLD', fromMe: false, timestamp: AT, body: '', type: 'text' },
+      ]);
+      store.seedUnread([{ chatId: PHONE, unreadCount: 3 }]);
+      deliver(store, ['M1', 'M2'], { at: 1 });
+      expect(cellOf(store)).toBe('u=5 mc=F');
+      read(store, 'OLD');
+      expect(cellOf(store)).toBe('u=2 mc=F');
+    });
+
+    it('counts under the spelling each message came under', () => {
+      const store = twins();
+      deliver(store, ['L1', 'L2'], { chat: LID });
+      deliver(store, ['P1', 'P2'], { at: 1 });
+      read(store, 'L1');
+      read(store, 'P1', LID);
+      expect(cells(store)).toEqual(['u=1 mc=F', 'u=1 mc=F']);
+      // The newest message of the chat reads it whole.
+      read(store, 'P2', LID);
+      expect(cells(store)).toEqual(['u=0 mc=F', 'u=0 mc=F']);
+    });
+
+    it('leaves a message of the same second under the other spelling, as it may have come later', () => {
+      const store = twins();
+      deliver(store, ['P1']);
+      deliver(store, ['L1'], { chat: LID });
+      read(store, 'P1');
+      expect(cells(store)).toEqual(['u=1 mc=F', 'u=0 mc=F']);
+    });
   });
 
-  it('goes down for a voice note played there only where it is the newest: it was read there before', () => {
-    const store = holding('V1', 'V2');
-    store.readElsewhere(PHONE, 'V1', () => [], true);
-    expect(cellOf(store)).toBe('u=2 mc=F');
-    store.readElsewhere(PHONE, 'V2', () => [], true);
+  // How many of the messages from before the start are unread is known, and not which.
+  it('takes one off for each older message another device names, once, and none for one the session names', () => {
+    const store = new BaileysSessionStore();
+    store.seedUnread([{ chatId: PHONE, unreadCount: 3 }]);
+    store.readUpTo(PHONE, ['O1', 'O2']);
+    expect(cellOf(store)).toBe('u=3 mc=F');
+    for (const id of ['O1', 'O2', 'O1']) store.readElsewhere(PHONE, id);
+    expect(cellOf(store)).toBe('u=1 mc=F');
+    // A voice note played there was read before, in a receipt of its own.
+    store.readElsewhere(PHONE, 'V1', true);
+    expect(cellOf(store)).toBe('u=1 mc=F');
+  });
+
+  it('keeps a mark set by hand beneath the messages, which goes with the last of them where another device read it', () => {
+    const marked = (): BaileysSessionStore => {
+      const store = new BaileysSessionStore();
+      upsert(store, { unreadCount: -1 });
+      store.readElsewhere(PHONE, 'M0');
+      expect(cellOf(store)).toBe('u=-1 mc=F');
+      deliver(store, ['M1', 'M2']);
+      return store;
+    };
+    const [here, there] = [marked(), marked()];
+    here.readUpTo(PHONE, ['M1']);
+    there.readElsewhere(PHONE, 'M1');
+    expect([cellOf(here), cellOf(there)]).toEqual(['u=1 mc=T', 'u=1 mc=T']);
+    here.readUpTo(PHONE, ['M2']);
+    there.readElsewhere(PHONE, 'M2');
+    expect([cellOf(here), cellOf(there)]).toEqual(['u=-1 mc=F', 'u=0 mc=F']);
+  });
+
+  it('holds what came after a message read in the flush it came in', () => {
+    const store = new BaileysSessionStore();
+    deliver(store, ['M1']);
+    deliver(store, ['M2', 'M3', 'M4'], { told: 1, read: ['M2', 'M3'] });
+    expect(cellOf(store)).toBe('u=1 mc=F');
+    deliver(store, ['M5'], { told: 0, read: ['M5'] });
     expect(cellOf(store)).toBe('u=0 mc=F');
   });
 
-  it('takes the mark beneath the count with the last message read, and leaves a mark alone', () => {
-    const store = new BaileysSessionStore();
-    upsert(store, { unreadCount: -1 });
-    store.readElsewhere(PHONE, 'M0', () => []);
-    expect(cellOf(store)).toBe('u=-1 mc=F');
-    receive(store, 'M1', 0);
-    receive(store, 'M2', 1);
-    store.readElsewhere(PHONE, 'M1', () => []);
-    expect(cellOf(store)).toBe('u=1 mc=T');
-    store.readElsewhere(PHONE, 'M2', () => []);
-    expect(cellOf(store)).toBe('u=0 mc=F');
-  });
-
-  it('is found under the other spelling of the chat, on the record that holds it', () => {
-    const store = new BaileysSessionStore();
-    store.addLidMappings([{ lid: LID, pn: PHONE }]);
-    upsert(store, { unreadCount: 0 });
-    receive(store, 'M1', 0, LID);
-    receive(store, 'M2', 1, LID);
-    store.readElsewhere(PHONE, 'M1', () => []);
-    expect([cellOf(store), cellOf(store, LID)]).toEqual(['u=0 mc=F', 'u=1 mc=F']);
-    store.readElsewhere(PHONE, 'M2', () => []);
-    expect([cellOf(store), cellOf(store, LID)]).toEqual(['u=0 mc=F', 'u=0 mc=F']);
-  });
-
-  it('goes down on one record alone for one message of a chat counted under both spellings', () => {
-    const store = new BaileysSessionStore();
-    store.addLidMappings([{ lid: LID, pn: PHONE }]);
-    receive(store, 'M1', 0);
-    receive(store, 'M2', 1, LID);
-    store.readElsewhere(LID, 'M1', () => []);
-    expect([cellOf(store), cellOf(store, LID)].sort()).toEqual(['u=0 mc=F', 'u=1 mc=F']);
-    store.readElsewhere(LID, 'M2', () => []);
-    expect([cellOf(store), cellOf(store, LID)]).toEqual(['u=0 mc=F', 'u=0 mc=F']);
-  });
-});
-
-describe('the unread count of a chat the session read a part of', () => {
-  const AT = 1_700_000_000;
-  const messages = (store: BaileysSessionStore, count: number, at: number, chat = PHONE): void =>
-    upsert(store, { unreadCount: count, conversationTimestamp: AT + at }, chat);
-  /** Messages the chat receives, as the events hand them over: counted by Baileys, noted, and recorded in their place. */
-  const arrive = (store: BaileysSessionStore, ...ids: string[]): void => {
-    messages(store, ids.length, 0);
-    for (const id of ids) {
-      store.noteInbound(id, true);
-      store.recordMessage({ key: { remoteJid: PHONE, id, fromMe: false }, messageTimestamp: AT }, 'text');
-    }
-  };
-
-  it('goes down by the messages read, and keeps one for the newest, with the mark beneath it', () => {
-    const store = new BaileysSessionStore();
-    upsert(store, { unreadCount: -1 });
-    arrive(store, 'M1', 'M2', 'M3', 'M4', 'M5');
-    store.readNamed(PHONE, ['M1', 'M2', 'M3']);
-    expect(cellOf(store)).toBe('u=2 mc=T');
-    store.readNamed(PHONE, ['M4', 'M5']);
-    expect(cellOf(store)).toBe('u=1 mc=T');
-  });
-
-  it('goes down on the older of two spellings first', () => {
-    const store = new BaileysSessionStore();
-    store.addLidMappings([{ lid: LID, pn: PHONE }]);
-    messages(store, 2, 0);
-    messages(store, 2, 1, LID);
-    store.readNamed(PHONE, ['A', 'B', 'C']);
-    expect([cellOf(store), cellOf(store, LID)]).toEqual(['u=0 mc=F', 'u=1 mc=F']);
-  });
-
-  it('covers the messages recorded, not those still being processed', () => {
-    const store = new BaileysSessionStore();
-    messages(store, 4, 3);
-    const inFlight = [{ chatJid: PHONE, id: 'M4', timestamp: AT + 3, order: 4 }];
-    expect(store.unreadRecorded(PHONE, inFlight).count).toBe(3);
-    expect(store.unreadRecorded(PHONE, []).count).toBe(4);
-  });
-
-  it('takes a message off once, whoever names it again', () => {
-    const store = new BaileysSessionStore();
-    arrive(store, 'M1', 'M2', 'M3', 'M4', 'M5');
-    store.readNamed(PHONE, ['M1', 'M2']);
-    store.readNamed(PHONE, ['M1', 'M2']);
-    store.readElsewhere(PHONE, 'M2', () => []);
-    expect(cellOf(store)).toBe('u=3 mc=F');
-    store.readElsewhere(PHONE, 'M3', () => []);
-    store.readNamed(PHONE, ['M3']);
-    expect(cellOf(store)).toBe('u=2 mc=F');
-  });
-
-  it.each([
-    ['the session', (store: BaileysSessionStore) => store.clearUnread(PHONE)],
-    ['another device', (store: BaileysSessionStore) => store.readElsewhere(PHONE, 'M3', () => [])],
-    ['the undo of a mark', (store: BaileysSessionStore) => upsert(store, { unreadCount: 0 })],
-  ])('leaves what came after a read of the whole chat by %s to a read that names what came before it', (_who, read) => {
-    const store = new BaileysSessionStore();
-    arrive(store, 'M1', 'M2', 'M3');
-    read(store);
-    arrive(store, 'M4', 'M5', 'M6');
-    // Neither what this process saw before the read, nor what came before this process.
-    store.readNamed(PHONE, ['M1', 'M2', 'M3', 'M0']);
-    for (const id of ['M1', 'M2', 'M00']) store.readElsewhere(PHONE, id, () => []);
-    expect(cellOf(store)).toBe('u=3 mc=F');
-    store.readElsewhere(PHONE, 'M4', () => []);
-    expect(cellOf(store)).toBe('u=2 mc=F');
-  });
-
-  it('takes what a read of the whole chat covered off once, also when it is sent twice', () => {
-    const store = new BaileysSessionStore();
-    arrive(store, 'M1', 'M2', 'M3');
-    const covered = store.unreadRecorded(PHONE, []);
-    arrive(store, 'M4', 'M5');
-    store.readCovered(PHONE, covered);
-    store.readCovered(PHONE, covered);
-    store.readNamed(PHONE, ['M1']);
-    expect(cellOf(store)).toBe('u=2 mc=F');
-  });
-
-  it('has nothing to take off for what a chat received that is no message to read, or read by then', () => {
-    const store = new BaileysSessionStore();
-    arrive(store, 'M1', 'M2', 'M3');
-    expect(store.noteInbound('REACTION', false)).toBe(true);
-    expect(store.noteInbound('REACTION', true)).toBe(false);
-    store.readNamed(PHONE, ['REACTION']);
-    expect(cellOf(store)).toBe('u=3 mc=F');
+  it('is unread again from there on after the replay of its own write wiped the count of what came since', () => {
+    const wiped = (read?: string[]): Cell => {
+      const store = new BaileysSessionStore();
+      deliver(store, ['M1', 'M2']);
+      store.clearUnread(PHONE);
+      deliver(store, ['M3', 'M4'], { at: 1 });
+      upsert(store, { unreadCount: 0 });
+      store.keepUnread(PHONE, read);
+      store.keepUnread(PHONE, read);
+      return cellOf(store);
+    };
+    expect(wiped(['M1', 'M2'])).toBe('u=2 mc=F');
+    // Where the places of the messages read are not known, one is known to have come.
+    expect([wiped(['O1']), wiped()]).toEqual(['u=1 mc=F', 'u=1 mc=F']);
   });
 });
 

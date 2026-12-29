@@ -162,7 +162,14 @@ export function mergeTwinStates(rows: ChatStateValue[]): ChatStateValue | undefi
   return out;
 }
 
-type SessionWrites = { pending: Set<Promise<void>>; seq: number; generation: number };
+type SessionWrites = {
+  pending: Set<Promise<void>>;
+  seq: number;
+  generation: number;
+  /** The unread counts each write not finished took, and how often the session was stopped ({@link flushUnread}). */
+  unread: Set<ReadonlyMap<string, number>>;
+  stops: number;
+};
 
 const SEP = '\u0000'; // a null byte never appears in a session name or JID, so the join cannot collide
 
@@ -397,7 +404,7 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
   private writesOf(sessionId: string): SessionWrites {
     let writes = this.sessionWrites.get(sessionId);
     if (!writes) {
-      writes = { pending: new Set(), seq: 0, generation: 0 };
+      writes = { pending: new Set(), seq: 0, generation: 0, unread: new Set(), stops: 0 };
       this.sessionWrites.set(sessionId, writes);
     }
     return writes;
@@ -916,7 +923,7 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
   private scheduleUnread(delayMs: number): void {
     this.unreadTimer ??= setTimeout(() => {
       // A shutdown closes the database once every session wrote its last counts: nothing can take one noted since.
-      if (!this.repo.manager.connection.isInitialized) return;
+      if (!this.repo.manager.connection.isInitialized) return void (this.unreadTimer = undefined);
       void Promise.all([...this.unread.keys()].map(sessionId => this.flushUnread(sessionId))).then(() => {
         this.unreadTimer = undefined;
         if (this.unread.size) this.scheduleUnread(this.unreadRefused ? UNREAD_RETRY_DELAY_MS : UNREAD_WRITE_DELAY_MS);
@@ -926,43 +933,57 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
   }
 
   async flushUnread(sessionId: string, last = false): Promise<void> {
-    const { generation, pending } = this.writesOf(sessionId);
+    const writes = this.writesOf(sessionId);
+    if (last) writes.stops++;
     const noted = this.unread.get(sessionId);
-    if (noted && !this.clearedUpTo.has(sessionId)) {
+    const held = this.clearedUpTo.has(sessionId);
+    if (noted && (last || !held)) this.unread.delete(sessionId);
+    if (noted && !held) {
       // Taken now, for the chats' write chains: a count noted from here on belongs after what is queued on its chat by
       // then, as after the deletion a new message re-creates it from.
-      this.unread.delete(sessionId);
+      const { generation, stops } = writes;
       const keys = [...noted.keys()].map(chatId => this.key(sessionId, chatId));
-      void this.enqueue(sessionId, keys, () => this.writeUnread(sessionId, noted, generation, last));
+      writes.unread.add(noted);
+      void this.enqueue(sessionId, keys, () =>
+        this.writeUnread(sessionId, noted, generation, last ? undefined : stops).finally(() =>
+          writes.unread.delete(noted),
+        ),
+      );
     }
-    await Promise.allSettled([...pending]);
+    await Promise.allSettled([...writes.pending]);
   }
 
   /**
-   * Writes the counts taken. What the table refuses is noted again, under anything noted since, and goes with the next
-   * write: never to the recovery queue, whose place the messages received meanwhile need. Held back while the rows of
-   * an unlinked account wait to be cleared, which would take the next account's counts with them.
+   * Writes the counts taken. What the table refuses is noted again, but for a chat a later write took, under anything
+   * noted since, and goes with the next write: never to the recovery queue, whose place the messages received meanwhile
+   * need. Not once the session stopped, whose other `stops` this write saw: another node may count by then. Held back
+   * while the rows of an unlinked account wait to be cleared, which would take the next account's counts with them.
    */
   private async writeUnread(
     sessionId: string,
     counts: ReadonlyMap<string, number>,
     generation: number,
-    last: boolean,
+    stops: number | undefined,
   ): Promise<void> {
     if (this.cleared(sessionId, generation)) return;
-    const noteAgain = (): void => {
-      if (!last) this.unread.set(sessionId, new Map([...counts, ...(this.unread.get(sessionId) ?? [])]));
+    const writes = this.writesOf(sessionId);
+    const noteAgain = (): boolean => {
+      if (writes.stops !== stops) return false;
+      const later = [...writes.unread].filter(other => other !== counts);
+      const left = [...counts].filter(([chatId]) => !later.some(other => other.has(chatId)));
+      if (left.length) this.unread.set(sessionId, new Map([...left, ...(this.unread.get(sessionId) ?? [])]));
+      return true;
     };
-    if (this.clearedUpTo.has(sessionId)) return noteAgain();
+    if (this.clearedUpTo.has(sessionId)) return void noteAgain();
     try {
       await this.persistUnread(sessionId, counts);
       this.unreadRefused = false;
     } catch (err) {
       if (this.cleared(sessionId, generation)) return;
       this.unreadRefused = true;
-      noteAgain();
+      const lost = noteAgain() ? '' : ', which are lost with the stop';
       this.logger.warn(
-        `Failed to persist unread counts of ${counts.size} chats${last ? ', which are lost with the stop' : ''}: ` +
+        `Failed to persist unread counts of ${counts.size} chats${lost}: ` +
           (err instanceof Error ? err.message : String(err)),
       );
     }
