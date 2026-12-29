@@ -2134,8 +2134,9 @@ export interface PresenceCapability {
    * The call itself is one-shot. The gateway remembers a successful one for the life of the running
    * engine and re-applies it once each time that connection opens: Baileys announces itself on
    * connect per `markOnlineOnConnect` (`available` by default), which would otherwise replace the
-   * caller's choice on a transient reconnect. Replacing the engine drops the preference: stop,
-   * restart, reconnect recovery, a watchdog recycle, or a takeover by another node.
+   * caller's choice on a transient reconnect, as would the presence it sends for a new push name, after
+   * which it is re-applied too. Replacing the engine drops the preference: stop, restart, reconnect
+   * recovery, a watchdog recycle, or a takeover by another node.
    */
   setOnlinePresence(available: boolean): Promise<void>;
 

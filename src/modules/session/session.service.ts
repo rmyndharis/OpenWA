@@ -2062,9 +2062,9 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
 
   /**
    * Publish the account's own global presence (appear online/offline). A successful call is
-   * remembered for the life of this engine and re-applied once each time the connection opens.
-   * The intent is stored only after the publish succeeds, so a refusal (Baileys has no push name
-   * yet) does not get replayed as if the caller had been told it applied.
+   * remembered for the life of this engine and re-applied once each time the connection opens, and
+   * when the account's push name changes. The intent is stored only after the publish succeeds, so
+   * a failed one does not get replayed as if the caller had been told it applied.
    */
   async setOnlinePresence(id: string, available: boolean): Promise<void> {
     await this.findOne(id);

@@ -723,6 +723,18 @@ test('own presence goes out for an account whose name has not synced', async t =
   assert.equal(session.written.at(-1), "<presence type='unavailable'/>");
 });
 
+test('an account that connects offline stays so when its name changes', async t => {
+  process.env.BAILEYS_MARK_ONLINE_ON_CONNECT = 'false';
+  t.after(() => delete process.env.BAILEYS_MARK_ONLINE_ON_CONNECT);
+  const { sock, written } = await startSocketSession(t);
+  sock.ev.emit('creds.update', { me: { ...sock.authState.creds.me, name: 'Synced Later' } });
+  // The library announces the name in a presence without a type, which WhatsApp takes for `available`.
+  assert.deepEqual(written.slice(-2), [
+    "<presence name='Synced Later'/>",
+    "<presence type='unavailable' name='Synced Later'/>",
+  ]);
+});
+
 for (const [type, kind, id] of [
   ['contact', 'contactAction', '6281111111111@s.whatsapp.net'],
   ['lid_contact', 'lidContactAction', PEER],

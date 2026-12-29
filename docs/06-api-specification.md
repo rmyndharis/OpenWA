@@ -1062,7 +1062,8 @@ engines.
 A successful call is remembered for the life of the running engine and re-applied once each time
 that connection opens, including a Baileys transient reconnect. Baileys announces itself on connect
 (`available` unless `BAILEYS_MARK_ONLINE_ON_CONNECT=false`), which would otherwise replace the
-caller's choice. The preference is dropped whenever the gateway replaces the engine: stop, restart,
+caller's choice, as would a change of the account's push name, after which it is re-applied too. The
+preference is dropped whenever the gateway replaces the engine: stop, restart,
 reconnect recovery, a watchdog recycle, or a takeover by another node. Re-issue it after
 `session.status` reports `ready` again. On Baileys, typing, recording and outbound sends do not
 change global presence.

@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Baileys: a contact deleted from the address book on the phone leaves `GET /api/sessions/:sessionId/contacts` at once.
   It was listed as saved until the gateway started again.
+- Baileys: an account that asked to appear offline stays so when its push name changes, the first sync of the name after
+  a link included. It appeared online until the connection opened again.
 
 ### Dependencies
 
