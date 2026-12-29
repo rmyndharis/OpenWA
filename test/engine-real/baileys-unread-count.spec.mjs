@@ -297,6 +297,33 @@ for (const order of [
   });
 }
 
+test('a message sent in the last second of a deletion is unread, and one the deletion names is not', async t => {
+  const session = await startSocketSession(t);
+  const at = Number(now()) - 60;
+  const receive = async (id, seconds) => {
+    const attrs = { from: PEER, id, offline: '0', t: String(at + seconds) };
+    session.inject(messageNode(attrs, { conversation: id }));
+    await until(() => session.written.some(xml => new RegExp(`^<receipt .*id='${id}'`).test(xml)), `${id} to be taken`);
+  };
+  await receive('M1', 0);
+  await lists(session, CHAT, 1);
+  session.sock.ev.buffer();
+  const messages = [{ key: { remoteJid: PEER, fromMe: false, id: 'M0' }, timestamp: at + 5 }];
+  act(
+    session,
+    ['deleteChat', PEER, '1'],
+    { deleteChatAction: { messageRange: { lastMessageTimestamp: at + 5, messages } } },
+    -40,
+  );
+  await receive('M2', 5);
+  await receive('M3', 6);
+  session.sock.ev.flush();
+  await lists(session, CHAT, 2);
+  await receive('M0', 5);
+  await receive('M4', 7);
+  await lists(session, CHAT, 3);
+});
+
 test('a deletion that is told after a newer message leaves that one alone unread', async t => {
   const session = await startSocketSession(t);
   const at = Number(now()) - 60;
@@ -304,28 +331,154 @@ test('a deletion that is told after a newer message leaves that one alone unread
     session.inject(messageNode({ from: PEER, id, t: String(at + i * 10) }, { conversation: id }));
     await lists(session, CHAT, i + 1);
   }
-  const messages = [{ key: { remoteJid: PEER, fromMe: false, id: 'M1' }, timestamp: at }];
-  act(session, ['deleteChat', PEER, '1'], {
-    deleteChatAction: { messageRange: { lastMessageTimestamp: at, messages } },
-  });
+  // Its range ends in the second of the first, and names no message.
+  act(session, ['deleteChat', PEER, '1'], { deleteChatAction: { messageRange: { lastMessageTimestamp: at } } });
   await lists(session, CHAT, 1);
 });
 
-test('a chat deleted on the phone goes, though a message the deletion covers comes after it in one flush', async t => {
+const pin = { pinInChatMessage: { key: { remoteJid: PEER, fromMe: false, id: 'M1' }, type: 1 } };
+for (const [what, message, own] of [
+  ['a message the deletion covers', { conversation: 'M2' }],
+  ['a pin', pin],
+  ['a message of another device of the account that the deletion names', { conversation: 'M2' }, true],
+]) {
+  test(`a chat deleted on the phone goes, though ${what} comes after it in one flush`, async t => {
+    const session = await startSocketSession(t);
+    const at = Number(now()) - 60;
+    session.inject(messageNode({ from: PEER, id: 'M1', t: String(at) }, { conversation: 'M1' }));
+    await lists(session, CHAT, 1);
+    session.sock.ev.buffer();
+    // The range ends at the newest message the phone itself received: one that a linked device sent can be newer.
+    const messages = [{ key: { remoteJid: PEER, fromMe: !!own, id: 'M2' }, timestamp: at + 5 }];
+    const deleteChatAction = { messageRange: { lastMessageTimestamp: own ? at : at + 5, messages } };
+    act(session, ['deleteChat', PEER, '1'], { deleteChatAction }, -40);
+    const from = own ? { from: PHONE, recipient: PEER } : { from: PEER };
+    session.inject(messageNode({ ...from, id: 'M2', offline: '0', t: String(at + 5) }, message));
+    await until(() => session.written.some(xml => /^<receipt .*id='M2'/.test(xml)), 'the message to be taken');
+    session.sock.ev.flush();
+    await session.settled(async () => (await unread(session, CHAT)) === undefined, 'the chat to go');
+    session.inject(messageNode({ from: PEER, id: 'M3' }, { conversation: 'M3' }));
+    await lists(session, CHAT, 1);
+  });
+}
+
+for (const [whose, own] of [
+  ['a contact', false],
+  ['another device of the account', true],
+]) {
+  test(`a chat used after its deletion stays, while the newer message of ${whose} is still being handled`, async t => {
+    const session = await startSocketSession(t);
+    const at = Number(now()) - 60;
+    const receive = (id, seconds, from = { from: PEER }) => {
+      const attrs = { ...from, id, offline: '0', t: String(at + seconds) };
+      session.inject(messageNode(attrs, { conversation: id }));
+      return until(
+        () => session.written.some(xml => new RegExp(`^<receipt .*id='${id}'`).test(xml)),
+        `${id} to be taken`,
+      );
+    };
+    await receive('M1', 0);
+    await lists(session, CHAT, 1);
+    // As a photo that is still being downloaded, which is recorded when it is in.
+    const { sessionStore } = session.adapter;
+    const record = sessionStore.recordMessage;
+    const waiting = [];
+    sessionStore.recordMessage = (...message) => void waiting.push(message);
+    session.sock.ev.buffer();
+    const deleteChatAction = { messageRange: { lastMessageTimestamp: at + 1 } };
+    act(session, ['deleteChat', PEER, '1'], { deleteChatAction }, -40);
+    await receive('M3', 10, own ? { from: PHONE, recipient: PEER } : undefined);
+    session.sock.ev.flush();
+    await lists(session, CHAT, own ? 0 : 1);
+    await receive('M2', 0);
+    await session.settled(() => waiting.length > 1, 'both messages');
+    assert.equal(await unread(session, CHAT), own ? 0 : 1);
+    sessionStore.recordMessage = record;
+    for (const message of waiting) sessionStore.recordMessage(...message);
+    await receive('M4', 20);
+    await lists(session, CHAT, own ? 1 : 2);
+  });
+}
+
+test('a deletion weighs every message still being handled, and none that it names', async t => {
   const session = await startSocketSession(t);
   const at = Number(now()) - 60;
-  session.inject(messageNode({ from: PEER, id: 'M1', t: String(at) }, { conversation: 'M1' }));
+  const receive = (id, seconds, from = { from: PEER }) => {
+    const attrs = { ...from, id, offline: '0', t: String(at + seconds) };
+    session.inject(messageNode(attrs, { conversation: id }));
+    return until(
+      () => session.written.some(xml => new RegExp(`^<receipt .*id='${id}'`).test(xml)),
+      `${id} to be taken`,
+    );
+  };
+  const { sessionStore } = session.adapter;
+  sessionStore.recordMessage = () => undefined;
+  await receive('M3', 10);
+  await receive('M1', 0);
+  await lists(session, CHAT, 2);
+  const range = { lastMessageTimestamp: at + 1 };
+  act(session, ['deleteChat', PEER, '1'], { deleteChatAction: { messageRange: range } }, -45);
+  await lists(session, CHAT, 1);
+
+  // The range ends at the newest message the phone itself received: one that a linked device sent can be newer.
+  await receive('OWN', 30, { from: PHONE, recipient: PEER });
+  const usedAt = async () => (await session.adapter.getChats()).find(chat => chat.id === CHAT)?.timestamp;
+  await session.settled(async () => (await usedAt()) === at + 30, 'the own message');
+  const messages = [{ key: { remoteJid: PEER, fromMe: true, id: 'OWN' }, timestamp: at + 30 }];
+  const named = { lastMessageTimestamp: at + 10, messages };
+  act(session, ['deleteChat', PEER, '1'], { deleteChatAction: { messageRange: named } }, -20);
+  await session.settled(async () => (await unread(session, CHAT)) === undefined, 'the chat to go');
+});
+
+test('a deletion under one spelling of a contact leaves the newer message of the other in one flush', async t => {
+  const session = await startSocketSession(t);
+  const at = Number(now()) - 60;
+  const lid = '55555555555555@lid';
+  const receive = async (id, seconds, attrs) => {
+    session.inject(messageNode({ id, offline: '0', t: String(at + seconds), ...attrs }, { conversation: id }));
+    await until(() => session.written.some(xml => new RegExp(`^<receipt .*id='${id}'`).test(xml)), `${id} to be taken`);
+  };
+  session.adapter.sessionStore.addLidMappings([{ lid, pn: PEER }]);
+  await receive('M1', 0, { from: PEER });
   await lists(session, CHAT, 1);
   session.sock.ev.buffer();
-  const messages = [{ key: { remoteJid: PEER, fromMe: false, id: 'M2' }, timestamp: at + 5 }];
-  const deleteChatAction = { messageRange: { lastMessageTimestamp: at + 5, messages } };
-  act(session, ['deleteChat', PEER, '1'], { deleteChatAction }, -40);
-  session.inject(messageNode({ from: PEER, id: 'M2', offline: '0', t: String(at + 5) }, { conversation: 'M2' }));
-  await until(() => session.written.some(xml => /^<receipt .*id='M2'/.test(xml)), 'the message to be taken');
+  act(
+    session,
+    ['deleteChat', PEER, '1'],
+    { deleteChatAction: { messageRange: { lastMessageTimestamp: at + 1 } } },
+    -40,
+  );
+  await receive('M2', 10, { from: lid, addressing_mode: 'lid', sender_pn: PEER });
   session.sock.ev.flush();
-  await session.settled(async () => (await unread(session, CHAT)) === undefined, 'the chat to go');
-  session.inject(messageNode({ from: PEER, id: 'M3' }, { conversation: 'M3' }));
+  await lists(session, lid, 1);
+  await receive('M3', 20, { from: lid, addressing_mode: 'lid', sender_pn: PEER });
+  await lists(session, lid, 2);
+});
+
+test('a message of a deleted chat that comes late under the other spelling of the contact is not unread', async t => {
+  const session = await startSocketSession(t);
+  const at = Number(now()) - 60;
+  const lid = '55555555555555@lid';
+  const receive = async (id, seconds, attrs) => {
+    session.inject(messageNode({ id, offline: '0', t: String(at + seconds), ...attrs }, { conversation: id }));
+    await until(() => session.written.some(xml => new RegExp(`^<receipt .*id='${id}'`).test(xml)), `${id} to be taken`);
+  };
+  session.adapter.sessionStore.addLidMappings([{ lid, pn: PEER }]);
+  await receive('M1', 0, { from: PEER });
   await lists(session, CHAT, 1);
+  session.sock.ev.buffer();
+  act(
+    session,
+    ['deleteChat', PEER, '1'],
+    { deleteChatAction: { messageRange: { lastMessageTimestamp: at + 1 } } },
+    -40,
+  );
+  await receive('M3', 10, { from: PEER });
+  session.sock.ev.flush();
+  await lists(session, CHAT, 1);
+  await receive('M0', 1, { from: lid, addressing_mode: 'lid', sender_pn: PEER });
+  await lists(session, lid, 0);
+  assert.equal(await unread(session, CHAT), 1);
 });
 
 test('a status viewed on the phone reads no chat of its author', async t => {

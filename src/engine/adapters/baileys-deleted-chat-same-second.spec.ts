@@ -1101,17 +1101,24 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       await settle();
       expect(store.chatDeletedAt(PHONE)).toBeNull();
 
-      const bare = emptySession();
-      bare.noteSyncAction(deletion(false));
-      bare.upsertChats([{ id: PHONE }]);
-      expect(bare.chatDeletedAt(PHONE)).toBeNull();
-
       const merged = emptySession();
       merged.noteSyncAction(deletion(false));
       // A message's own fields merged onto the action's: the update holds a field no action made.
       merged.upsertChats([{ ...datedBy({ id: PHONE, muteEndTime: -1 }, MUTED_AT), unreadCount: 1 }]);
       await settle();
       expect(merged.chatDeletedAt(PHONE)).toBeNull();
+    });
+
+    it.each<[string, (store: BaileysSessionStore) => void]>([
+      ['a timer change, which tells no time', s => s.upsertChats([{ id: PHONE, ephemeralExpiration: 86_400 }])],
+      ['a pin, of which the filter leaves nothing', s => s.weighDeletion(PHONE)],
+    ])('applies it for an update of %s', async (_what, happen) => {
+      const store = emptySession();
+      store.noteSyncAction(deletion(false));
+      happen(store);
+      await settle();
+      expect(store.listChats()).toEqual([]);
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
     });
   });
 

@@ -522,8 +522,14 @@ export class BaileysContacts {
     }
     const named = keys.flatMap(key => (key.fromMe || !key.id ? [] : [key.id]));
     // After a restart the newest message memory knows can be one the account sent: the table holds the newest received.
+    // Where it cannot be read, the messages named stand for themselves alone.
     const newestReceived =
-      messageIds && !this.host.newestInboundId?.(chatId) ? (await this.readStored(chatId, stored))?.id : undefined;
+      stored && messageIds && !this.host.newestInboundId?.(chatId)
+        ? await stored().then(
+            row => row?.id,
+            () => 'unknown',
+          )
+        : undefined;
     const isOvertaken = (): boolean =>
       !this.coversNewest(chatId, keys, messageIds, newestReceived) ||
       (this.host.hasUnrecordedInbound?.(chatId) ?? false);

@@ -10850,6 +10850,9 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
       const stored = jest.fn().mockResolvedValue({ id: 'M3', fromMe: false, timestamp: 1700000020 });
       expect(await adapter.sendSeen('628111@c.us', ['M1'], undefined, stored)).toBe(true);
       expect(await unread(adapter)).toBe(3);
+      stored.mockRejectedValueOnce(new Error('SQLITE_BUSY'));
+      expect(await adapter.sendSeen('628111@c.us', ['M1'], undefined, stored)).toBe(true);
+      expect(await unread(adapter)).toBe(3);
       await receive('LATE', 1700000005);
       expect(await adapter.sendSeen('628111@c.us', ['LATE'], undefined, stored)).toBe(true);
       expect(await unread(adapter)).toBe(3);

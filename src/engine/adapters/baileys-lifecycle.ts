@@ -382,6 +382,8 @@ export interface BaileysLifecycleHost {
   setLinkedAt?: BaileysSessionStore['setLinkedAt'];
   /** End the wait for the replay of a chat's mark-read write: a count the filter took out was that replay. */
   endReadEcho?: BaileysSessionStore['endReadEcho'];
+  /** Apply a deletion of the chat the library dropped for an update of which the filter leaves nothing. */
+  weighDeletion?: BaileysSessionStore['weighDeletion'];
   /** Forget the replays the session awaits of its own mark-read writes: the socket that held them is replaced. */
   dropReadEchoes?: BaileysSessionStore['dropReadEchoes'];
   /** Drop cached send-path recipient number-id lookups when a socket is replaced or torn down. */
@@ -1286,6 +1288,7 @@ export class BaileysLifecycle {
         if (update.id && Object.hasOwn(update, 'unreadCount') && !(kept && Object.hasOwn(kept, 'unreadCount'))) {
           this.host.endReadEcho?.(update.id);
         }
+        if (update.id && !kept) this.host.weighDeletion?.(update.id);
         return kept ?? [];
       }),
     );

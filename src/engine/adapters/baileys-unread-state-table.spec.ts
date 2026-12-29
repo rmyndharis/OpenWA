@@ -428,7 +428,7 @@ describe('the messages a chat has to read', () => {
 
 describe('the count of a chat whose place in memory other chats took', () => {
   // Its record still tells how many there were, and nothing which they are.
-  const crowded = (count: (store: BaileysSessionStore) => void): BaileysSessionStore => {
+  const crowded = (count: (store: BaileysSessionStore) => void, held = 'u=3 mc=F'): BaileysSessionStore => {
     process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES = '2';
     try {
       const store = new BaileysSessionStore();
@@ -437,7 +437,7 @@ describe('the count of a chat whose place in memory other chats took', () => {
         store.upsertChats([{ id, unreadCount: 0 }], true);
         upsert(store, { pinned: 1 });
       }
-      expect(cellOf(store)).toBe('u=3 mc=F');
+      expect(cellOf(store)).toBe(held);
       return store;
     } finally {
       delete process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES;
@@ -453,6 +453,21 @@ describe('the count of a chat whose place in memory other chats took', () => {
     expect(cellOf(store)).not.toBe('u=0 mc=F');
     readThere(store, 'M3');
     expect(cellOf(store)).toBe('u=0 mc=F');
+  });
+
+  it('holds the mark set by hand over it, or beneath it', () => {
+    const over = crowded(each => {
+      deliver(each, ['M1']);
+      upsert(each, { unreadCount: -1 });
+    }, 'u=-1 mc=F');
+    deliver(over, ['M2'], { at: 1 });
+    expect(cellOf(over)).toBe('u=1 mc=T');
+    const beneath = crowded(each => {
+      upsert(each, { unreadCount: -1 });
+      deliver(each, ['M1']);
+    }, 'u=1 mc=T');
+    beneath.clearUnread(PHONE);
+    expect(cellOf(beneath)).toBe('u=-1 mc=F');
   });
 
   it('holds for an older message where the session recorded none', () => {
@@ -517,15 +532,19 @@ describe('the messages a history chunk counts', () => {
   });
 
   it('say nothing of a mark set by hand, which the app state alone takes back', () => {
+    const stamp = { [Symbol.for('openwa.sync-action.unreadCount')]: { at: (AT + 5) * 1000, value: -1 } };
     const store = new BaileysSessionStore();
-    upsert(store, { unreadCount: -1 });
-    // It stands for the chat in the listing until a message comes, here or on another device.
+    upsert(store, { ...stamp, unreadCount: -1 });
+    // It stands for the chat in the listing until a message comes that is newer.
     chunk(store, 2, 0);
     expect(cellOf(store)).toBe('u=-1 mc=F');
-    deliver(store, ['M1'], { at: 1 });
+    deliver(store, ['M1'], { at: 6 });
     expect(cellOf(store)).toBe('u=3 mc=T');
-    chunk(store, 0, 1);
+    chunk(store, 0, 6);
     expect(cellOf(store)).toBe('u=-1 mc=F');
+    // One that was merged with a newer message counts it.
+    chunk(store, 1, 7);
+    expect(cellOf(store)).toBe('u=1 mc=T');
   });
 
   // A restart in the middle of a sync: the messages that came by themselves are known by their number alone.
@@ -540,6 +559,10 @@ describe('the messages a history chunk counts', () => {
     ]);
     store.seedUnread([{ chatId: PHONE, unreadCount: 2 }]);
     chunk(store, count, 0);
+    expect(cellOf(store)).toBe(`u=${left} mc=F`);
+    // One older than the chunk is none of those from before the start.
+    deliver(store, ['U1'], { at: -1 });
+    readThere(store, 'U1');
     expect(cellOf(store)).toBe(`u=${left} mc=F`);
     deliver(store, ['M1'], { at: 10 });
     readThere(store, 'OLD');
@@ -789,6 +812,51 @@ describe('a chat read up to a message', () => {
     const stamp = { [Symbol.for('openwa.sync-action.unreadCount')]: { at: (AT + 5) * 1000, value: 0 } };
     upsert(store, { ...stamp, unreadCount: 0 }, LID);
     expect(cells(store)).toEqual(['u=0 mc=F', 'u=0 mc=F']);
+  });
+
+  it('keeps a mark set by hand over a message that comes after it, but was sent before', () => {
+    const stamp = { [Symbol.for('openwa.sync-action.unreadCount')]: { at: (AT + 5) * 1000, value: -1 } };
+    const [store, read] = [new BaileysSessionStore(), new BaileysSessionStore()];
+    for (const marked of [store, read]) upsert(marked, { ...stamp, unreadCount: -1 });
+    deliver(store, ['U1'], { at: 1 });
+    // Read on the phone before it was marked, and before it could be decrypted here.
+    readThere(read, 'U1');
+    deliver(read, ['U1'], { at: 1 });
+    expect([cellOf(store), cellOf(read)]).toEqual(['u=-1 mc=F', 'u=-1 mc=F']);
+    for (const marked of [store, read]) deliver(marked, ['M1'], { at: 6 });
+    expect([cellOf(store), cellOf(read)]).toEqual(['u=2 mc=T', 'u=1 mc=T']);
+    for (const marked of [store, read]) readThere(marked, 'M1');
+    expect([cellOf(store), cellOf(read)]).toEqual(['u=0 mc=F', 'u=0 mc=F']);
+  });
+
+  it('sets a mark of this gateway by what the chat holds, however far ahead its clock is', () => {
+    const store = new BaileysSessionStore();
+    deliver(store, ['M1']);
+    const echo = (): void => {
+      const stamp = { [Symbol.for('openwa.sync-action.unreadCount')]: { at: Date.now(), value: -1 } };
+      upsert(store, { ...stamp, unreadCount: -1 });
+    };
+    store.noteOwnChatWrite(PHONE, 'unreadCount');
+    echo();
+    expect(cellOf(store)).toBe('u=-1 mc=F');
+    deliver(store, ['M2'], { at: 1 });
+    expect(cellOf(store)).toBe('u=2 mc=T');
+    // Its echo can come again, or after a message.
+    echo();
+    expect(cellOf(store)).toBe('u=2 mc=T');
+    // And a deletion made before it can be told after it, with the next message.
+    const range = { lastMessageTimestamp: AT + 1 };
+    store.noteSyncAction({ type: 'deleteChat', id: PHONE, at: Date.now() - 60_000, messageRange: range });
+    deliver(store, ['M3'], { at: 2 });
+    expect(cellOf(store)).toBe('u=1 mc=T');
+
+    // Over a chat that was read, too, for a message sent before that comes late.
+    const read = new BaileysSessionStore();
+    deliver(read, ['M1'], { at: 5 });
+    read.clearUnread(PHONE);
+    upsert(read, { unreadCount: -1 });
+    deliver(read, ['U1'], { at: 1 });
+    expect(cellOf(read)).toBe('u=-1 mc=F');
   });
 
   it('holds what came after a message read in the flush it came in', () => {
