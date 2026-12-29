@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-29
+
 ### Upgrade notes (behavior changes)
 
 - Baileys: `unreadCount` of a chat counts every message received since the chat was last read, where earlier versions
