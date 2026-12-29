@@ -285,14 +285,12 @@ describe('the unread count and mark of one record after a restart', () => {
       happen(before.store);
       expect(shown(after.store)).toEqual(shown(before.store));
 
-      // And once more, from what the event left in the table, where messages beneath a mark stand for themselves.
+      // And once more, from what the event left in the table, with the messages a mark was set over.
       await after.states.flushUnread(SID);
-      const expected = shown(before.store);
-      if (expected.unreadCount < 0) {
-        before.store.clearUnread(PHONE, true);
-        expected.unreadCount = shown(before.store).unreadCount || -1;
-      }
-      expect(shown((await engine()).store)).toEqual(expected);
+      const again = (await engine()).store;
+      expect(shown(again)).toEqual(shown(before.store));
+      for (const store of [again, before.store]) store.clearUnread(PHONE, true);
+      expect(shown(again)).toEqual(shown(before.store));
     });
   });
 });
@@ -363,6 +361,11 @@ describe('the messages a chat has to read', () => {
       const message: WAMessage = { key: { remoteJid: PHONE, fromMe: false, id }, messageTimestamp: AT };
       store.placeInbound([{ message, counts: true, isRead: false }], true);
     };
+    // One sent to a broadcast list is in the chat of its sender.
+    const sent = { remoteJid: '123456@broadcast', participant: '628222@s.whatsapp.net', fromMe: false, id: 'LIST' };
+    store.placeInbound([{ message: { key: sent, messageTimestamp: AT }, counts: true, isRead: false }], true);
+    expect(store.listChats().map(chat => [chat.id, chat.unreadCount])).toEqual([['628222@c.us', 1]]);
+    store.removeChats(['628222@s.whatsapp.net']);
     handOver('AD');
     expect(cellOf(store)).toBe('u=1 mc=F');
     expect(store.listChats()).toEqual([expect.objectContaining({ unreadCount: 1, timestamp: AT })]);
@@ -380,12 +383,6 @@ describe('the messages a chat has to read', () => {
     const stub: WAMessage = { key: { remoteJid: PHONE, fromMe: false, id: 'S1' }, messageStubType: 2 };
     for (const message of [own, stub]) upsert(store, { unreadCount: 1, messages: [{ message }] });
     expect(cellOf(store)).toBe('u=1 mc=F');
-  });
-
-  it('are those of the last flush in the chat of statuses, which are viewed one by one and expire unread', () => {
-    const store = new BaileysSessionStore();
-    for (const count of [1, 2, 1]) upsert(store, { unreadCount: count }, 'status@broadcast');
-    expect(cellOf(store, 'status@broadcast')).toBe('u=1 mc=F');
   });
 
   it('stay counted once the session knows too many to hold their ids', () => {
@@ -407,9 +404,67 @@ describe('the messages a chat has to read', () => {
         deliver(late, [id], { at });
       readThere(late, 'L2');
       expect(cellOf(late)).toBe('u=2 mc=F');
+      for (const [id, at] of [
+        ['L3', 7],
+        ['L4', 8],
+        ['L5', 9],
+      ] as const)
+        deliver(late, [id], { at });
+      readThere(late, 'L5');
+      expect(cellOf(late)).toBe('u=3 mc=F');
+
+      // What the last start left has no date of its own to give to those let go since.
+      const started = new BaileysSessionStore();
+      started.seedUnread([{ chatId: PHONE, unreadCount: 1 }]);
+      started.clearUnread(PHONE);
+      ['M1', 'M2', 'M3', 'M4'].forEach((id, at) => deliver(started, [id], { at }));
+      readThere(started, 'M4');
+      expect(cellOf(started)).toBe('u=0 mc=F');
     } finally {
       delete process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES;
     }
+  });
+});
+
+describe('the count of a chat whose place in memory other chats took', () => {
+  // Its record still tells how many there were, and nothing which they are.
+  const crowded = (count: (store: BaileysSessionStore) => void): BaileysSessionStore => {
+    process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES = '2';
+    try {
+      const store = new BaileysSessionStore();
+      count(store);
+      for (const id of ['1@g.us', '2@g.us']) {
+        store.upsertChats([{ id, unreadCount: 0 }], true);
+        upsert(store, { pinned: 1 });
+      }
+      expect(cellOf(store)).toBe('u=3 mc=F');
+      return store;
+    } finally {
+      delete process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES;
+    }
+  };
+
+  it('holds until the newest message it received is read', () => {
+    const store = crowded(each => {
+      deliver(each, ['M1', 'M2'], { at: 1 });
+      deliver(each, ['M3'], { at: 2 });
+    });
+    readThere(store, 'M2');
+    expect(cellOf(store)).not.toBe('u=0 mc=F');
+    readThere(store, 'M3');
+    expect(cellOf(store)).toBe('u=0 mc=F');
+  });
+
+  it('holds for an older message where the session recorded none', () => {
+    const store = crowded(each => {
+      for (const id of ['M1', 'M2', 'M3']) {
+        const message: WAMessage = { key: { remoteJid: PHONE, fromMe: false, id }, messageTimestamp: AT };
+        upsert(each, { unreadCount: 1, messages: [{ message }] });
+      }
+    });
+    deliver(store, ['L1'], { at: -5 });
+    readThere(store, 'L1');
+    expect(cellOf(store)).toBe('u=3 mc=F');
   });
 });
 
@@ -461,13 +516,41 @@ describe('the messages a history chunk counts', () => {
     expect(cellOf(store)).toBe('u=1 mc=F');
   });
 
-  it('stand over a mark set by hand, which goes when the chunk counts none', () => {
+  it('say nothing of a mark set by hand, which the app state alone takes back', () => {
     const store = new BaileysSessionStore();
     upsert(store, { unreadCount: -1 });
+    // It stands for the chat in the listing until a message comes, here or on another device.
     chunk(store, 2, 0);
-    expect(cellOf(store)).toBe('u=2 mc=T');
+    expect(cellOf(store)).toBe('u=-1 mc=F');
+    deliver(store, ['M1'], { at: 1 });
+    expect(cellOf(store)).toBe('u=3 mc=T');
     chunk(store, 0, 1);
-    expect(cellOf(store)).toBe('u=0 mc=F');
+    expect(cellOf(store)).toBe('u=-1 mc=F');
+  });
+
+  // A restart in the middle of a sync: the messages that came by themselves are known by their number alone.
+  it.each([
+    ['made before the messages of the last start says that nothing is unread', 0, 2],
+    ['counts messages from before them, or the same again', 1, 2],
+    ['counts more', 4, 4],
+  ])('leave the higher count where a chunk %s', (_what, count, left) => {
+    const store = new BaileysSessionStore();
+    store.seedStoredPreviews([
+      { chatId: '628111@c.us', id: 'OLD', fromMe: false, timestamp: AT + 9, body: '', type: 'text' },
+    ]);
+    store.seedUnread([{ chatId: PHONE, unreadCount: 2 }]);
+    chunk(store, count, 0);
+    expect(cellOf(store)).toBe(`u=${left} mc=F`);
+    deliver(store, ['M1'], { at: 10 });
+    readThere(store, 'OLD');
+    expect(cellOf(store)).toBe('u=1 mc=F');
+  });
+
+  it('are none of those known by themselves where a chunk that tells no time counts none', () => {
+    const store = new BaileysSessionStore();
+    deliver(store, ['M1']);
+    chunk(store, 0);
+    expect(cellOf(store)).toBe('u=1 mc=F');
   });
 
   it('are all those known where it does not tell its time', () => {
@@ -580,6 +663,26 @@ describe('a chat read up to a message', () => {
         read(store, 'M0');
         expect(cellOf(store)).toBe('u=3 mc=F');
       });
+
+      it('holds them for one from before the start where none of theirs is stored, and not for one sent since', () => {
+        const store = new BaileysSessionStore();
+        store.seedUnread([{ chatId: PHONE, unreadCount: 2 }]);
+        const now = Math.floor(Date.now() / 1000) - AT;
+        deliver(store, ['M0'], { at: now - 60 });
+        read(store, 'M0');
+        expect(cellOf(store)).toBe('u=2 mc=F');
+        deliver(store, ['M1'], { at: now + 1 });
+        read(store, 'M1');
+        expect(cellOf(store)).toBe('u=0 mc=F');
+      });
+    });
+
+    it('leaves nothing from before the start under either spelling for the newest stored message', () => {
+      const store = twins();
+      store.seedStoredPreviews([{ chatId: LID, id: 'OLD', fromMe: false, timestamp: AT, body: '', type: 'text' }]);
+      store.seedUnread([PHONE, LID].map(chatId => ({ chatId, unreadCount: 2 })));
+      read(store, 'OLD', LID);
+      expect(cells(store)).toEqual(['u=0 mc=F', 'u=0 mc=F']);
     });
 
     it('is one chat under both spellings of it', () => {
@@ -622,9 +725,14 @@ describe('a chat read up to a message', () => {
 
     // Off one spelling of the chat, and a mark beneath them goes with the last.
     const two = twins();
-    two.seedUnread([PHONE, LID].map(chatId => ({ chatId, unreadCount: -3 })));
+    two.seedUnread([PHONE, LID].map(chatId => ({ chatId, unreadCount: -4 })));
     two.readElsewhere(PHONE, [{ id: 'O1' }, { id: 'O2' }, { id: 'O3' }]);
     expect(cells(two).sort()).toEqual(['u=0 mc=F', 'u=1 mc=T']);
+    // One set over them stays.
+    const over = new BaileysSessionStore();
+    over.seedUnread([{ chatId: PHONE, unreadCount: -5 }]);
+    over.readElsewhere(PHONE, [{ id: 'O1' }, { id: 'O2' }]);
+    expect(cellOf(over)).toBe('u=-1 mc=F');
   });
 
   it('keeps the messages beneath a mark set by hand over them, for the next message and for the undo of the mark', () => {
@@ -632,12 +740,13 @@ describe('a chat read up to a message', () => {
     for (const marked of [store, undone]) {
       deliver(marked, ['M1', 'M2', 'M3']);
       upsert(marked, { unreadCount: -1 });
+      readThere(marked, 'M1');
       expect(cellOf(marked)).toBe('u=-1 mc=F');
     }
     deliver(store, ['M4'], { at: 1 });
-    expect(cellOf(store)).toBe('u=4 mc=T');
+    expect(cellOf(store)).toBe('u=3 mc=T');
     undone.clearUnread(PHONE, true);
-    expect(cellOf(undone)).toBe('u=3 mc=F');
+    expect(cellOf(undone)).toBe('u=2 mc=F');
   });
 
   it('remembers a mark that comes in one update with a message, and one that comes with its undo', () => {
@@ -673,6 +782,15 @@ describe('a chat read up to a message', () => {
     expect([cellOf(here), cellOf(there)]).toEqual(['u=-1 mc=F', 'u=0 mc=F']);
   });
 
+  it('is one chat for the undo of a mark, whichever spelling the app state names', () => {
+    const store = twins();
+    upsert(store, { unreadCount: -1 });
+    deliver(store, ['L1'], { chat: LID });
+    const stamp = { [Symbol.for('openwa.sync-action.unreadCount')]: { at: (AT + 5) * 1000, value: 0 } };
+    upsert(store, { ...stamp, unreadCount: 0 }, LID);
+    expect(cells(store)).toEqual(['u=0 mc=F', 'u=0 mc=F']);
+  });
+
   it('holds what came after a message read in the flush it came in', () => {
     const store = new BaileysSessionStore();
     deliver(store, ['M1']);
@@ -698,6 +816,7 @@ describe('the unread count of messages newer than a mark or its undo that is tol
   it.each([
     ['the undo of a mark made before them', told(0, 5), 'u=3 mc=F'],
     ['a mark made before them', told(-1, 5), 'u=3 mc=T'],
+    ['the undo of a mark made in their second', told(0, 10), 'u=3 mc=F'],
     ['the undo of a mark made after them', told(0, 15), 'u=0 mc=F'],
     ['a mark made after them', told(-1, 15), 'u=-1 mc=F'],
   ])('after %s', (_what, action, left) => {
@@ -708,7 +827,7 @@ describe('the unread count of messages newer than a mark or its undo that is tol
     restarted.seedStoredPreviews([
       { chatId: '628111@c.us', id: 'OLD', fromMe: false, timestamp: AT + 10, body: '', type: 'text' },
     ]);
-    restarted.seedUnread([{ chatId: PHONE, unreadCount: -4 }]);
+    restarted.seedUnread([{ chatId: PHONE, unreadCount: -6 }]);
     for (const each of [store, restarted]) upsert(each, action);
     expect([cellOf(store), cellOf(restarted)]).toEqual([left, left]);
   });
@@ -789,6 +908,17 @@ describe('the unread count and mark of one record while the replay of a mark-rea
     const stamp = { [Symbol.for('openwa.sync-action.unreadCount')]: { at: AT * 1000 + 900, value: 0 } };
     upsert(store, { ...stamp, unreadCount: 0 });
     expect(cellOf(store)).toBe('u=1 mc=F');
+  });
+
+  it('keeps every message that came since the read, however late the write that undid the mark was made', () => {
+    const store = new BaileysSessionStore();
+    upsert(store, { unreadCount: -1 });
+    store.clearUnread(PHONE);
+    receive(store, 2, { at: Math.floor(Date.now() / 1000) - AT - 5 });
+    store.noteOwnChatWrite(PHONE, 'unreadCount');
+    const stamp = { [Symbol.for('openwa.sync-action.unreadCount')]: { at: Date.now(), value: 0 } };
+    upsert(store, { ...stamp, unreadCount: 0 });
+    expect(cellOf(store)).toBe('u=2 mc=F');
   });
 
   it('keeps waiting through an update that carries no count', () => {

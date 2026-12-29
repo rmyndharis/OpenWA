@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   take that long, and a read in that time left the mark on the account.
 - Baileys: an unread mark set or taken back on the phone is no longer lost when it reaches the gateway in one batch with
   a message, as after a reconnect.
+- Baileys: an unread mark taken back on the phone goes from both rows of a contact listed under their number and their
+  lid, and a history chunk no longer takes a mark away.
 - Baileys: a contact deleted from the address book on the phone leaves `GET /api/sessions/:sessionId/contacts` at once.
   It was listed as saved until the gateway started again.
 - Baileys: an account that asked to appear offline stays so when its push name changes, the first sync of the name after

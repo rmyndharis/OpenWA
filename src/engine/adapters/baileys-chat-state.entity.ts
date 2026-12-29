@@ -81,8 +81,9 @@ export class ChatState {
   deletionFloor!: number | null;
 
   /**
-   * What the chat holds unread, null for nothing: the messages received since it was last read, or, for a chat marked
-   * unread by hand, -1 for the mark and one less for each message received on top of it. Kept under the spelling the
+   * What the chat holds unread, null for nothing: the messages received since it was last read, or a number below zero
+   * for a chat marked unread by hand. With n messages unread that is -1 - 2n where the mark is newer than all of them,
+   * and -2n where one came after it, which decides what the listing shows of the two. Kept under the spelling the
    * chat's messages are counted under, so for a person it can sit on a row of their lid beside the one that holds the
    * state under their phone. A row that holds nothing else is no state: no state write has dated it, and its `updatedAt`
    * is the epoch. A release that does not know the column reads such a row as a chat with no state (docs/14, Known

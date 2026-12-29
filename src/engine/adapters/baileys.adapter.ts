@@ -342,7 +342,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
       hasUnrecordedInbound: chatId => this.sessionStore.followsLastInbound(chatId, this.events.receivedInFlight()),
       isMarkedUnread: chatId => this.sessionStore.isMarkedUnread(chatId),
       clearUnread: (chatId, marks) => this.sessionStore.clearUnread(chatId, marks),
-      readUpTo: (chatId, ids) => this.sessionStore.readUpTo(chatId, ids),
+      readUpTo: (...read) => this.sessionStore.readUpTo(...read),
       keepUnread: chatId => this.sessionStore.keepUnread(chatId),
       listMarkedUnread: jid => this.sessionStore.upsertChats([{ id: jid, unreadCount: -1 }]),
       readElsewhere: (...read) => this.sessionStore.readElsewhere(...read),

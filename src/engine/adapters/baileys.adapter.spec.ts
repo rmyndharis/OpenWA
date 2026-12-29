@@ -10826,6 +10826,58 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
     expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 0 })]);
   });
 
+  describe('where the account sent the newest message stored before a restart', () => {
+    const PHONE = '628111@s.whatsapp.net';
+    const restarted = async (): Promise<BaileysAdapter> => {
+      const adapter = newAdapter();
+      await adapter.initialize({});
+      fakeSock.fire('connection.update', { connection: 'open' });
+      const { sessionStore } = adapter as unknown as { sessionStore: BaileysSessionStore };
+      sessionStore.seedStoredPreviews([{ chatId: '628111@c.us', id: 'OWN', fromMe: true, timestamp: 1700000030 }]);
+      sessionStore.seedUnread([{ chatId: PHONE, unreadCount: 3 }]);
+      return adapter;
+    };
+    const unread = async (adapter: BaileysAdapter) => (await adapter.getChats())[0].unreadCount;
+    const receive = async (id: string, messageTimestamp: number) => {
+      const message = { key: { remoteJid: PHONE, fromMe: false, id }, message: { conversation: id }, messageTimestamp };
+      fakeSock.fire('chats.update', [{ id: PHONE, unreadCount: 1, conversationTimestamp: messageTimestamp }]);
+      fakeSock.fire('messages.upsert', { type: 'notify', messages: [message] });
+      await new Promise(resolve => setImmediate(resolve));
+    };
+
+    it('sendSeen tells the newest received one from the stored messages, also after a late one came', async () => {
+      const adapter = await restarted();
+      const stored = jest.fn().mockResolvedValue({ id: 'M3', fromMe: false, timestamp: 1700000020 });
+      expect(await adapter.sendSeen('628111@c.us', ['M1'], undefined, stored)).toBe(true);
+      expect(await unread(adapter)).toBe(3);
+      await receive('LATE', 1700000005);
+      expect(await adapter.sendSeen('628111@c.us', ['LATE'], undefined, stored)).toBe(true);
+      expect(await unread(adapter)).toBe(3);
+      expect(await adapter.sendSeen('628111@c.us', ['M1', 'M3'], undefined, stored)).toBe(true);
+      expect(await unread(adapter)).toBe(0);
+    });
+
+    it.each(['sendSeen', 'clearChatMessages'] as const)(
+      '%s leaves the message alone that came meanwhile',
+      async call => {
+        const adapter = await restarted();
+        await receive('LATE', 1700000005);
+        expect(await unread(adapter)).toBe(4);
+        const isRead = call === 'sendSeen';
+        const row = isRead
+          ? { id: 'M3', fromMe: false, timestamp: 1700000020 }
+          : { id: 'OWN', fromMe: true, timestamp: 1700000030 };
+        const stored = jest.fn().mockResolvedValue(row);
+        fakeSock[isRead ? 'readMessages' : 'chatModify'].mockImplementationOnce(() => receive('M4', 1700000040));
+        const done = isRead
+          ? adapter.sendSeen('628111@c.us', undefined, undefined, stored)
+          : adapter.clearChatMessages('628111@c.us', stored);
+        expect(await done).toBe(true);
+        expect(await unread(adapter)).toBe(1);
+      },
+    );
+  });
+
   // Messages not kept (STORE_EPHEMERAL_MESSAGES=false) or removed by retention: no receipt can name one, and the chat
   // would stay unread, whatever reads it, until its next message.
   it('sendSeen reads a chat whose count a restart kept without a message of it, though no receipt goes out', async () => {
@@ -10835,7 +10887,7 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
     const { sessionStore } = adapter as unknown as { sessionStore: BaileysSessionStore };
     sessionStore.seedUnread([
       { chatId: '628111@s.whatsapp.net', unreadCount: 2 },
-      { chatId: '628222@s.whatsapp.net', unreadCount: -3 },
+      { chatId: '628222@s.whatsapp.net', unreadCount: -4 },
     ]);
     const counts = async () => (await adapter.getChats()).map(chat => [chat.id, chat.unreadCount]);
     expect(await adapter.sendSeen('628111@c.us', [])).toBe(false); // asks for nothing

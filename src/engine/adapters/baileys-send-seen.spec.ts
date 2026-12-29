@@ -190,7 +190,7 @@ describe('sendSeen', () => {
   });
 
   it.each([
-    ['the newest message recorded', undefined, {}, ['M1']],
+    ['the newest message recorded, and with it what came before this process', undefined, {}, ['M1']],
     ['the messages it names, not what came meanwhile', ['M1'], {}, ['M1']],
     ['those also when a newer one is recorded', ['M0', 'M00'], { hasUnrecordedInbound: () => false }, ['M0', 'M00']],
   ])('reads the chat up to %s when it is overtaken', async (_what, messageIds, overrides, upTo) => {
@@ -204,7 +204,7 @@ describe('sendSeen', () => {
       ...overrides,
     });
     await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us', messageIds)).resolves.toBe(true);
-    expect(readUpTo.mock.calls).toEqual([['628123@c.us', upTo]]);
+    expect(readUpTo.mock.calls).toEqual([['628123@c.us', upTo, !messageIds]]);
     expect(clearUnread).not.toHaveBeenCalled();
   });
 

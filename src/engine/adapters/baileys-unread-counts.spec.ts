@@ -181,6 +181,26 @@ describe('the unread counts of Baileys chats, kept in the chat states', () => {
     expect(store.newestInboundId(GROUP)).toBe('M4');
   });
 
+  it('keeps the last flush alone of the statuses, which are viewed one by one and expire unread', async () => {
+    const statuses = 'status@broadcast';
+    const { states, store } = await start();
+    const flushed = (unreadCount: number) => store.upsertChats([{ id: statuses, unreadCount }]);
+    const kept = async () => {
+      await states.flushUnread(SID);
+      return [listed(store)[statuses], (await row(statuses))?.unreadCount ?? 0];
+    };
+    for (const count of [1, 2, 1]) flushed(count);
+    expect(await kept()).toEqual([1, 1]);
+    // As after a read here, and after a history chunk that names them.
+    store.clearUnread(statuses);
+    expect(await kept()).toEqual([0, 0]);
+    flushed(2);
+    expect(await kept()).toEqual([2, 2]);
+    store.upsertChats([{ id: statuses, unreadCount: 5, conversationTimestamp: AT }], true);
+    flushed(3);
+    expect(await kept()).toEqual([3, 3]);
+  });
+
   describe('of a mark set by hand', () => {
     it('keeps it, with the messages counted on top of it, for the read that undoes it', async () => {
       const { states, store } = await start();
@@ -188,7 +208,7 @@ describe('the unread counts of Baileys chats, kept in the chat states', () => {
       store.upsertChats([{ id: GROUP, unreadCount: -1 }]);
       receive(store, GROUP, 'M1', 'M2');
       await states.flushUnread(SID);
-      expect([(await row(PHONE))?.unreadCount, (await row(GROUP))?.unreadCount]).toEqual([-1, -3]);
+      expect([(await row(PHONE))?.unreadCount, (await row(GROUP))?.unreadCount]).toEqual([-1, -4]);
 
       const { states: after, store: restarted } = await start();
       expect(listed(restarted)).toEqual({ '628111@c.us': -1, [GROUP]: 2 });

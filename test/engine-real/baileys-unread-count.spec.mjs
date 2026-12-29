@@ -278,6 +278,8 @@ for (const order of [
     };
     await receive('M1', -60);
     await lists(session, CHAT, 1);
+    mark(session, PEER, false, -55);
+    await lists(session, CHAT, -1);
     session.sock.ev.buffer();
     await receive('M2', -50);
     for (const what of order) await flushed[what]();
@@ -285,12 +287,29 @@ for (const order of [
     await lists(session, CHAT, 1);
     assert.equal(isMarked(session, CHAT), false, 'a mark from before the deletion goes with the chat');
 
-    // One of the deleted chat that comes only now, as on its second delivery.
+    // One of the deleted chat that comes only now, as on its second delivery, and a mark set since.
+    mark(session, PEER, false, -8);
+    await lists(session, CHAT, -1);
     await receive('M0', -55);
     await receive('M4', -5);
     await lists(session, CHAT, 2);
+    assert.equal(isMarked(session, CHAT), true, 'a mark from after the deletion stays');
   });
 }
+
+test('a deletion that is told after a newer message leaves that one alone unread', async t => {
+  const session = await startSocketSession(t);
+  const at = Number(now()) - 60;
+  for (const [i, id] of ['M1', 'M2'].entries()) {
+    session.inject(messageNode({ from: PEER, id, t: String(at + i * 10) }, { conversation: id }));
+    await lists(session, CHAT, i + 1);
+  }
+  const messages = [{ key: { remoteJid: PEER, fromMe: false, id: 'M1' }, timestamp: at }];
+  act(session, ['deleteChat', PEER, '1'], {
+    deleteChatAction: { messageRange: { lastMessageTimestamp: at, messages } },
+  });
+  await lists(session, CHAT, 1);
+});
 
 test('a status viewed on the phone reads no chat of its author', async t => {
   const session = await startSocketSession(t);
