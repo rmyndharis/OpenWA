@@ -87,8 +87,8 @@ const MAP_REPLACE = `    // ${MARKER}.
     // WhatsApp delivers some accounts' contact statuses as a <status> node instead of
     // <message from="status@broadcast">. Left unanswered, the server ends the stream about 50 minutes later
     // ("Stream Errored (ack)") and redelivers the node on every reconnect. The library's own handler answers it
-    // as a message, with a receipt when it decrypts and an error ack when it does not; only a plain ack is shown
-    // to clear it.
+    // as a message, with a receipt when it decrypts and a retry receipt when it does not; only a plain ack is
+    // shown to clear it.
     const handleStatus = async (node) => {
         const from = node.attrs.from;
         // Group and newsletter <status> stanzas follow Baileys' standard message pipeline.

@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Baileys: `PUT /api/sessions/:sessionId/presence` works right after a link, before the account's push name has synced.
   It answered `409` until then.
+- Baileys: `group.update` is also sent when WhatsApp suspends a group or releases it, and when reports to its admins are
+  switched on or off, with empty `changes`.
 
 ### Dependencies
 
