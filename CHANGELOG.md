@@ -47,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Baileys: the chat list keeps the unread count of a chat, and an unread mark set by hand, when the gateway restarts or
   another node takes the session over. Every chat was listed as read until its next message
-  ([#2345](https://github.com/rmyndharis/OpenWA/discussions/2345)).
+  ([#2345](https://github.com/rmyndharis/OpenWA/discussions/2345)). Thanks @marcosilve95 for the report.
 - Baileys: a message the phone hands over for one that reached the gateway without its content, as the first one from an
   ad does, counts as unread.
 - Baileys: `POST /api/sessions/:sessionId/chats/read` undoes an unread mark set by hand on a chat that has received no

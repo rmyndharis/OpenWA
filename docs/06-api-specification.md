@@ -650,7 +650,7 @@ Create a new WhatsApp session.
 
 Minimal: `{ "name": "my-bot" }`.
 
-The limit on `config` applies when a session is created: its serialised form may be at most 16384 bytes, unrecognised keys included, and a larger one answers `400`. The six recognised keys take under 200 of them; the rest is room for keys of your own, which are stored and ignored. A session that already holds more, restored from a backup or stored by an earlier version, keeps working: reading it and `PATCH /api/sessions/:sessionId/config` are not bounded.
+The limit on `config` applies when a session is created: its serialised form may be at most 16384 bytes, unrecognised keys included, and a larger one answers `400`. The seven recognised keys take under 250 of them; the rest is room for keys of your own, which are stored and ignored. A session that already holds more, restored from a backup or stored by an earlier version, keeps working: reading it and `PATCH /api/sessions/:sessionId/config` are not bounded.
 
 **Optional — per-session egress proxy.** Route a session's traffic through a proxy only if your
 network cannot reach WhatsApp directly. Set `proxyUrl` on the same request:
@@ -2036,7 +2036,8 @@ Inside a bulk batch a refusal fails just that item (honouring `stopOnError`), no
 allowance may free up, and a batch killed outright could not be resumed. The minimum gap and the hourly cap fail no
 item: the batch waits for them, however long, so its items go out at the longer of the batch's delay and the gap, and a
 batch larger than the cap runs for hours. All that time it is one of the node's `BULK_MAX_CONCURRENT_BATCHES`, an item
-whose turn comes in quiet hours fails, and a restart fails the batch like any other that is running. After an item of the
+whose turn comes in quiet hours fails, a stop of the session fails the items that are left one after the other, and a
+restart fails the batch, like any other that is running. After an item of the
 batch, one send that was refused for either goes before the next item when it comes back within its `retryAfterSeconds`,
 so a long batch does not keep the session's replies out; several that wait take turns with the batch. A batch can use the
 whole hourly cap up in minutes though, and a turn is then up to an hour away: a minimum gap beside the cap spreads the
