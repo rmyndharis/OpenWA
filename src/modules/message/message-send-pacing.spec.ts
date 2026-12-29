@@ -111,6 +111,63 @@ describe('MessageSendService preparation pacing', () => {
     await ds.destroy();
   });
 
+  describe('with a minimum gap', () => {
+    const text = (body: string) => sender.sendText('s1', { chatId: 'first@c.us', text: body });
+    const refusal = async (promise: Promise<unknown>) => {
+      const error = await promise.then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      return error instanceof HttpException ? (error.getResponse() as { reason?: string }).reason : error;
+    };
+    beforeEach(() => {
+      pacingConfig.enabled = false;
+      pacingConfig.minGapMs = 4_000;
+    });
+
+    it('keeps two texts that far apart at the engine, whatever their typing pauses are', async () => {
+      delete process.env.SIMULATE_TYPING;
+      engine.sendChatState = jest.fn().mockResolvedValue(undefined);
+      const reached: number[] = [];
+      engine.sendTextMessage.mockImplementation(() => {
+        reached.push(Date.now());
+        return Promise.resolve({ id: `sent-${reached.length}`, timestamp: 1 });
+      });
+      // The longest pause for the first text, a short one for the second, which is tried every 500 ms.
+      const first = text('x'.repeat(1_000));
+      let second: Promise<unknown> | undefined;
+      for (let i = 0; i < 40 && reached.length < 2; i++) {
+        await jest.advanceTimersByTimeAsync(500);
+        if (second) continue;
+        const attempt = text('ok');
+        const settled = await Promise.race([
+          refusal(attempt),
+          new Promise(resolve => setImmediate(() => setImmediate(() => resolve('passed')))),
+        ]);
+        if (settled !== 'min_gap') second = attempt;
+      }
+      await Promise.all([first, second]);
+
+      expect(reached).toHaveLength(2);
+      expect(reached[1] - reached[0]).toBeGreaterThanOrEqual(4_000);
+    });
+
+    it('does not count a send that never went out', async () => {
+      hooks.register('moderation', 'message:sending', () => Promise.resolve({ continue: false }));
+      await expect(text('blocked')).rejects.toThrow('blocked by plugin');
+      hooks.unregisterPlugin('moderation');
+      await expect(sender.sendImage('s1', { chatId: 'first@c.us' })).rejects.toThrow(HttpException);
+      engines.delete('s1');
+      await expect(text('stopped')).rejects.toThrow('not active');
+      engines.set('s1', engine as unknown as IWhatsAppEngine);
+      engine.sendTextMessage.mockRejectedValueOnce(new HttpException('no such chat', 400));
+      await expect(text('nobody')).rejects.toThrow('no such chat');
+
+      await text('goes out');
+      expect(await refusal(text('too soon'))).toBe('min_gap');
+    });
+  });
+
   it.each(['daily', 'cold'])('holds the %s allowance while a hook takes more than five minutes', async cap => {
     if (cap === 'cold') {
       pacingConfig.warmupSchedule = [100];

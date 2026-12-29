@@ -94,6 +94,22 @@ class UpdateSessionConfigRequestTest {
     }
 
     @Test
+    void minGapIsSentTurnedOffAndCleared() {
+        assertEquals(
+                "{\"minGapMs\":3000}",
+                gson.toJson(UpdateSessionConfigRequest.builder().minGapMs(3000).build()));
+        assertEquals(
+                "{\"minGapMs\":0}",
+                gson.toJson(UpdateSessionConfigRequest.builder().minGapMs(0).build()));
+        assertEquals(
+                "{\"minGapMs\":null}",
+                gson.toJson(UpdateSessionConfigRequest.builder()
+                        .minGapMs(3000)
+                        .clearMinGapMs()
+                        .build()));
+    }
+
+    @Test
     void oneClearedFieldDoesNotDragTheOthersIn() {
         assertEquals(
                 "{\"autoRejectCalls\":true,\"maxReconnectAttempts\":null}",
@@ -134,6 +150,23 @@ class UpdateSessionConfigRequestTest {
         assertEquals(
                 new QuietHoursSetting(22, 7),
                 gson.fromJson("{\"quietHours\":{\"start\":22,\"end\":7}}", SessionConfig.class).quietHoursSetting());
+    }
+
+    @Test
+    void minGapIsZeroForNoneAndNullWhenTheSessionFollowsTheServer() {
+        assertEquals(null, gson.fromJson("{\"minGapMs\":null}", SessionConfig.class).minGapMs());
+        assertEquals(0, gson.fromJson("{\"minGapMs\":0}", SessionConfig.class).minGapMs());
+        assertEquals(3000, gson.fromJson("{\"minGapMs\":3000}", SessionConfig.class).minGapMs());
+    }
+
+    @Test
+    void backCompatibleConstructorsLeaveMinGapUnset() {
+        assertEquals(null, new SessionConfig(true, 5, 1000, false, null).minGapMs());
+        assertEquals(
+                "{\"autoRejectCalls\":true,\"quietHours\":{\"start\":22,\"end\":7}}",
+                gson.toJson(new UpdateSessionConfigRequest(
+                        true, null, null, null, false, false, false, false,
+                        new QuietHoursSetting(22, 7), false, false)));
     }
 
     @Test

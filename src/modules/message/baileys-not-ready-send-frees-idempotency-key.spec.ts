@@ -106,6 +106,7 @@ describe('a keyed Baileys send refused with the not-ready 409', () => {
         {
           provide: SendPacingService,
           useValue: {
+            handOver: (_: string, send: () => unknown) => send(),
             assertSendAllowed: jest.fn().mockResolvedValue(jest.fn()),
             recordSendFailure: jest.fn(),
             recordSendSuccess: jest.fn(),

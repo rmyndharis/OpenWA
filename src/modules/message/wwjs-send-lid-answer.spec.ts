@@ -122,6 +122,7 @@ describe('a whatsapp-web.js send whose number lookup answers the lid of the cont
     } as unknown as IWhatsAppEngine);
     const hooks = new HookManager();
     const pacing = {
+      handOver: (_: string, send: () => unknown) => send(),
       assertSendAllowed: () => Promise.resolve(() => undefined),
       recordSendSuccess: () => undefined,
       recordSendFailure: () => undefined,

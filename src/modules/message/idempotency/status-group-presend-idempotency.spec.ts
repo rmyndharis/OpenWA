@@ -78,6 +78,7 @@ function makeStatusService(engine: Partial<IWhatsAppEngine>) {
     execute: jest.fn((_event: string, data: unknown) => Promise.resolve({ continue: true, data })),
   };
   const pacing = {
+    handOver: (_: string, send: () => unknown) => send(),
     assertSendAllowed: jest.fn().mockResolvedValue(undefined),
     recordSendFailure: jest.fn(),
     recordSendSuccess: jest.fn(),

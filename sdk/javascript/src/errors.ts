@@ -42,8 +42,8 @@ export class OpenWAApiError extends OpenWAError {
   readonly code?: string;
   /**
    * The body's `reason`: with `SEND_PACING_LIMITED`, the rule that refused the send (`daily_cap`,
-   * `cold_daily_cap`, `breaker_open` or `quiet_hours`; later gateways can add rules). Undefined on every
-   * other error, the global rate limiter's 429 included, and from a gateway that does not send it.
+   * `cold_daily_cap`, `breaker_open`, `quiet_hours` or `min_gap`; later gateways can add rules). Undefined on
+   * every other error, the global rate limiter's 429 included, and from a gateway that does not send it.
    */
   readonly reason?: string;
   /**
@@ -127,7 +127,8 @@ export class OpenWAConflictError extends OpenWAApiError {
  * usually not transient: do not retry it before `retryAfterSeconds`, which then comes from the body:
  * a few seconds when only sends still in flight caused it, the rest of the failure breaker's cooldown
  * (`SEND_PACING_BREAKER_COOLDOWN_MS`, 15 minutes by default) after a run of send failures, the end of
- * the window during quiet hours, otherwise up to the next UTC day. `reason` names the rule that refused.
+ * the window during quiet hours, the rest of the minimum gap after the session's last send, otherwise up to
+ * the next UTC day. `reason` names the rule that refused.
  */
 export class OpenWARateLimitError extends OpenWAApiError {
   override name = 'OpenWARateLimitError';

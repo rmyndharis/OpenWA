@@ -244,6 +244,11 @@ export interface SessionConfig {
    * `null` when it follows `SEND_QUIET_HOURS`.
    */
   quietHours: QuietHoursSetting | false | null;
+  /**
+   * This session's own minimum gap between two sends, in milliseconds: `0` for none even when
+   * `SEND_PACING_MIN_GAP_MS` sets one, or `null` when it follows `SEND_PACING_MIN_GAP_MS`.
+   */
+  minGapMs: number | null;
 }
 
 /**
@@ -274,6 +279,11 @@ export interface UpdateSessionConfigRequest {
   linkPreview?: boolean | null;
   /** Quiet hours of this session: a window, `false` to opt out of `SEND_QUIET_HOURS`, `null` to follow it again. */
   quietHours?: QuietHoursSetting | false | null;
+  /**
+   * Minimum gap between two sends of this session, in whole milliseconds up to 3600000. A send that comes sooner is
+   * refused with `429 SEND_PACING_LIMITED`. `0` opts out of `SEND_PACING_MIN_GAP_MS`, `null` follows it again.
+   */
+  minGapMs?: number | null;
 }
 
 /** Masked per-session proxy configuration — credentials are never returned. */

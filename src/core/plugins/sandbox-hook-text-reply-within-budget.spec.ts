@@ -150,6 +150,7 @@ describe('a sandboxed hook handler that answers a message with a text reply', ()
       hookManager,
       {} as unknown as TemplateService,
       {
+        handOver: (_: string, send: () => unknown) => send(),
         assertSendAllowed: () => Promise.resolve(undefined),
         recordSendFailure: () => undefined,
         recordSendSuccess: () => undefined,

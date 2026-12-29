@@ -135,6 +135,7 @@ describe('a send a sandboxed hook starts while a keyed send is in flight', () =>
       hookManager,
       {} as unknown as TemplateService,
       {
+        handOver: (_: string, send: () => unknown) => send(),
         assertSendAllowed: () => Promise.resolve(undefined),
         recordSendFailure: () => undefined,
         recordSendSuccess: () => undefined,
