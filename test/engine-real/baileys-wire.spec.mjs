@@ -11,7 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { CHAT, PEER, lib, until } from './support/baileys-session.mjs';
+import { CHAT, PEER, lib, quiet, until } from './support/baileys-session.mjs';
 import { messageNode, startSocketSession } from './support/baileys-socket.mjs';
 
 const { encryptScheduledMessage } = await import('@whiskeysockets/baileys/lib/Utils/scheduled-messages.js');
@@ -722,3 +722,34 @@ test('own presence goes out for an account whose name has not synced', async t =
   await session.adapter.setOnlinePresence(false);
   assert.equal(session.written.at(-1), "<presence type='unavailable'/>");
 });
+
+for (const [type, kind, id] of [
+  ['contact', 'contactAction', '6281111111111@s.whatsapp.net'],
+  ['lid_contact', 'lidContactAction', PEER],
+]) {
+  test(`a contact deleted on the phone is no saved contact any more (${type})`, async t => {
+    const { adapter, sock } = await startSocketSession(t);
+    const { SET, REMOVE } = lib.proto.SyncdMutation.SyncdOperation;
+    const act = (operation, contact) =>
+      lib.processSyncAction(
+        { index: [type, id], operation, syncAction: { value: { [kind]: contact } } },
+        sock.ev,
+        sock.user,
+        undefined,
+        quiet,
+      );
+    const saved = async () => (await adapter.getContacts()).map(contact => contact.name);
+
+    act(SET, { fullName: 'Bob' });
+    sock.ev.emit('contacts.update', [{ id, notify: 'Bobby' }]);
+    act(SET, {}); // an action that names nobody takes no name away
+    assert.deepEqual(await saved(), ['Bob']);
+
+    act(REMOVE, { fullName: 'Bob' });
+    assert.deepEqual(await saved(), []);
+    assert.equal((await adapter.getContactById(id))?.pushName, 'Bobby');
+
+    act(SET, { fullName: 'Robert' });
+    assert.deepEqual(await saved(), ['Robert']);
+  });
+}
