@@ -247,9 +247,10 @@ class LruMap<K, V> {
 /**
  * How a chat deletion is dated: `at` (epoch ms) is the time a message must pass to be newer than it. A message stamped
  * with the whole second of `at` is told apart by the order it was observed in (see
- * {@link BaileysSessionStore.nextMessageOrder}), a later one being newer, which `ordered` allows: it does not once the
- * deletion came a second or more after the newest message it covered, as no message of that second is newer. `covered`
- * holds the ids of the messages the deletion named, which it covered whatever time their sender's clock stamped them.
+ * {@link BaileysSessionStore.nextMessageOrder}), a later one being newer, which `ordered` allows: it does not for a
+ * deletion that named no message and came a second or more after the newest it covered, as none of that second is newer.
+ * `covered` holds the ids of the messages the deletion named, which it covered whatever time their sender's clock
+ * stamped them.
  */
 interface DeletionDating {
   at: number;
@@ -851,10 +852,11 @@ export class BaileysSessionStore {
 
   /**
    * Hand what the chat's record holds unread to the persisted store, which writes it with the others a few seconds from
-   * now. Not once the account was unlinked: the rows then written would be the next one's.
+   * now. Not once the account was unlinked: the rows then written would be the next one's. Nor for the statuses, which
+   * expire unread: a restart lists their chat with the next one.
    */
   private noteUnread(key: string): void {
-    if (this.sessionId && !this.accountClears?.() && !this.isUnreadClosed) {
+    if (this.sessionId && !this.accountClears?.() && !this.isUnreadClosed && chatKind(key) !== 'status') {
       this.chatStateStore?.rememberUnread?.(this.sessionId, key, this.unreadOf(key));
     }
   }
@@ -1585,10 +1587,11 @@ export class BaileysSessionStore {
       );
       const bound = last ? last * 1000 : at;
       if (bound === undefined) return;
-      // No message of the newest covered second is newer than a deletion made a second or more after it.
-      const ordered = !(last && at !== undefined && Math.floor(at / 1000) > last);
       const named = (range?.messages ?? []).flatMap(message => message?.key?.id ?? []);
       const covered = named.length ? new Set(named) : undefined;
+      // No message of the newest covered second is newer than a deletion made a second or more after it. WhatsApp names
+      // the ones of that second it covers, so another that comes later is none of them, whenever the deletion was made.
+      const ordered = !!covered || !(last && at !== undefined && Math.floor(at / 1000) > last);
       const dates = action.initial ? this.syncedDeletions : this.liveDeletions;
       dates.set(id, laterDate(dates.get(id), { bound, at, ordered, covered }));
       return;

@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: `unreadCount` of a chat counts every message received since the chat was last read, where earlier versions
   gave the count of the last batch, mostly `1`. A client that adds up the values it sees has to take the last one. The
   first start after the upgrade still lists every chat as read.
+- Baileys: after a restart, `GET /api/sessions/:sessionId/chats` also lists a chat that has something unread but no
+  message the gateway still stores, with `timestamp` `0` and no `lastMessage`.
 - The data database gets the column `chat_states.unreadCount`. Before a rollback to 0.42.1, revert that migration with
   the image of 0.43.0, as `docs/14-migration-guide.md` describes. Without that, the counts kept until then come back with
   the next upgrade.
@@ -60,6 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lid, and a history chunk no longer takes a mark away.
 - Baileys: a chat deleted on the phone no longer stays listed when a message the deletion covers, a pin or a timer change
   reaches the gateway after it in one batch, as after a reconnect.
+- Baileys: a message sent in the same second as the last one of a deleted chat lists the chat again when it arrives after
+  the deletion, as on the phone. The chat stayed away until its next message.
 - Baileys: a contact deleted from the address book on the phone leaves `GET /api/sessions/:sessionId/contacts` at once.
   It was listed as saved until the gateway started again.
 - Baileys: a vote is reported as `poll.vote` also when the gateway knew the voter or the author of the poll by number or

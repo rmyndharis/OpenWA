@@ -330,32 +330,43 @@ test('a chat cleared on the phone has nothing from before that to read, and keep
   assert.equal(isMarked(session, CHAT), true);
 });
 
-test('a message sent in the last second of a deletion is unread, and one the deletion names is not', async t => {
-  const session = await startSocketSession(t);
-  const at = Number(now()) - 60;
-  const receive = async (id, seconds) => {
-    const attrs = { from: PEER, id, offline: '0', t: String(at + seconds) };
-    session.inject(messageNode(attrs, { conversation: id }));
-    await until(() => session.written.some(xml => new RegExp(`^<receipt .*id='${id}'`).test(xml)), `${id} to be taken`);
-  };
-  await receive('M1', 0);
-  await lists(session, CHAT, 1);
-  session.sock.ev.buffer();
-  const messages = [{ key: { remoteJid: PEER, fromMe: false, id: 'M0' }, timestamp: at + 5 }];
-  act(
-    session,
-    ['deleteChat', PEER, '1'],
-    { deleteChatAction: { messageRange: { lastMessageTimestamp: at + 5, messages } } },
-    -40,
-  );
-  await receive('M2', 5);
-  await receive('M3', 6);
-  session.sock.ev.flush();
-  await lists(session, CHAT, 2);
-  await receive('M0', 5);
-  await receive('M4', 7);
-  await lists(session, CHAT, 3);
-});
+// The buffer of the library releases what it holds on its own too, between any two of these.
+for (const split of [false, true]) {
+  const how = split ? ', each released on its own' : '';
+  test(`a message sent in the last second of a deletion is unread, and one the deletion names is not${how}`, async t => {
+    const session = await startSocketSession(t);
+    const at = Number(now()) - 60;
+    const receive = async (id, seconds) => {
+      const attrs = { from: PEER, id, offline: '0', t: String(at + seconds) };
+      session.inject(messageNode(attrs, { conversation: id }));
+      await until(
+        () => session.written.some(xml => new RegExp(`^<receipt .*id='${id}'`).test(xml)),
+        `${id} to be taken`,
+      );
+    };
+    await receive('M1', 0);
+    await lists(session, CHAT, 1);
+    session.sock.ev.buffer();
+    const messages = [{ key: { remoteJid: PEER, fromMe: false, id: 'M0' }, timestamp: at + 5 }];
+    act(
+      session,
+      ['deleteChat', PEER, '1'],
+      { deleteChatAction: { messageRange: { lastMessageTimestamp: at + 5, messages } } },
+      -40,
+    );
+    await receive('M2', 5);
+    if (split) {
+      session.sock.ev.flush();
+      await lists(session, CHAT, 1);
+    }
+    await receive('M3', 6);
+    session.sock.ev.flush();
+    await lists(session, CHAT, 2);
+    await receive('M0', 5);
+    await receive('M4', 7);
+    await lists(session, CHAT, 3);
+  });
+}
 
 test('a deletion that is told after a newer message leaves that one alone unread', async t => {
   const session = await startSocketSession(t);
