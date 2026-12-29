@@ -948,13 +948,18 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
    * How long a bulk batch, which waits instead of being refused, has to wait for its next item. After an item of a batch
    * a send that was refused meanwhile goes first: a batch that took every turn would keep the replies of the session out
    * until its end.
+   *
+   * `jitterMs` is the random part of the batch's own delay. It lengthens the gap after an item of a batch as well: the
+   * gap swallows a shorter delay whole, and the items would go out evenly spaced to the millisecond. Not after another
+   * send, where a batch that always waited longer than the gap would lose every turn to a steady stream of them.
    */
-  batchWaitMs(sessionId: string): number {
+  batchWaitMs(sessionId: string, jitterMs = 0): number {
     const gapMs = this.minGapMs(sessionId);
     const gap = this.gaps.get(sessionId);
-    const turnLeftMs = gap?.last?.batch && gap.refused ? TURN_LEFT_MS : 0;
+    const isAfterBatch = gap?.last?.batch === true;
+    const turnLeftMs = isAfterBatch && gap?.refused ? TURN_LEFT_MS : 0;
     return Math.max(
-      this.minGapWaitMs(sessionId, gapMs && gapMs + turnLeftMs),
+      this.minGapWaitMs(sessionId, gapMs && gapMs + turnLeftMs + (isAfterBatch ? jitterMs : 0)),
       this.hourlyWaitMs(sessionId, this.maxPerHour(sessionId), HOUR_MS + turnLeftMs),
     );
   }

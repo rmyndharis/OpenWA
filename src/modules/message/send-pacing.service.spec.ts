@@ -574,6 +574,26 @@ describe('SendPacingService', () => {
       expect(service.batchWaitMs('s1')).toBe(0);
     });
 
+    it("lengthens the gap by a batch's jitter after an item of a batch, and after no other send", async () => {
+      const { service } = build({ enabled: false, minGapMs: 5_000 });
+      await batchItem(service);
+      expect(service.batchWaitMs('s1', 1_200)).toBe(6_200);
+      // Beside the turn left to a refused send, which must not eat into it.
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+      expect(service.batchWaitMs('s1', 1_200)).toBe(8_200);
+
+      // A single send waits for the gap alone, and the batch does not fall behind a stream of them.
+      at(5_000);
+      await send(service);
+      expect(service.batchWaitMs('s1', 1_200)).toBe(5_000);
+    });
+
+    it("adds no wait for a batch's jitter when no gap is set", async () => {
+      const { service } = build({ enabled: false, minGapMs: null });
+      await batchItem(service);
+      expect(service.batchWaitMs('s1', 1_200)).toBe(0);
+    });
+
     it('keeps a turn once for a refused send, however short the gap is', async () => {
       const { service } = build({ enabled: false, minGapMs: 500 });
       await batchItem(service);

@@ -2447,6 +2447,26 @@ describe('BulkMessageService.processBatch', () => {
       expect(engine.sendTextMessage).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      ['the random part of its delay', true, 20],
+      ['nothing when the delay is not randomized', false, 0],
+    ])('has the wait before every item but the first take on %s', async (_label, randomizeDelay, jitterMs) => {
+      const random = jest.spyOn(Math, 'random').mockReturnValue(0.01);
+      const batch = makeBatch(2);
+      batch.options = { delayBetweenMessages: 0, randomizeDelay, stopOnError: false };
+      repo.findOne.mockResolvedValue(batch);
+      try {
+        await runProcessBatch();
+      } finally {
+        random.mockRestore();
+      }
+      expect(pacing.batchWaitMs.mock.calls).toEqual([
+        ['s1', 0],
+        ['s1', jitterMs],
+      ]);
+      expect(engine.sendTextMessage).toHaveBeenCalledTimes(2);
+    });
+
     it('looks again while it waits, so a gap that is lifted meanwhile holds it up no longer', async () => {
       repo.findOne.mockResolvedValue(makeBatch(1));
       pacing.batchWaitMs.mockReturnValueOnce(60 * 60_000);

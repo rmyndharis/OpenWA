@@ -153,6 +153,9 @@ const GAP_RECHECK_MS = 1_000;
 /** After how many of those looks it reads its row again. A cancel made on another node is in the row alone. */
 const ROW_RECHECK_LOOKS = 30;
 
+/** The most `randomizeDelay` adds to the time between two items. */
+const MAX_JITTER_MS = 2_000;
+
 /**
  * Per-process cap on concurrently-processing bulk batches. Each in-flight batch holds its full message
  * set (with base64 media) in memory and is dispatched fire-and-forget, so without a ceiling a burst of
@@ -182,6 +185,8 @@ interface BatchExecutionState {
   abortSignal: AbortSignal;
   linkPreview?: boolean;
   initiatedDuringMessageSent: boolean;
+  /** The random part of the delay before the current item, which the wait for a minimum gap takes on (batchWaitMs). */
+  jitterMs: number;
 }
 
 /** A terminal status only another writer can have put on a row this run still holds as PROCESSING. */
@@ -978,6 +983,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       abortSignal,
       linkPreview,
       initiatedDuringMessageSent,
+      jitterMs: 0,
     };
     await this.processBatchMessages(batch, state, lifetime);
     await lifetime.write(() => this.finalizeBatch(batch, state));
@@ -1077,7 +1083,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       // Pacing runs BEFORE the moderation gate, matching MessageService: a send policy forbids is not
       // offered to plugins at all. A refusal is a 429 that fails THIS item (honouring stopOnError),
       // not the batch — the allowance may free up, and a batch killed outright could not resume.
-      const admission = await this.admitItem(batch, chatId, writtenAs, state.abortSignal, lifetime);
+      const admission = await this.admitItem(batch, chatId, writtenAs, state, lifetime);
       if (!admission) {
         if (this.shuttingDown) state.abortedByShutdown = true;
         this.logger.log(`Batch ${batch.batchId} stopped at index ${i} while it waited for its turn`);
@@ -1305,7 +1311,8 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
 
     // Delay before next message (except for last)
     if (i < batch.messages.length - 1 && this.processingBatches.get(batch.id)) {
-      const delay = this.calculateDelay(batch.options);
+      state.jitterMs = batch.options.randomizeDelay ? Math.round(Math.random() * MAX_JITTER_MS) : 0;
+      const delay = batch.options.delayBetweenMessages + state.jitterMs;
       try {
         await sleep(delay, undefined, { signal: state.abortSignal });
       } catch (error) {
@@ -1334,13 +1341,13 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     batch: MessageBatch,
     chatId: string,
     writtenAs: string | undefined,
-    abortSignal: AbortSignal,
+    { abortSignal, jitterMs }: BatchExecutionState,
     lifetime: SessionWriteScope,
   ): Promise<{ settle: SettleAdmission | undefined } | undefined> {
     const { sessionId } = batch;
     let looks = 0;
     for (;;) {
-      const wait = this.pacing.batchWaitMs(sessionId);
+      const wait = this.pacing.batchWaitMs(sessionId, jitterMs);
       if (looks >= (wait > 0 ? ROW_RECHECK_LOOKS : 1)) {
         if ((await this.leftProcessing(batch)) || abortSignal.aborted || this.shuttingDown) return undefined;
         looks = 0;
@@ -1797,13 +1804,5 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
   /** How long the batch takes at least, with its own delay and what the session's minimum gap and hourly cap add. */
   leastDurationMs({ sessionId, options, messages }: Pick<MessageBatch, 'sessionId' | 'options' | 'messages'>): number {
     return this.pacing.batchDurationMs(sessionId, messages.length, options?.delayBetweenMessages || 3000);
-  }
-
-  private calculateDelay(options: { delayBetweenMessages: number; randomizeDelay: boolean }): number {
-    let delay = options.delayBetweenMessages;
-    if (options.randomizeDelay) {
-      delay += Math.random() * 2000; // Add 0-2 seconds random
-    }
-    return delay;
   }
 }
