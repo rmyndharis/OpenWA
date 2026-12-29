@@ -15,7 +15,7 @@
  * The rollout is server-side and gradual, so an account either receives statuses this way or does not.
  *
  * Since 7.0.1 the library registers a `CB:status` handler of its own, which hands the node to
- * `handleMessage` as if it were a `<message>` (in 7.2.4 via a `handleStatus` wrapper that sends a
+ * `handleMessage` as if it were a `<message>` (in 7.3.1 via a `handleStatus` wrapper that sends a
  * ParsingError nack for non-status/group/newsletter JIDs and still forwards the rest to
  * `handleMessage`). This patch replaces that wrapper and registration with the handler
  * OpenWA has shipped since 0.30.2. The node still goes through `processNode` and the offline queue's
@@ -32,7 +32,7 @@
  *    to Baileys' `handleMessage` so group statuses and channel statuses decode normally.
  *  - Personal contact statuses (`from="status@broadcast"` with `participant`) use the custom decrypt path
  *    where every outcome ends in one plain ack with no error code. `handleMessage` answers a decrypted
- *    message with a receipt and no ack, and a failed decryption with a retry receipt and an error ack.
+ *    message with a receipt and no ack, and a failed decryption with a retry receipt.
  *    The stream error names an `<ack class="status">` it never got, an error ack is reported to leave the
  *    stanza pending, and the plain ack is the only answer shown to clear it, so a status that does not
  *    decrypt is dropped, not retried.

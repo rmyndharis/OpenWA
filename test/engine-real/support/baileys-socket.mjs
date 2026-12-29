@@ -14,6 +14,7 @@ import { FakeChatStateStore, lib, memoryMessageStore, quiet, until } from './bai
 const require = createRequire(import.meta.url);
 const { writeRandomPadMax16 } = await import('@whiskeysockets/baileys/lib/Utils/generics.js');
 const { makeLibSignalRepository } = await import('@whiskeysockets/baileys/lib/Signal/libsignal.js');
+const { jidDecode } = lib;
 const { BaileysAdapter } = require('../../../dist/engine/adapters/baileys.adapter.js');
 const { WebSocketServer } = require('ws');
 
@@ -87,7 +88,7 @@ export async function startSocketSession(t, from, callbacks = {}) {
         },
         // Everyone has one device and a group one other member, so a send asks for neither.
         userDevicesCache: {
-          mget: users => Object.fromEntries(users.map(user => [user, [{ user, server: 'lid', device: 0 }]])),
+          mget: ids => Object.fromEntries(ids.map(id => [id, [{ ...jidDecode(id), device: 0 }]])),
           mset: () => undefined,
         },
         cachedGroupMetadata: async id => ({ id, participants: [{ id: '11111111111111@lid' }], addressingMode: 'lid' }),

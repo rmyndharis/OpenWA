@@ -99,10 +99,11 @@ async function start(t, { from, roster = [], callbacks, ...metadata } = {}) {
   return { ...session, replaced, answers, messages, sentBy };
 }
 
-/** The message a stanza carries. */
+/** The message a stanza carries. The copy for the account's own phone, which comes first, has it one level down. */
 const carried = xml => {
   const enc = Buffer.from(/<enc [^>]*>\s*([0-9a-f]+)\s*</.exec(xml)[1], 'hex');
-  return lib.proto.Message.decode(enc.subarray(0, -enc.at(-1)));
+  const message = lib.proto.Message.decode(enc.subarray(0, -enc.at(-1)));
+  return message.deviceSentMessage?.message ?? message;
 };
 
 const alone = (to, participant, edit) => [

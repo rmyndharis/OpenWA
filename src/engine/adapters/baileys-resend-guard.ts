@@ -43,11 +43,12 @@ const isWhole = ({ participants, isCommunity, isCommunityAnnounce, size }: Group
 /**
  * Who may be sent a message again.
  *
- * A device that cannot read a message asks for it by its id, and Baileys 7.2.4 answers whoever asks (GHSA-x2pr-g2wh-m7pq):
- * somebody the message never went to could have a group message or a status sent to them, and the keys in their request
- * replaced the session with them. scripts/patch-baileys-receipts.js asks here first. A one-to-one chat is not looked at:
- * a request there names its own chat, and the message is looked up in that one. Nobody is recorded for a broadcast list,
- * which this device does not send to: only the account itself may ask for a message of one.
+ * A device that cannot read a message asks for it by its id, and so can somebody the message never went to
+ * (GHSA-x2pr-g2wh-m7pq). Baileys 7.3.1 checks who asks, but after a restart it gives a status to anybody, and it refuses
+ * a member the list of their group leaves out. scripts/patch-baileys-receipts.js asks here first, and the answer given
+ * here takes the place of the library's. A one-to-one chat is not looked at: a request there names its own chat, and the
+ * message is looked up in that one. Nobody is recorded for a broadcast list, which this device does not send to: only the
+ * account itself may ask for a message of one.
  */
 export class BaileysResendGuard {
   /** Whom each group message and status went to, the latest {@link REMEMBERED_SENDS} of them. */
