@@ -1083,11 +1083,13 @@ adapter boundary — none silently stubs.
   linked to count, so a session linked to another number does not list the chats of the one before,
   and a row without a WhatsApp id (a pending or failed send) shows no chat, nor does a send the
   gateway stored before it knew the account's number, which names no account. A chat with a
-  persisted archive, pin or mute state is listed too, and a chat deleted on the phone stays out
+  persisted archive, pin or mute state is listed too, and so is one with something unread: each chat
+  keeps its `unreadCount`, `-1` for one marked unread by hand, and the next message, read or mark goes
+  on from there. A chat deleted on the phone stays out
   until a newer message arrives, or a mute, archive, pin or unread mark is set on it after the
   deletion and reaches the gateway once the deletion was applied (the chat is listed with that
-  state and without the messages the deletion covered, after a restart too, though an unread mark
-  is not kept across one), for as long as its persisted deletion row exists: an unlink removes those rows, and a chat deleted
+  state and without the messages the deletion covered, after a restart too), for as long as its
+  persisted deletion row exists: an unlink removes those rows, and a chat deleted
   before 0.27.0 has none, so such a chat is listed again while the gateway still stores its messages,
   unless the sync of the next link replays its deletion. A deletion the phone made, also while the
   session was unlinked, is weighed against the newest stored message of the chat, which a session that
@@ -1118,8 +1120,11 @@ adapter boundary — none silently stubs.
   restore holding it, and for a minute after a worker thread could not open the file or ended before it
   answered; a chat with no stored message (not kept under
   `STORE_EPHEMERAL_MESSAGES=false`, or removed by retention) and no persisted state comes back when
-  its next message arrives; `unreadCount` reads `0` until a message arrives, since nothing stored
-  records it; a contact stored under both its phone and its lid lists as two rows, as the live
+  its next message arrives; the unread counts are written together, five seconds after the first
+  change and when the session stops, so a crash loses the changes of its last five seconds, and those
+  made while the database refused the write, which a stop then loses as well; a chat that `BAILEYS_SESSION_STORE_MAX_ENTRIES` dropped
+  from memory counts from its next message on; a contact
+  stored under both its phone and its lid lists as two rows, as the live
   listing keeps them (but not the one that holds nothing newer than a deletion, once the chat's other
   spelling holds a message that re-created it, which a chat re-created under 0.36.0 or earlier does not
   get, as its deletion left no date); and when the chat states outgrow
@@ -1159,7 +1164,7 @@ adapter boundary — none silently stubs.
   Baileys applies the write locally and the deleted chat would be listed again. Such a chat is not
   listed, and the four writes and a `sendSeen` without message ids resolve `false`, until a newer
   message re-creates it. A deletion is dated by the newest message it covered (🔧²¹), so a message
-  sent after that one, and after any send of the gateway's own the deletion named, re-creates the chat however late it is delivered, and a chat that holds one is left listed. A mute, archive, pin or unread mark set on the chat after the deletion was made lists it again too, with that state and without the messages the deletion covered, none of which keys a write of it, when the gateway hears of it once it has applied the deletion; one it hears of in the same sync as the deletion, or before it, leaves the chat listed with its messages, but for a mute, archive or pin set before the deletion was made, which is reset as for a deletion learned after a message (below). An unmute, unarchive, unpin or read made after the deletion does not list it, nor does a change the gateway itself wrote: the library dates the echo of a write by the time the write started, so a change the account makes within a second of such a write of the same field of the same chat is taken for that echo. A restart forgets when the deletion was made, and so does the cap on `BAILEYS_SESSION_STORE_MAX_ENTRIES` when it drops the deletion's in-memory record, least recently used first, so afterwards only a newer message lists a deleted chat again; one a mute, archive, pin or unread mark had re-created before that stays listed, since its row keeps the date in both columns, and takes the changes of its state that follow, though the unread mark itself is kept in memory only. Once a message has re-created the chat of a person (a phone or a lid), the date stays as the floor of its messages, kept on the chat's state row in a column of its own, so a restart keeps it too: a contact stored under both its phone and its lid that a message re-created under one of them lists the other only for a message newer than the deletion, and no longer with the one it showed before, and a message at or before the floor keys no write of the chat. A deletion the gateway learns of after that message (it was offline for it, or the library's event buffer dropped it for the update of that message) leaves the chat listed as it is, but resets a mute, archive or pin an action set before the deletion was made; the time of that action is kept in memory only, so after a restart, or for a state no dated action set (one a history chunk carried), the state stays. When another spelling of the contact holds a message the deletion covered or named and none from after the range it covered, it keeps as the same floor the end of the range it covered, or the time of the latest send it named when that is later, held below the earliest message after that range among the newest ones the gateway keeps for each spelling of the chat; one made before the device was linked keeps none. The floor is held below the message that re-created the chat, so a message of the other spelling in the same second as that one, or one the deletion named that is later than it, is not told apart. An update of such a chat dated in a second that ends at or before the floor is the deleted conversation's and is not applied; one dated in the second the floor falls in, or later, is. The session that applied the deletion tells it by the date of the deletion instead (where the range it covered ends, for one the phone made), which a send of the gateway's own that the deletion named after it does not move, and it applies an update dated in the second of that date once the record of its message shows that it arrived after the deletion; the floor, read back after a restart or for a deletion the gateway learned of late, does move for such a send. The library merges the updates of one chat in a flush and dates the merged one by the last it took in, so a message from before the deletion that follows one from after it makes the merged update the deleted conversation's: it is not applied, and the unread count of the newer message is not counted. A group or a channel has no other spelling but keeps the floor on its row all the same, so such an update is refused after a restart too. For a phone the gateway maps to more than one lid (a reassigned number), each holder's lid chat keeps its own state row, deletion and floor, and a deletion or a message of one holder's chat leaves the other's as it is; the phone's own spelling keeps no floor. A row stored under the phone before the gateway knew of its second lid still applies to both holders' chats, a deletion in it included, until a message re-creates a holder's chat, which then takes no floor from it; the process that saw the deletion made of that holder clears it for both. A key restricted to selected chats reaches the chat's other spelling only through a reported lid mapping, so one whose list names a single spelling lists nothing for a chat a message re-created under the other. A send keeps the chat's disappearing timer; for such a phone, a send addressed to that phone alone goes without one, since the timer cannot be told apart between the two holders. A chat id not spelled the way the engine keys chats (`<id>@g.us`,
+  sent after that one, and after any send of the gateway's own the deletion named, re-creates the chat however late it is delivered, and a chat that holds one is left listed. A mute, archive, pin or unread mark set on the chat after the deletion was made lists it again too, with that state and without the messages the deletion covered, none of which keys a write of it, when the gateway hears of it once it has applied the deletion; one it hears of in the same sync as the deletion, or before it, leaves the chat listed with its messages, but for a mute, archive or pin set before the deletion was made, which is reset as for a deletion learned after a message (below). An unmute, unarchive, unpin or read made after the deletion does not list it, nor does a change the gateway itself wrote: the library dates the echo of a write by the time the write started, so a change the account makes within a second of such a write of the same field of the same chat is taken for that echo. A restart forgets when the deletion was made, and so does the cap on `BAILEYS_SESSION_STORE_MAX_ENTRIES` when it drops the deletion's in-memory record, least recently used first, so afterwards only a newer message lists a deleted chat again; one a mute, archive, pin or unread mark had re-created before that stays listed, since its row keeps the date in both columns, and takes the changes of its state that follow. Once a message has re-created the chat of a person (a phone or a lid), the date stays as the floor of its messages, kept on the chat's state row in a column of its own, so a restart keeps it too: a contact stored under both its phone and its lid that a message re-created under one of them lists the other only for a message newer than the deletion, and no longer with the one it showed before, and a message at or before the floor keys no write of the chat. A deletion the gateway learns of after that message (it was offline for it, or the library's event buffer dropped it for the update of that message) leaves the chat listed as it is, but resets a mute, archive or pin an action set before the deletion was made; the time of that action is kept in memory only, so after a restart, or for a state no dated action set (one a history chunk carried), the state stays. When another spelling of the contact holds a message the deletion covered or named and none from after the range it covered, it keeps as the same floor the end of the range it covered, or the time of the latest send it named when that is later, held below the earliest message after that range among the newest ones the gateway keeps for each spelling of the chat; one made before the device was linked keeps none. The floor is held below the message that re-created the chat, so a message of the other spelling in the same second as that one, or one the deletion named that is later than it, is not told apart. An update of such a chat dated in a second that ends at or before the floor is the deleted conversation's and is not applied; one dated in the second the floor falls in, or later, is. The session that applied the deletion tells it by the date of the deletion instead (where the range it covered ends, for one the phone made), which a send of the gateway's own that the deletion named after it does not move, and it applies an update dated in the second of that date once the record of its message shows that it arrived after the deletion; the floor, read back after a restart or for a deletion the gateway learned of late, does move for such a send. The library merges the updates of one chat in a flush and dates the merged one by the last it took in, so a message from before the deletion that follows one from after it makes the merged update the deleted conversation's: it is not applied, and the unread count of the newer message is not counted. A group or a channel has no other spelling but keeps the floor on its row all the same, so such an update is refused after a restart too. For a phone the gateway maps to more than one lid (a reassigned number), each holder's lid chat keeps its own state row, deletion and floor, and a deletion or a message of one holder's chat leaves the other's as it is; the phone's own spelling keeps no floor. A row stored under the phone before the gateway knew of its second lid still applies to both holders' chats, a deletion in it included, until a message re-creates a holder's chat, which then takes no floor from it; the process that saw the deletion made of that holder clears it for both. A key restricted to selected chats reaches the chat's other spelling only through a reported lid mapping, so one whose list names a single spelling lists nothing for a chat a message re-created under the other. A send keeps the chat's disappearing timer; for such a phone, a send addressed to that phone alone goes without one, since the timer cannot be told apart between the two holders. A chat id not spelled the way the engine keys chats (`<id>@g.us`,
   `<lid>@lid` or a phone jid, in any case, with no device suffix), such as a bare
   number, is served only by a message in memory: without one, the four writes and a `sendSeen` without
   message ids resolve `false`. With no usable message, clear and delete resolve `false`, and archive
@@ -1172,16 +1177,26 @@ adapter boundary — none silently stubs.
   memory or stored, since Baileys drops own keys from a receipt. A chat with no such message resolves
   `false`, so one holding only this account's own sends answers `POST chats/read` with
   `{"success": false}`, where whatsapp-web.js marks it read from the page-side chat object without
-  needing any local history.
+  needing any local history. The `unreadCount` a restart kept of such a chat goes back to `0` all the
+  same, or no read could reset it before the chat's next message; an unread mark stays, since undoing it
+  takes a message.
   With message ids, a group id the message store never held (history backfill) takes its receipt's
   participant from the author the gateway stored for it; one with no stored author is left out of the
   receipt, and the answer is `false` when no id could be named, or when all of them are the account's own messages.
   Once a receipt that names the chat's newest received message has gone out, `sendSeen` sets the chat's
   `unreadCount` back to `0` in the session's own chat list and sends nothing for it: Baileys reports the
   chat unread with each message received and lowers that for no receipt the session sends, so a chat read
-  through the gateway stayed listed as unread. The value is what Baileys last reported for the chat, an
-  increment and not a running total: a chat whose unread messages arrived one at a time is listed with
-  `1`. Baileys also counts a contact's encrypted edit or reaction, a pin, a keep-in-chat toggle, an album header, an
+  through the gateway stayed listed as unread. The value is the number of messages received since the chat
+  was last read, which the session adds up from what Baileys counts in each flush; the newest message
+  delivered again, alone or as the last of its batch, is counted once, one that a history chunk counted
+  already is counted again when it is delivered, and one the phone hands over for a
+  message that came without its content, which Baileys does not count, is counted too. The chat of statuses (`status@broadcast`) shows the count of the last flush
+  alone, as statuses are viewed one by one and expire. A read on another device of the account, the phone
+  included, lowers the count by the messages the receipt of that device names, and to `0` once the newest is
+  among them, also when that is a voice note it played: WhatsApp tells a linked device of such a read by the
+  receipt alone, and writes a read mark to the app state only for a chat marked unread by hand.
+  `clearChatMessages` resets the count as well, with no receipt, to the messages that came meanwhile.
+  Baileys also counts a contact's encrypted edit or reaction, a pin, a keep-in-chat toggle, an album header, an
   event RSVP, a comment on a message, a scheduled message still sealed, an option added to a poll, a notice that a status
   was shared on, a chat's sharing setting, a request for a bot's greeting, and a fast-ratchet sender-key distribution or
   a chat's root secret sent alone as a received message; one that arrives on its own does not raise the count,
@@ -1203,31 +1218,33 @@ adapter boundary — none silently stubs.
   after them is listed, and so is a count above their number.
   An unread mark set on the phone that Baileys delivers in the same batch just before such a message, as after a
   reconnect, is folded into that message's count by the library and is therefore not listed; the mark stays on the
-  account. A read synced from the phone in the same batch is folded in the same way, since its zero adds nothing to
-  their count, so it is not seen either: the chat keeps the count it had until the next read. A receipt that names only older messages leaves the count, and so does
-  one a newer message overtook, recorded or still being processed; a session restarted since holds
-  no received message to compare, and takes any received id for the read. Only a chat marked unread by
+  account. The undo of a mark synced from the phone in the same batch is folded in the same way, since its zero adds
+  nothing to their count, so it is not seen either: the chat keeps what it held until the next read. Told
+  after messages newer than it, a mark or its undo leaves their count as it is. A receipt that names only older messages
+  takes those off the count, and one a newer message overtook, recorded or still being processed, takes off what it
+  covered; the newest message stays unread in both cases. A message goes off the count once, however often it is named,
+  and not after a read of the whole chat. Of the messages from before its last start the session does not know which
+  were read: until the whole chat is read, each goes off the count the first time it is named. A message that reaches the
+  session after the receipt of the phone that read it, as one that could be decrypted only on its second delivery,
+  counts as unread until the next read. A session restarted since compares the messages a read names with the newest
+  stored one, and takes any received id for the read when the account sent that one. Only a chat marked unread by
   hand (listed with `unreadCount` `-1`, by `markUnread` or on the phone) takes a second write,
   `chatModify` with `markRead: true`, which undoes the mark in the account's app state. A message received after
   the mark puts its count in place of the `-1`; the session remembers a mark it has listed, and the read that
   covers the message undoes it as well. A mark the session never listed is not remembered: one that Baileys
   delivers in one batch with a message, as after a reconnect, arrives as that message's count alone, so the read
-  sends the receipt and the mark stays on the account. A read on the phone delivered in one batch with a newer
-  message is not seen either, and the next read then sends the write once more than needed.
+  sends the receipt and the mark stays on the account. The undo of a mark on the phone delivered in one batch with a
+  newer message is not seen either, and the next read then sends the write once more than needed.
   That write is keyed as the four writes are, except that the stored message standing in for a session
   with none in memory is the newest _received_ one, and it is never sent without a range: what the
   phone does with a read mark that names no message is not established. It does not change the answer.
   When WhatsApp refuses it or does not confirm it within the request budget, a warning is logged,
   `POST chats/read` still answers `{"success": true}` for the receipt, and the chat stays marked unread: it is
   listed with `-1`, also where a message's count stood in place of the mark. A write WhatsApp confirms only
-  after that budget is replayed by Baileys as a count of `0`, which also clears the count of a message received
-  in the meantime. A write confirmed in time is replayed before the read returns, or while Baileys' event buffer
-  still holds it, and the session then keeps the count of a message received after the read reset the counts; a read
-  made on the phone while the buffer still holds that replay (a tenth of a second, longer while other work keeps the
-  buffer open) reaches the session together with it, is taken for it, and leaves the count of the message it read
-  listed until the next read.
-  A session restarted since the mark was set no longer lists it (`unreadCount` reads `0`, as above), so
-  its read sends the receipt alone and the mark stays on the account.
+  after that budget is replayed by Baileys as a count of `0`, which leaves the messages received after the write
+  was made. A write confirmed in time is replayed before the read returns, or while Baileys' event buffer
+  still holds it, and the session then keeps the count of a message received after the read reset the counts.
+  A mark is kept over a restart as the count is, so a read made after one undoes it too.
 - **`setProfileName` / `setProfilePicture` / `deleteProfilePicture` refusals (baileys).**
   whatsapp-web.js raises a `403` for a name change its page says cannot be made (`setDisplayName` resolves
   `false` only then) and for a picture change or removal WhatsApp refuses: both picture writes are sent in the page

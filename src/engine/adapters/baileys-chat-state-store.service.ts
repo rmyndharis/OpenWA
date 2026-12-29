@@ -1,6 +1,6 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { LessThan, LessThanOrEqual, Repository } from 'typeorm';
+import { In, IsNull, LessThan, LessThanOrEqual, MoreThan, Not, Repository } from 'typeorm';
 import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 import { ChatState } from './baileys-chat-state.entity';
 import { createLogger } from '../../common/services/logger.service';
@@ -30,6 +30,12 @@ export type ChatStateValue = {
   updatedAt?: number;
   observed?: ChatStateField[];
 };
+
+/** What a chat holds unread, as {@link ChatState.unreadCount} keeps it, under the spelling it is counted under. */
+export interface UnreadCount {
+  chatId: string;
+  unreadCount: number;
+}
 
 /**
  * Narrow read/write port over the persisted `chat_states` table. The Baileys session store depends on
@@ -73,6 +79,20 @@ export interface ChatStateStore {
   forget(sessionId: string, chatIds: string[]): Promise<void>;
   /** Re-read one session's rows from the table (a start: another node may have written them since). */
   refreshSession(sessionId: string): Promise<void>;
+  /**
+   * What the chats of a session hold unread, for a start. No part of {@link get}: the running engine counts, and hands
+   * each change to {@link rememberUnread}. Rejects when the table cannot be read.
+   */
+  unreadCounts?(sessionId: string): Promise<UnreadCount[]>;
+  /** Note what a chat holds unread, 0 for nothing: the last note of each chat is written, a few seconds later. */
+  rememberUnread?(sessionId: string, chatId: string, unreadCount: number): void;
+  /**
+   * Write what is noted of a session now and wait for its writes under way. Never rejects. What the table refuses the
+   * `last` time (a stop, a handover) is dropped: written later, it could land on the counts of the node that took over.
+   */
+  flushUnread?(sessionId: string, last?: boolean): Promise<void>;
+  /** Drop the counts of a session, noted and written (a new link, whose history sync tells its own). */
+  forgetUnread?(sessionId: string): Promise<void>;
 }
 
 const DEFAULT_STATE: ChatStateValue = {
@@ -146,6 +166,19 @@ type SessionWrites = { pending: Set<Promise<void>>; seq: number; generation: num
 
 const SEP = '\u0000'; // a null byte never appears in a session name or JID, so the join cannot collide
 
+/** The `updatedAt` of a row that holds an unread count alone: every write of a state dates its row, and none has. */
+const NO_STATE = new Date(0);
+
+/**
+ * How long a changed unread count waits to be written with the others, which is what a crash can lose: a busy session
+ * costs a few statements each time, not one per message. A refused write waits longer for its next try, as one on
+ * SQLite can hold the event loop for the whole busy timeout.
+ */
+export const UNREAD_WRITE_DELAY_MS = 5_000;
+const UNREAD_RETRY_DELAY_MS = 30_000;
+/** How many chats one statement of that write names. */
+const UNREAD_WRITE_CHATS = 500;
+
 // One global LRU across all sessions, default 5000, matching the other engine maps. A
 // many-session deployment with large chat lists should raise BAILEYS_CHAT_STATE_CACHE_MAX; an evicted
 // row stays persisted and both paths read-through on a miss (the read warms lazily, the write merges
@@ -159,7 +192,9 @@ export const CHAT_STATE_CACHE_DEFAULT = 5000;
  * The read is synchronous (the chat list cannot await a query), so the table is loaded into an in-memory
  * map on boot and kept warm by write-through. Live `chats.update` mutations update it (an unmute arrives
  * as `muteEndTime: null` and correctly clears); a fresh process rehydrates from the table, which is why
- * a chat muted before a restart still reads muted afterwards.
+ * a chat muted before a restart still reads muted afterwards. What a chat holds unread is kept in the same
+ * table and not in the map: an engine reads it once, at its start, and notes each change here
+ * ({@link rememberUnread}).
  */
 @Injectable()
 export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
@@ -213,6 +248,10 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
   private readonly touched = new Map<string, number>();
   /** The `updatedAt` of the last write, so the next one never shares it (see {@link stamp}). */
   private lastStamp = 0;
+  /** The unread counts noted and not written yet, by session and chat. */
+  private readonly unread = new Map<string, Map<string, number>>();
+  private unreadTimer?: NodeJS.Timeout;
+  private unreadRefused = false;
 
   constructor(
     @InjectRepository(ChatState, 'data')
@@ -235,6 +274,7 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
     this.absent.clear();
     try {
       const rows = await this.repo.find({
+        where: { updatedAt: MoreThan(NO_STATE) },
         order: { updatedAt: 'DESC' },
         take: this.maxEntries > 0 ? this.maxEntries : undefined,
       });
@@ -546,6 +586,8 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
   ): Promise<boolean> {
     const columns: Record<string, unknown> = { ...values, observed: values.observed?.join(',') };
     delete columns.updatedAt;
+    // The row can be one an unlinked account left, whose count must not pass to the next one with it.
+    if (this.clearedUpTo.has(sessionId)) columns.unreadCount = null;
     try {
       await this.repo.upsert({ sessionId, chatId, ...columns, updatedAt: at }, ['sessionId', 'chatId']);
       return true;
@@ -609,7 +651,10 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
     // again later: rows the next account writes meanwhile stay, and it is handed none of the old ones.
     if (before) this.hideUpTo(sessionId, before);
     const writes = this.writesOf(sessionId);
-    if (!before) writes.generation++;
+    if (!before) {
+      writes.generation++;
+      this.unread.delete(sessionId);
+    }
     await Promise.allSettled([...writes.pending]);
     // Whole once every row went: then the empty cache still holds all of them, and a miss needs no query.
     let whole = false;
@@ -646,6 +691,7 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
   forgetSession(sessionId: string): void {
     this.completeSessions.delete(sessionId);
     this.clearedUpTo.delete(sessionId);
+    this.unread.delete(sessionId);
     if (this.sessionWrites.get(sessionId)?.pending.size === 0) this.sessionWrites.delete(sessionId);
   }
 
@@ -745,9 +791,10 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
   /** The clears each running watch of watchRawRowHider has seen. */
   private readonly watchedHides = new Set<Map<string, Date>>();
 
+  /** Whether a row read holds a state of the account linked now: not an unlinked one's, nor an unread count alone. */
   private visible(row: ChatState): boolean {
-    const hidden = this.clearedUpTo.get(row.sessionId);
-    return !hidden || !row.updatedAt || new Date(row.updatedAt).getTime() > hidden.getTime();
+    const hidden = this.clearedUpTo.get(row.sessionId) ?? NO_STATE;
+    return !row.updatedAt || new Date(row.updatedAt).getTime() > hidden.getTime();
   }
 
   /**
@@ -802,7 +849,7 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
     let rows: ChatState[] | undefined;
     try {
       rows = await this.repo.find({
-        where: { sessionId },
+        where: { sessionId, updatedAt: MoreThan(NO_STATE) },
         order: { updatedAt: 'DESC' },
         take: this.maxEntries > 0 ? this.maxEntries : undefined,
       });
@@ -843,6 +890,124 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
     ) {
       this.completeSessions.add(sessionId);
     }
+  }
+
+  async unreadCounts(sessionId: string): Promise<UnreadCount[]> {
+    // What an earlier engine left noted goes first. What the table refuses again stays noted, newer than its row.
+    await this.flushUnread(sessionId);
+    const rows = this.clearedUpTo.has(sessionId)
+      ? []
+      : await this.repo.find({
+          select: { chatId: true, unreadCount: true },
+          where: { sessionId, unreadCount: Not(IsNull()) },
+        });
+    const counts = new Map(rows.map(row => [row.chatId, row.unreadCount]));
+    for (const [chatId, count] of this.unread.get(sessionId) ?? []) counts.set(chatId, count);
+    return [...counts].flatMap(([chatId, unreadCount]) => (unreadCount ? [{ chatId, unreadCount }] : []));
+  }
+
+  rememberUnread(sessionId: string, chatId: string, unreadCount: number): void {
+    const noted = this.unread.get(sessionId) ?? new Map<string, number>();
+    this.unread.set(sessionId, noted.set(chatId, unreadCount));
+    this.scheduleUnread(UNREAD_WRITE_DELAY_MS);
+  }
+
+  /** One timer at a time, started by the first change it waits for, so no session can put the write off. */
+  private scheduleUnread(delayMs: number): void {
+    this.unreadTimer ??= setTimeout(() => {
+      void Promise.all([...this.unread.keys()].map(sessionId => this.flushUnread(sessionId))).then(() => {
+        this.unreadTimer = undefined;
+        if (this.unread.size) this.scheduleUnread(this.unreadRefused ? UNREAD_RETRY_DELAY_MS : UNREAD_WRITE_DELAY_MS);
+      });
+    }, delayMs);
+    this.unreadTimer.unref();
+  }
+
+  async flushUnread(sessionId: string, last = false): Promise<void> {
+    const { generation, pending } = this.writesOf(sessionId);
+    const noted = this.unread.get(sessionId);
+    if (noted && !this.clearedUpTo.has(sessionId)) {
+      // Taken now, for the chats' write chains: a count noted from here on belongs after what is queued on its chat by
+      // then, as after the deletion a new message re-creates it from.
+      this.unread.delete(sessionId);
+      const keys = [...noted.keys()].map(chatId => this.key(sessionId, chatId));
+      void this.enqueue(sessionId, keys, () => this.writeUnread(sessionId, noted, generation, last));
+    }
+    await Promise.allSettled([...pending]);
+  }
+
+  /**
+   * Writes the counts taken. What the table refuses is noted again, under anything noted since, and goes with the next
+   * write: never to the recovery queue, whose place the messages received meanwhile need. Held back while the rows of
+   * an unlinked account wait to be cleared, which would take the next account's counts with them.
+   */
+  private async writeUnread(
+    sessionId: string,
+    counts: ReadonlyMap<string, number>,
+    generation: number,
+    last: boolean,
+  ): Promise<void> {
+    if (this.cleared(sessionId, generation)) return;
+    const noteAgain = (): void => {
+      if (!last) this.unread.set(sessionId, new Map([...counts, ...(this.unread.get(sessionId) ?? [])]));
+    };
+    if (this.clearedUpTo.has(sessionId)) return noteAgain();
+    try {
+      await this.persistUnread(sessionId, counts);
+      this.unreadRefused = false;
+    } catch (err) {
+      if (this.cleared(sessionId, generation)) return;
+      this.unreadRefused = true;
+      noteAgain();
+      this.logger.warn(
+        `Failed to persist unread counts of ${counts.size} chats${last ? ', which are lost with the stop' : ''}: ` +
+          (err instanceof Error ? err.message : String(err)),
+      );
+    }
+  }
+
+  /**
+   * The count alone is written, and the row's date left as it is: it ranks the rows of a person's two spellings, and
+   * tells a kept write of the state from a newer one. A chat with no row gets one that holds nothing else, which goes
+   * with its count.
+   */
+  private async persistUnread(sessionId: string, counts: ReadonlyMap<string, number>): Promise<void> {
+    const chatsOf = new Map<number, string[]>();
+    for (const [chatId, count] of counts) {
+      const chats = chatsOf.get(count);
+      if (chats) chats.push(chatId);
+      else chatsOf.set(count, [chatId]);
+    }
+    for (const [count, all] of chatsOf) {
+      for (let i = 0; i < all.length; i += UNREAD_WRITE_CHATS) {
+        const chatIds = all.slice(i, i + UNREAD_WRITE_CHATS);
+        const chats = { sessionId, chatId: In(chatIds) };
+        const { affected } = await this.repo.update(chats, {
+          unreadCount: count || null,
+          updatedAt: () => '"updatedAt"',
+        });
+        if (!count) await this.repo.delete({ ...chats, updatedAt: NO_STATE });
+        else if (affected !== chatIds.length) {
+          await this.repo
+            .createQueryBuilder()
+            .insert()
+            .values(chatIds.map(chatId => ({ sessionId, chatId, unreadCount: count, updatedAt: NO_STATE })))
+            .orIgnore()
+            .updateEntity(false)
+            .execute();
+        }
+      }
+    }
+  }
+
+  async forgetUnread(sessionId: string): Promise<void> {
+    this.unread.delete(sessionId);
+    await Promise.allSettled([...this.writesOf(sessionId).pending]);
+    await this.repo.update(
+      { sessionId, unreadCount: Not(IsNull()) },
+      { unreadCount: null, updatedAt: () => '"updatedAt"' },
+    );
+    await this.repo.delete({ sessionId, updatedAt: NO_STATE });
   }
 
   /**

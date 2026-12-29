@@ -21,9 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It answered `409` until then.
 - Baileys: `group.update` is also sent when WhatsApp suspends a group or releases it, and when reports to its admins are
   switched on or off, with empty `changes`.
+- Baileys: `unreadCount` of a chat is the number of messages received since the chat was last read, here or on the phone,
+  or cleared through the API. It was that of the last batch, `1` as a rule, and a read on the phone left it.
 
 ### Fixed
 
+- Baileys: the chat list keeps the unread count of a chat, and an unread mark set by hand, when the gateway restarts or
+  another node takes the session over. Every chat was listed as read until its next message
+  ([#2345](https://github.com/rmyndharis/OpenWA/discussions/2345)).
+- Baileys: a message the phone hands over for one that reached the gateway without its content, as the first one from an
+  ad does, counts as unread.
 - Baileys: a contact deleted from the address book on the phone leaves `GET /api/sessions/:sessionId/contacts` at once.
   It was listed as saved until the gateway started again.
 - Baileys: an account that asked to appear offline stays so when its push name changes, the first sync of the name after

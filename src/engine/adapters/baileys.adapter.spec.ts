@@ -217,8 +217,8 @@ jest.mock('@whiskeysockets/baileys', () => ({
   generateMessageIDV2: jest.fn(() => `3EB0CHANGE${Math.random()}`),
   // Plain JSON stands in for the library's Buffer-aware replacer and reviver.
   BufferJSON: { replacer: (_key: string, value: unknown) => value, reviver: (_key: string, value: unknown) => value },
-  // What Baileys counts as unread: every message of these tests is real content, so this is identity-true.
-  isRealMessage: jest.fn(() => true),
+  // What Baileys counts as unread: every message of these tests is real content, but for the protocol messages.
+  isRealMessage: jest.fn(({ message }: { message?: { protocolMessage?: unknown } }) => !message?.protocolMessage),
   // The chat a message is filed under: its own, or the sender's for a broadcast list; without a device suffix.
   getChatId: jest.fn(
     ({ remoteJid, participant, fromMe }: { remoteJid: string; participant?: string; fromMe?: boolean }) =>
@@ -10793,6 +10793,49 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
     expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 1 })]);
   });
 
+  it('sendSeen takes the messages it names off the count a restart kept, and leaves the newest stored one', async () => {
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    fakeSock.fire('connection.update', { connection: 'open' });
+    const { sessionStore } = adapter as unknown as { sessionStore: BaileysSessionStore };
+    sessionStore.seedStoredPreviews([{ chatId: '628111@c.us', id: 'M2', fromMe: false, timestamp: 1700000020 }]);
+    sessionStore.seedUnread([{ chatId: '628111@s.whatsapp.net', unreadCount: 2 }]);
+    expect(await adapter.sendSeen('628111@c.us', ['M1'])).toBe(true);
+    expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 1 })]);
+    expect(await adapter.sendSeen('628111@c.us', ['M1'])).toBe(true);
+    expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 1 })]);
+    expect(await adapter.sendSeen('628111@c.us', ['M1', 'M2'])).toBe(true);
+    expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 0 })]);
+  });
+
+  // Messages not kept (STORE_EPHEMERAL_MESSAGES=false) or removed by retention: no receipt can name one, and the chat
+  // would stay unread, whatever reads it, until its next message.
+  it('sendSeen reads a chat whose count a restart kept without a message of it, though no receipt goes out', async () => {
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    fakeSock.fire('connection.update', { connection: 'open' });
+    const { sessionStore } = adapter as unknown as { sessionStore: BaileysSessionStore };
+    sessionStore.seedUnread([
+      { chatId: '628111@s.whatsapp.net', unreadCount: 2 },
+      { chatId: '628222@s.whatsapp.net', unreadCount: -3 },
+    ]);
+    const counts = async () => (await adapter.getChats()).map(chat => [chat.id, chat.unreadCount]);
+    expect(await adapter.sendSeen('628111@c.us', [])).toBe(false); // asks for nothing
+    expect(await counts()).toEqual([
+      ['628111@c.us', 2],
+      ['628222@c.us', 2],
+    ]);
+    expect(await adapter.sendSeen('628111@c.us')).toBe(false);
+    expect(await adapter.sendSeen('628222@c.us')).toBe(false);
+    // The mark beneath the other's count is still on the account, and takes a message to undo.
+    expect(await counts()).toEqual([
+      ['628111@c.us', 0],
+      ['628222@c.us', -1],
+    ]);
+    expect(fakeSock.readMessages).not.toHaveBeenCalled();
+    expect(fakeSock.chatModify).not.toHaveBeenCalled();
+  });
+
   describe('a read while the session is still processing a message Baileys has counted', () => {
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
     const baileys = jest.requireMock('@whiskeysockets/baileys') as {
@@ -11109,6 +11152,30 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
     fakeSock.fire('connection.update', { connection: 'open' });
     expect(await adapter.deleteChat('628999@s.whatsapp.net')).toBe(false);
     expect(fakeSock.chatModify).not.toHaveBeenCalled();
+  });
+
+  it('clearChatMessages resets the unread count of the chat, but not under a message that came meanwhile', async () => {
+    const adapter = await readyWithMessage();
+    const counted = (count: number) => [{ id: '628111@s.whatsapp.net', unreadCount: count }];
+    fakeSock.fire('chats.update', counted(1));
+    fakeSock.chatModify.mockImplementationOnce(async () => {
+      fakeSock.fire('chats.update', counted(1));
+      fakeSock.fire('messages.upsert', {
+        type: 'notify',
+        messages: [
+          {
+            key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'M2' },
+            message: { conversation: 'wait' },
+            messageTimestamp: 1700000021,
+          },
+        ],
+      });
+      await new Promise(r => setImmediate(r)); // let async processInboundMessage complete
+    });
+    expect(await adapter.clearChatMessages('628111@c.us')).toBe(true);
+    expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 1 })]);
+    expect(await adapter.clearChatMessages('628111@c.us')).toBe(true);
+    expect(await adapter.getChats()).toEqual([expect.objectContaining({ unreadCount: 0 })]);
   });
 
   it('clearChatMessages clears via chatModify with the last message', async () => {

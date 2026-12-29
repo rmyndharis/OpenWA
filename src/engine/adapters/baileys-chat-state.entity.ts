@@ -1,7 +1,7 @@
 import { Column, Entity, PrimaryColumn, UpdateDateColumn } from 'typeorm';
 
 /**
- * Persisted per-session chat app-state (mute / archive / pin) on the `data` connection. Baileys cannot
+ * Persisted per-session chat app-state (mute / archive / pin) and unread count on the `data` connection. Baileys cannot
  * re-deliver these on a reconnect: history sync is skipped once paired and `resyncAppState` only ships
  * mutations newer than the persisted version, so an already-applied mute is never re-emitted, and the
  * library keeps no queryable copy (only LTHash MACs). Measured live: after a reconnect, 0 of the synced
@@ -23,7 +23,7 @@ export class ChatState {
    * Chat id in the raw Baileys dialect, one row per conversation: `<phone>@s.whatsapp.net` for a person
    * (also when WhatsApp synced the state under their lid, once the lid resolves), `<lid>@lid` while it
    * does not, and a group's own id. A row filed under a lid twin is folded onto the phone JID on the
-   * chat's next change.
+   * chat's next change. The unread count alone stays where it is counted ({@link unreadCount}).
    */
   @PrimaryColumn()
   chatId!: string;
@@ -80,6 +80,18 @@ export class ChatState {
   })
   deletionFloor!: number | null;
 
+  /**
+   * What the chat holds unread, null for nothing: the messages received since it was last read, or, for a chat marked
+   * unread by hand, -1 for the mark and one less for each message received on top of it. Kept under the spelling the
+   * chat's messages are counted under, so for a person it can sit on a row of their lid beside the one that holds the
+   * state under their phone. A row that holds nothing else is no state: no state write has dated it, and its `updatedAt`
+   * is the epoch. A release that does not know the column reads such a row as a chat with no state (docs/14, Known
+   * Upgrade Hazards).
+   */
+  @Column({ type: 'integer', nullable: true })
+  unreadCount!: number | null;
+
+  /** When a write last changed the row's state; the unread count leaves it as it is. */
   @UpdateDateColumn()
   updatedAt!: Date;
 }

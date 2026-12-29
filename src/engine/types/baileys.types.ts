@@ -55,7 +55,7 @@ export interface BaileysAdapterConfig {
   messageStore?: BaileysMessageStore;
   /** Persisted, cross-session lid->phone resolution table. Backs lid resolution beyond the in-memory map. */
   lidMappingStore?: LidMappingStore;
-  /** Persisted per-session mute/archive/pin, so those chat fields survive a reconnect Baileys cannot resync. */
+  /** Persisted per-session mute/archive/pin and unread count, which survive a reconnect Baileys cannot resync. */
   chatStateStore?: ChatStateStore;
   /** The newest stored message per chat, read once per engine to list the chats a new engine starts without. */
   storedChatPreviews?: StoredChatPreviewSource;

@@ -153,6 +153,94 @@ describe('sendSeen', () => {
       await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us', ['M9'])).resolves.toBe(true);
       expect(clearUnread).toHaveBeenCalledWith('628123@c.us', false);
     });
+
+    it.each([
+      ['leaves out the newest stored message', ['M0'], []],
+      ['names it', ['M0', 'M1'], [['628123@c.us', false]]],
+      ['names none, being keyed to the newest received one', undefined, [['628123@c.us', false]]],
+    ])('after a restart, resets the count by the stored messages for a read that %s', async (_what, ids, resets) => {
+      const { host, clearUnread } = reading({
+        lastInboundMessage: () => null,
+        newestInboundId: () => 'M1',
+        isMarkedUnread: () => false,
+        lidOf: () => null,
+      });
+      const row = () => Promise.resolve({ id: 'M0', fromMe: false, timestamp: LAST.timestamp });
+      await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us', ids, undefined, row)).resolves.toBe(true);
+      expect(clearUnread.mock.calls).toEqual(resets);
+    });
+  });
+
+  it.each([
+    ['nothing of the chat', {}, [['628123@c.us', false]]],
+    ['a received message that no receipt could be keyed to', { newestInboundId: () => 'M1' }, []],
+    ['one it is still processing', { hasUnrecordedInbound: () => true }, []],
+  ])('resets the count without a receipt when it holds %s', async (_what, held, resets) => {
+    const readMessages = jest.fn();
+    const clearUnread = jest.fn();
+    const host = makeHost({
+      getSocket: () => ({ readMessages }) as unknown as WASocket,
+      lastInboundMessage: () => null,
+      clearUnread,
+      ...held,
+    });
+    await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us')).resolves.toBe(false);
+    expect(readMessages).not.toHaveBeenCalled();
+    expect(clearUnread.mock.calls).toEqual(resets);
+  });
+
+  describe('what an overtaken read takes off the count', () => {
+    const lowered = async (messageIds: string[] | undefined, overrides: Record<string, unknown>) => {
+      const readCovered = jest.fn();
+      const readNamed = jest.fn();
+      const host = makeHost({
+        getSocket: () => ({ readMessages: jest.fn().mockResolvedValue(undefined) }) as unknown as WASocket,
+        unreadRecorded: () => ({ count: 5, upTo: 9 }),
+        hasUnrecordedInbound: () => true,
+        readCovered,
+        readNamed,
+        ...overrides,
+      });
+      await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us', messageIds)).resolves.toBe(true);
+      return { covered: readCovered.mock.calls as unknown[][], named: readNamed.mock.calls as unknown[][] };
+    };
+
+    it('is all that was recorded when it names the newest of that, or no message at all', async () => {
+      const all = { covered: [['628123@c.us', { count: 5, upTo: 9 }]], named: [] };
+      expect(await lowered(undefined, {})).toEqual(all);
+      expect(await lowered(['M1'], {})).toEqual(all);
+    });
+
+    it('is what was counted when the read went out, not what came meanwhile', async () => {
+      let count = 5;
+      const getSocket = () => ({ readMessages: jest.fn(() => Promise.resolve((count = 6))) }) as unknown as WASocket;
+      const { covered } = await lowered(undefined, { getSocket, unreadRecorded: () => ({ count, upTo: 9 }) });
+      expect(covered).toEqual([['628123@c.us', { count: 5, upTo: 9 }]]);
+    });
+
+    it('is the messages it names when the newest is not among them', async () => {
+      expect(await lowered(['M0', 'M00'], { hasUnrecordedInbound: () => false })).toEqual({
+        covered: [],
+        named: [['628123@c.us', ['M0', 'M00']]],
+      });
+    });
+  });
+
+  // A channel's posts are addressed to nobody, so the stored lookup, which asks for messages to the account, finds none.
+  it('names the newest stored post of a channel after a restart', async () => {
+    const channel = '120363000000000002@newsletter';
+    const readMessages = jest.fn().mockResolvedValue(undefined);
+    const clearUnread = jest.fn();
+    const host = makeHost({
+      getSocket: () => ({ readMessages }) as unknown as WASocket,
+      lastInboundMessage: () => null,
+      newestInboundId: () => 'POST',
+      clearUnread,
+    });
+    const nothing = () => Promise.resolve(null);
+    await expect(new BaileysContacts(host, 500).sendSeen(channel, undefined, undefined, nothing)).resolves.toBe(true);
+    expect(readMessages).toHaveBeenCalledWith([{ remoteJid: channel, id: 'POST', fromMe: false }]);
+    expect(clearUnread).toHaveBeenCalledWith(channel, false);
   });
 
   describe('a message the session is still processing', () => {

@@ -46,11 +46,13 @@ export const PG_SPECS = [
   'src/engine/adapters/baileys.adapter.spec.ts',
   'src/engine/adapters/whatsapp-web-js.adapter.spec.ts',
   'src/engine/adapters/baileys-stored-chat-previews.service.spec.ts',
+  'src/engine/adapters/baileys-unread-counts.spec.ts',
   'src/modules/message/send-pacing-lid-twins.spec.ts',
   'src/modules/integration/ingress-reconciler.walk.spec.ts',
   'src/modules/integration/redrive-claim.spec.ts',
   'src/modules/integration/plugin-instance-stamp.spec.ts',
   'src/database/migrations/__tests__/1792300000000-AddIntegrationDeliveryFailureClaimedAt.spec.ts',
+  'src/database/migrations/__tests__/1793500000000-AddChatStateUnreadCount.spec.ts',
   'src/database/migrations-main/__tests__/main-postgres-ha.pg.spec.ts',
 ];
 
