@@ -10820,12 +10820,13 @@ describe('SessionService', () => {
     const lookupOf = async (
       method: 'markUnread' | 'clearChatMessages' | 'deleteChat' | 'sendSeen',
       run: () => Promise<unknown>,
+      whoever?: boolean,
     ): Promise<unknown> => {
       mockEngine[method].mockResolvedValueOnce(false);
       await run();
       const calls = mockEngine[method].mock.calls as unknown[][];
       const lookup = calls[calls.length - 1].find(arg => typeof arg === 'function') as StoredChatMessageLookup;
-      return lookup();
+      return lookup(whoever);
     };
     const whereOf = (): unknown =>
       ((messageRepository.findOne as jest.Mock).mock.calls as [{ where: unknown }][])[0][0].where;
@@ -10944,6 +10945,14 @@ describe('SessionService', () => {
     it('for a read receipt, takes only a received message', async () => {
       await expect(lookupOf('sendSeen', () => service.sendSeen('sess-uuid-1', '123@c.us'))).resolves.toBeNull();
       expect(whereOf()).toEqual([expect.objectContaining({ direction: MessageDirection.INCOMING, to: In(ownIds) })]);
+    });
+
+    it('for the unread mark a read undoes, takes the newest message whoever sent it', async () => {
+      await lookupOf('sendSeen', () => service.sendSeen('sess-uuid-1', '123@c.us'), true);
+      expect(whereOf()).toEqual([
+        expect.objectContaining({ direction: MessageDirection.INCOMING, to: In(ownIds) }),
+        expect.objectContaining({ direction: MessageDirection.OUTGOING, from: In(ownIds) }),
+      ]);
     });
 
     // The query itself, on a real database: the id-form `In`, the group sender rule and the ordering.

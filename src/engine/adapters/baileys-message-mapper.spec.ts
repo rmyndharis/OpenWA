@@ -1832,6 +1832,25 @@ describe('what is no message of its own', () => {
       expect(withoutNonContentMessage(raised(content), lib)).toBeUndefined();
     });
 
+    // The event buffer adds the message's one to the mark, or to the zero of its undo, and keeps the stamp of the action.
+    it.each([
+      ['a mark set by hand', -1],
+      ['the undo of one', 0],
+    ])('leaves %s that came in the same flush', (_what, value) => {
+      const stamp = Symbol.for('openwa.sync-action.unreadCount');
+      const update = { ...raised(PIN), [stamp]: { at: 1700000030000, value } };
+      expect(withoutNonContentMessage(update, lib)).toEqual({
+        id: CHAT_ID,
+        unreadCount: value,
+        [stamp]: update[stamp],
+      });
+      const flush = Object.assign(raised(PIN, { unreadCount: 2 }), { [stamp]: update[stamp] });
+      expect(withoutNonContentOnlyFlush(flush, lib, 2)).toMatchObject({ id: CHAT_ID, unreadCount: value });
+      // The library takes the count out of the update when a read of the message brings it to zero.
+      delete flush.unreadCount;
+      expect(withoutNonContentOnlyFlush(flush, lib, 1)).toMatchObject({ id: CHAT_ID, unreadCount: value });
+    });
+
     it("leaves nothing of the update of a message of the account's own but its id", () => {
       expect(withoutNonContentMessage(raised(PIN, { fromMe: true }), lib)).toBeUndefined();
     });

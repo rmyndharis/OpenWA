@@ -198,10 +198,9 @@ export function isNonContent(
  * Whatever else the update carries (a timer, a name, a mute, a pin, `archived`) is still the chat's. `undefined` says
  * nothing is left of it but its id, which a store that has never seen the chat would take for a chat of its own.
  *
- * One case cannot be told apart: an unread mark set on the phone, or a read, that Baileys delivers in the same flush
- * just before such a message, as after a reconnect. The buffer folds it into the message's count (a read adds its zero)
- * and emits exactly what the message alone produces, so the mark is not listed and the read is not seen. The mark stays
- * on the account, and the phone still shows it.
+ * An unread mark set on the phone, or its undo, that Baileys delivers in the same flush just before such a message, as
+ * after a reconnect, is folded into the message's count (a read adds its zero). The stamp of the action tells it, so it is
+ * what is left of the count.
  */
 export function withoutNonContentMessage(
   update: Partial<Chat>,
@@ -214,10 +213,25 @@ export function withoutNonContentMessage(
   return withoutMessageParts(update, false);
 }
 
-/** The update without its message and its time, and without its count unless `keepCount`; undefined when only its id is left. */
+/**
+ * The app-state action that set a field of a chat update, as the patched library records it under a registered symbol
+ * per field (scripts/patch-baileys-sync-actions.js): when it was made (epoch ms) and the value it set.
+ */
+export function syncActionOf(record: Partial<Chat>, field: string): { at?: unknown; value?: unknown } | undefined {
+  return (record as Record<symbol, { at?: unknown; value?: unknown } | undefined>)[
+    Symbol.for(`openwa.sync-action.${field}`)
+  ];
+}
+
+/**
+ * The update without its message and its time, and without its count unless `keepCount`; undefined when only its id is
+ * left. A mark or its undo that the count had taken in, or that a read of the message cancelled with it, is still told.
+ */
 function withoutMessageParts(update: Partial<Chat>, keepCount: boolean): Partial<Chat> | undefined {
   const rest = { ...update };
   if (!keepCount) delete rest.unreadCount;
+  const action = syncActionOf(update, 'unreadCount');
+  if (action && !Object.hasOwn(rest, 'unreadCount')) rest.unreadCount = action.value as Chat['unreadCount'];
   delete rest.conversationTimestamp;
   delete rest.messages;
   return Object.keys(rest).every(key => key === 'id' || key === 'conditional') ? undefined : rest;

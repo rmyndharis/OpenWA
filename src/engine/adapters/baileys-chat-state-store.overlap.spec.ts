@@ -25,9 +25,9 @@ function scriptedRepo(initial: Partial<ChatState>[] = []) {
   const issue = (name: string, key: string, apply: () => unknown) =>
     new Promise<unknown>(answer => waiting.push({ name, key, apply, answer }));
   const repo = {
-    find: (opts?: { where?: { sessionId: string }; order?: { updatedAt?: 'DESC' }; take?: number }) =>
+    find: (opts?: { where?: { sessionId?: string }; order?: { updatedAt?: 'DESC' }; take?: number }) =>
       issue('find', '*', () => {
-        const found = [...rows.values()].filter(r => !opts?.where || r.sessionId === opts.where.sessionId);
+        const found = [...rows.values()].filter(r => !opts?.where?.sessionId || r.sessionId === opts.where.sessionId);
         const at = (r: ChatState) => r.updatedAt?.getTime() ?? 0;
         if (opts?.order?.updatedAt === 'DESC') found.sort((a, b) => at(b) - at(a));
         return (opts?.take ? found.slice(0, opts.take) : found).map(r => ({ ...r }));

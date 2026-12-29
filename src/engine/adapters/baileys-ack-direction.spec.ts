@@ -178,3 +178,62 @@ describe('Baileys message acks by direction', () => {
     );
   });
 });
+
+describe('a message the account reads on another of its devices', () => {
+  const GROUP = '120363000000000001@g.us';
+  const CHANNEL = '120363000000000002@newsletter';
+  const PHONE = '628111@s.whatsapp.net';
+  const reads = (): { events: BaileysEvents; readElsewhere: jest.Mock } => {
+    const readElsewhere = jest.fn();
+    return { events: build(jest.fn(), undefined, { readElsewhere }), readElsewhere };
+  };
+
+  it.each([
+    ['a one-to-one chat', PHONE, { fromMe: false }],
+    ['a channel, where the receipt names the device by its lid', CHANNEL, { fromMe: true, participant: '999:58@lid' }],
+  ])('lowers the unread count of %s', (_what, remoteJid, key) => {
+    const { events, readElsewhere } = reads();
+    events.handleMessagesUpdate([{ key: { ...key, remoteJid, id: 'IN1' }, update: { status: 4 } }]);
+    expect(readElsewhere.mock.calls).toEqual([[remoteJid, [{ id: 'IN1', isPlayed: false }]]]);
+  });
+
+  // The event buffer merges the receipt of the read into that of the playing when both come in one flush.
+  it('tells a voice note played there from one read there', () => {
+    const { events, readElsewhere } = reads();
+    events.handleMessagesUpdate([{ key: { remoteJid: PHONE, fromMe: false, id: 'IN1' }, update: { status: 5 } }]);
+    expect(readElsewhere.mock.calls).toEqual([[PHONE, [{ id: 'IN1', isPlayed: true }]]]);
+  });
+
+  it.each([
+    ['only delivered there', { remoteJid: PHONE, fromMe: false }, 3],
+    ['that a contact read', { remoteJid: PHONE, fromMe: true }, 4],
+    // A receipt of a status names its author as the recipient, which the library files it under.
+    ['of a contact, a status', { remoteJid: PHONE, fromMe: false, participant: '628222:58@s.whatsapp.net' }, 4],
+    ['in a chat the receipt does not name', { fromMe: true, participant: '628222:58@s.whatsapp.net' }, 4],
+  ])('lowers no count for a message %s', (_what, key, status) => {
+    const { events, readElsewhere } = reads();
+    events.handleMessagesUpdate([{ key: { ...key, id: 'M1' }, update: { status } }]);
+    expect(readElsewhere).not.toHaveBeenCalled();
+  });
+
+  it('lowers the count of a group for the receipt of the account alone, also with nobody told of receipts', () => {
+    const { events, readElsewhere } = reads();
+    const receipt = (id: string, userJid: string, stamp: object) => ({
+      key: { remoteJid: GROUP, id, fromMe: false },
+      receipt: { userJid, ...stamp },
+    });
+    events.handleMessageReceiptUpdate([
+      receipt('IN1', '999@lid', { readTimestamp: 1_700_000_000 }),
+      receipt('IN2', '628222@s.whatsapp.net', { readTimestamp: 1_700_000_000 }),
+      receipt('IN3', '999@lid', { receiptTimestamp: 1_700_000_000 }),
+      receipt('IN4', '628333@s.whatsapp.net', { readTimestamp: 1_700_000_000 }),
+    ]);
+    events.handleMessageReceiptUpdate([
+      // The library raises a receipt event for a one-to-one chat too, beside the update above.
+      { key: { remoteJid: PHONE, id: 'IN5', fromMe: false }, receipt: { userJid: '999@lid', readTimestamp: 1 } },
+      // The account's own message, whose readers one stanza can name together, its other devices among them.
+      { key: { remoteJid: GROUP, id: 'OUT1', fromMe: true }, receipt: { userJid: '999@lid', readTimestamp: 1 } },
+    ]);
+    expect(readElsewhere.mock.calls).toEqual([[GROUP, [{ id: 'IN1' }, { id: 'IN2' }]]]);
+  });
+});

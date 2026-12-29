@@ -798,7 +798,8 @@ export class SessionController {
       'read receipt against the newest message the chat received that it holds in memory, else the ' +
       'newest received one the gateway stored, so a chat with neither (one holding only the ' +
       "account's own sends included), or a `messageIds` list of nothing but own sends, is reported as declined " +
-      'rather than marked read. The ' +
+      'rather than marked read. A chat marked unread by hand is the exception when no `messageIds` are named: the ' +
+      'mark is undone without a receipt, and `success` tells whether WhatsApp confirmed it. The ' +
       'whatsapp-web.js engine reads the chat from the page and needs no local history.',
     type: SessionActionResponseDto,
   })

@@ -1053,6 +1053,159 @@ describe('BaileysLifecycle socket fencing, one-shot remote logout, held chats, a
     expect(upsertChats).not.toHaveBeenCalled();
   });
 
+  describe('the unread counts of the chats', () => {
+    type Held = { hold(chat: { id: string; unreadCount: number }, merged: boolean): void };
+    const LINKED = { me: { id: '628999:1@s.whatsapp.net' }, account: {} };
+    /** A started engine over a chat state store that says when it is asked what, in `calls`. */
+    const startCounting = async (store: Record<string, unknown> = {}, creds: Record<string, unknown> = LINKED) => {
+      const calls: string[] = [];
+      const sock = makeFakeSock();
+      Object.assign(sock.authState, { creds: LINKED });
+      const told = (what: string, answer?: unknown) => () => (calls.push(what), Promise.resolve(answer));
+      const chatStateStore = {
+        refreshSession: told('refresh'),
+        unreadCounts: told('read', [{ chatId: '1@g.us', unreadCount: 3 }]),
+        // Written for the last time: a later try could land on the counts of another node.
+        flushUnread: (_sessionId: string, last?: boolean) => told(last ? 'flush' : 'flush, not the last')(),
+        forgetUnread: told('forget'),
+        clearSession: told('clear'),
+        ...store,
+      };
+      const seedUnread = jest.fn(() => calls.push('seed'));
+      const closeUnread = jest.fn();
+      const warn = jest.fn();
+      const { host, upsertChats } = makeConnectedHost({
+        config: { sessionId: 's1', dbSessionId: 'db1', chatStateStore } as never,
+        logger: { log: jest.fn(), warn, error: jest.fn(), debug: jest.fn() } as never,
+        seedUnread,
+        closeUnread,
+      });
+      const engine = new BaileysLifecycle(host);
+      jest.mocked(BaileysLib.default).mockImplementation(() => {
+        calls.push('socket');
+        return sock as unknown as ReturnType<typeof BaileysLib.default>;
+      });
+      jest.mocked(useAtomicMultiFileAuthState).mockResolvedValue({
+        state: { creds, keys: {} },
+        saveCreds: jest.fn().mockResolvedValue(undefined),
+      } as unknown as Awaited<ReturnType<typeof useAtomicMultiFileAuthState>>);
+      const { versionResolver } = engine as unknown as { versionResolver: BaileysVersionResolver };
+      jest.spyOn(versionResolver, 'resolve').mockResolvedValue([2, 3000, 1]);
+      await engine.initialize();
+      return { engine, sock, calls, seedUnread, closeUnread, upsertChats, warn };
+    };
+
+    it('are taken up before the socket of an account linked at the start', async () => {
+      const { engine, calls, seedUnread } = await startCounting();
+      expect(calls).toEqual(['refresh', 'read', 'seed', 'socket']);
+      expect(seedUnread).toHaveBeenCalledWith([{ chatId: '1@g.us', unreadCount: 3 }]);
+      // Once: a later socket of the engine finds its own counts.
+      await (engine as unknown as { connect(): Promise<void> }).connect();
+      expect(calls.filter(call => call === 'read')).toHaveLength(1);
+    });
+
+    it('are read for no session without a linked account, and dropped once it is linked anew', async () => {
+      const { sock, calls } = await startCounting({}, {});
+      expect(calls).toEqual(['refresh', 'socket']);
+      sock.ev.emit('connection.update', { isNewLogin: true });
+      expect(calls).toEqual(['refresh', 'socket', 'forget']);
+    });
+
+    it('that cannot be read, or dropped, stop neither a start nor a link', async () => {
+      const refused = () => Promise.reject(new Error('SQLITE_BUSY'));
+      const { sock, warn, calls, seedUnread } = await startCounting({ unreadCounts: refused, forgetUnread: refused });
+      expect(calls).toEqual(['refresh', 'socket']);
+      expect(seedUnread).not.toHaveBeenCalled();
+      sock.ev.emit('connection.update', { isNewLogin: true });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(warn.mock.calls).toEqual([
+        [expect.stringMatching(/Could not read the unread counts/), { sessionId: 's1', error: 'SQLITE_BUSY' }],
+        [expect.stringMatching(/Could not drop the unread counts/), { sessionId: 's1', error: 'SQLITE_BUSY' }],
+      ]);
+    });
+
+    it.each(['disconnect', 'destroy', 'forceDestroy'] as const)(
+      'are written before %s ends, with what the buffer still held of them',
+      async stop => {
+        let written!: () => void;
+        let handedOn: string[] = [];
+        const { engine, sock, upsertChats, closeUnread } = await startCounting({
+          flushUnread: () => {
+            expect(closeUnread).not.toHaveBeenCalled();
+            handedOn = upsertChats.mock.calls.flatMap(([chats]: [{ id: string }[]]) => chats.map(chat => chat.id));
+            return new Promise<void>(resolve => (written = resolve));
+          },
+        });
+        Object.assign(sock.ev, {
+          isBuffering: () => true,
+          flush: () => {
+            // One chat is told at once; the other waits for the messages of its flush, which a microtask looks at.
+            sock.ev.emit('chats.update', [{ id: '1@g.us', unreadCount: 1 }]);
+            (engine as unknown as Held).hold({ id: '2@g.us', unreadCount: 2 }, false);
+          },
+        });
+
+        let ended = false;
+        const stopping = engine[stop]().then(() => (ended = true));
+        await new Promise(resolve => setImmediate(resolve));
+        expect(handedOn).toEqual(['1@g.us', '2@g.us']);
+        // What is read from now on may already be another node's to count.
+        expect(closeUnread).toHaveBeenCalledTimes(1);
+        expect(ended).toBe(false);
+        written();
+        await stopping;
+      },
+    );
+
+    it('hold no stop up for longer than a stop may take, where the database does not answer', async () => {
+      const { engine, warn } = await startCounting({ flushUnread: () => new Promise<void>(() => undefined) });
+      jest.useFakeTimers();
+      try {
+        let ended = false;
+        const stopping = engine.disconnect().then(() => (ended = true));
+        await jest.advanceTimersByTimeAsync(5_000); // half of what a teardown gets before it counts as failed
+        expect(ended).toBe(true);
+        await stopping;
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringMatching(/unread counts were not written/),
+          expect.objectContaining({ sessionId: 's1' }),
+        );
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('are written when WhatsApp does not acknowledge an unlink, and go with the account when it does', async () => {
+      const refused = await startCounting();
+      refused.calls.length = 0;
+      refused.sock.query.mockRejectedValue(new Error('unlink timed out'));
+      await expect(refused.engine.logout()).rejects.toThrow('unlink timed out');
+      expect(refused.calls).toEqual(['flush']);
+
+      const done = await startCounting();
+      done.calls.length = 0;
+      await done.engine.logout();
+      expect(done.calls).toEqual(['clear']);
+
+      // The account is gone all the same when its credentials cannot be removed.
+      const left = await startCounting();
+      left.calls.length = 0;
+      jest.spyOn(fs.promises, 'rm').mockRejectedValueOnce(new Error('EACCES'));
+      await expect(left.engine.logout()).rejects.toThrow('EACCES');
+      expect(left.calls).toEqual(['clear']);
+    });
+
+    it("of an account the session's binding refused are dropped, however its unlink ends", async () => {
+      for (const answer of [Promise.resolve({ tag: 'iq' }), Promise.reject(new Error('unlink timed out'))]) {
+        const { engine, sock, calls } = await startCounting();
+        calls.length = 0;
+        sock.query.mockReturnValue(answer);
+        await engine.logout({ refusedLink: true }).catch(() => undefined);
+        expect(calls).toEqual(['forget']);
+      }
+    });
+  });
+
   it('drops stale held-chat microtasks across a real reconnect swap while allowing the new socket to flush', async () => {
     const sock1 = makeFakeSock();
     const sock2 = makeFakeSock();

@@ -61,8 +61,9 @@ const replay = (store: BaileysSessionStore, jid = PHONE): void =>
 
 /** A message reaches the session: the message itself, and the `chats.update` increment Baileys emits for it. */
 const arrives = (store: BaileysSessionStore, id: string, timestamp: number, jid = PHONE): void => {
-  store.recordMessage(inbound(id, timestamp, jid));
-  store.upsertChats([{ id: jid, unreadCount: 1, conversationTimestamp: timestamp }]);
+  const message = inbound(id, timestamp, jid);
+  store.recordMessage(message);
+  store.upsertChats([{ id: jid, unreadCount: 1, conversationTimestamp: timestamp, messages: [{ message }] }]);
 };
 
 describe('a read of a chat marked unread by hand, with a message arriving while the mark is being undone', () => {
@@ -120,7 +121,8 @@ describe('a read of a chat marked unread by hand, with a message arriving while 
     const { store, contacts } = marked(chatModify);
     // The mark was set under the phone; a count that is not a message of the newest second sits on the lid record.
     store.addLidMappings([{ lid: LID, pn: PHONE }]);
-    store.upsertChats([{ id: LID, unreadCount: 2, conversationTimestamp: 5 }]);
+    arrives(store, 'M0', 5, LID);
+    expect(counts(store)).toEqual({ [CHAT]: -1, [LID]: 1 });
     let duringWrite: Record<string, number | undefined> = {};
     chatModify.mockImplementation(() => {
       duringWrite = counts(store);
@@ -197,7 +199,7 @@ describe('a read of a chat marked unread by hand, with a message arriving while 
 
     expect(counts(store)).toEqual({ [CHAT]: 1 });
     expect(logger.warn).toHaveBeenCalledWith(
-      'Sent the read receipt of a chat but could not undo its unread mark',
+      'Could not undo the unread mark of a chat',
       expect.objectContaining({ chatId: CHAT }),
     );
   });

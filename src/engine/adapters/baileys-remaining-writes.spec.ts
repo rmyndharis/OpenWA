@@ -28,6 +28,8 @@ function contacts(
     resolvePhone: () => null,
     listChats: () => [],
     lastMessage: () => LAST,
+    lastInboundMessage: () => null,
+    clearUnread: () => undefined,
     chatDeletedAt: () => null,
     // Not the identity: a write noted under the id it was asked for, not the jid it is keyed to, must not pass.
     toEngineJid: (j: string) => j.replace('@c.us', '@s.whatsapp.net'),
@@ -83,6 +85,19 @@ describe('contact and chat-state writes report an unconfirmed write', () => {
   it('still resolves when WhatsApp answers inside the budget', async () => {
     const updateBlockStatus = jest.fn().mockResolvedValue(undefined);
     await expect(contacts({ updateBlockStatus }, 500).blockContact('628123@c.us')).resolves.toBeUndefined();
+  });
+});
+
+describe('a confirmed chat clear', () => {
+  it.each([
+    ['resets the unread count of the chat', {}, [['628123@c.us', false]]],
+    ['leaves it to a message still being processed', { hasUnrecordedInbound: () => true }, []],
+  ])('%s', async (_what, extra, resets) => {
+    const clearUnread = jest.fn();
+    const chatModify = jest.fn().mockResolvedValue(undefined);
+    const writes = contacts({ chatModify }, 500, { clearUnread, ...extra });
+    await expect(writes.clearChatMessages('628123@c.us')).resolves.toBe(true);
+    expect(clearUnread.mock.calls).toEqual(resets);
   });
 });
 

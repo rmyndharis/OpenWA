@@ -59,6 +59,8 @@ export interface BaileysContactsHost {
   lastMessage(chatId: string): { key: WAMessageKey; timestamp: number; jid: string } | null;
   /** The newest message the chat received, the one a read receipt can acknowledge, or null when none. */
   lastInboundMessage(chatId: string): { key: WAMessageKey; timestamp: number } | null;
+  /** The id of that message, or after a restart of the newest stored one when the chat received it. */
+  newestInboundId?(chatId: string): string | undefined;
   /**
    * Whether a message the chat received is still being processed (a download, the queue for a slot) and would be
    * the newest it has received once recorded. Baileys has counted it as unread by then, so no read has named it.
@@ -68,6 +70,10 @@ export interface BaileysContactsHost {
   isMarkedUnread(chatId: string): boolean;
   /** Set the chat's counts of unread messages back to zero, or with `marks` the marks set by hand, never both. */
   clearUnread(chatId: string, marks?: boolean): void;
+  /** The chat was read or cleared up to the newest of the messages `ids`: leave the count of what came after it. */
+  readUpTo?(chatId: string, ids: string[], isWhole?: boolean): void;
+  /** The write marking the chat unread, keyed to `jid`, was confirmed: its echo can wait in Baileys' event buffer. */
+  listMarkedUnread?(jid: string): void;
   /** List the chat unread again after a zero that a message the read did not name had been counted under. */
   keepUnread?(chatId: string): void;
   /**
@@ -498,8 +504,35 @@ export class BaileysContacts {
     const chatId = messageIds?.length ? sendChatId(id) : id;
     const socket = this.sock();
     const keys = await this.receiptKeys(socket, chatId, messageIds, authors, stored);
-    // Nothing known to mark read: Baileys leaves the account's own messages out of a receipt.
-    if (keys.every(key => key.fromMe)) return false;
+    const newestStored = stored && ((): ReturnType<StoredChatMessageLookup> => stored(true));
+    // Nothing known to mark read: Baileys leaves the account's own messages out of a receipt. Two things a read of the
+    // whole chat still settles, or no read could before the chat's next message: a count that a restart kept for messages
+    // the gateway holds none of, and a mark set by hand, which stands on a chat of the account's own messages as well.
+    if (keys.every(key => key.fromMe)) {
+      if (messageIds) return false;
+      const newest = this.host.newestInboundId?.(chatId);
+      const processing = (): boolean => this.host.hasUnrecordedInbound?.(chatId) ?? false;
+      const marked = this.host.isMarkedUnread(chatId);
+      if (!newest && !processing()) this.host.clearUnread(chatId, false);
+      if (!marked || !(await this.undoUnreadMark(socket, chatId, newestStored))) return false;
+      this.host.clearUnread(chatId, true);
+      // A message that came while the mark was being undone is unread, as below.
+      if (this.host.newestInboundId?.(chatId) !== newest || processing()) this.host.keepUnread?.(chatId);
+      return true;
+    }
+    const named = keys.flatMap(key => (key.fromMe || !key.id ? [] : [key.id]));
+    // After a restart the newest message memory knows can be one the account sent: the table holds the newest received.
+    // Where it cannot be read, the messages named stand for themselves alone.
+    const newestReceived =
+      stored && messageIds && !this.host.newestInboundId?.(chatId)
+        ? await stored().then(
+            row => row?.id,
+            () => 'unknown',
+          )
+        : undefined;
+    const isOvertaken = (): boolean =>
+      !this.coversNewest(chatId, keys, messageIds, newestReceived) ||
+      (this.host.hasUnrecordedInbound?.(chatId) ?? false);
     // readMessages reaches fetchPrivacySettings, which destructures the query result and throws a
     // raw TypeError on an unanswered one — no Boom, so nothing downstream can classify it. Marking
     // a chat read is idempotent, so bounding it is safe: a repeat costs nothing.
@@ -508,25 +541,21 @@ export class BaileysContacts {
     // message received and lowers it for no receipt of ours, so a read answered success and the unread
     // badge was back on the next reload. The count is this session's own bookkeeping and is reset here.
     // Only a mark set by hand lives in the account's app state and costs a second round trip to undo.
-    if (this.overtaken(chatId, keys)) return true;
+    if (isOvertaken()) {
+      // Read up to what it names, as the newest message alone stands for the whole chat: what came after that is left.
+      this.host.readUpTo?.(chatId, named, !messageIds);
+      return true;
+    }
     const marked = this.host.isMarkedUnread(chatId);
     // The counts are reset in the turn that judged them: a message that arrives while the mark is being undone
     // is not covered by this read, so only the marks wait for the write.
     this.host.clearUnread(chatId, false);
     if (!marked) return true;
-    if (await this.undoUnreadMark(socket, chatId, stored)) this.host.clearUnread(chatId, true);
+    if (await this.undoUnreadMark(socket, chatId, newestStored)) this.host.clearUnread(chatId, true);
     // Baileys replays the write as a chat update with a count of zero, which also lands on a message that
     // arrived meanwhile: the chat is listed unread again for it.
-    if (this.overtaken(chatId, keys)) this.host.keepUnread?.(chatId);
+    if (isOvertaken()) this.host.keepUnread?.(chatId);
     return true;
-  }
-
-  /**
-   * Whether the read left out a message the chat has received: one the session recorded after the newest the
-   * receipt names, or one it is still processing, which Baileys has counted as unread already.
-   */
-  private overtaken(chatId: string, keys: WAMessageKey[]): boolean {
-    return !this.coversNewest(chatId, keys) || (this.host.hasUnrecordedInbound?.(chatId) ?? false);
   }
 
   /**
@@ -534,11 +563,13 @@ export class BaileysContacts {
    * that arrived while the receipt was on its way, the rest of a burst the caller named one id of, and
    * the account's own messages (which Baileys leaves out of a receipt) all leave it unread.
    */
-  private coversNewest(chatId: string, keys: WAMessageKey[]): boolean {
-    const newest = this.host.lastInboundMessage(chatId);
-    // After a restart memory holds no received message until the next one arrives, and the newest cannot
-    // be told from an older one: any key that is not the account's own then stands for the read.
-    return newest ? keys.some(key => key.id === newest.key.id) : keys.some(key => !key.fromMe);
+  private coversNewest(chatId: string, keys: WAMessageKey[], named?: string[], stored?: string | null): boolean {
+    // After a restart memory holds no received message until the next one arrives, and that one can be older than the
+    // newest stored one. The messages a read names are told from the newest of both; a read that names none is keyed to
+    // it already. Where the newest is not known, any key that is not the account's own stands for the read.
+    const newest = this.host.newestInboundId?.(chatId) ?? stored ?? this.host.lastInboundMessage(chatId)?.key.id;
+    const isStored = newest !== undefined && newest !== this.host.lastInboundMessage(chatId)?.key.id;
+    return newest && (named || !isStored) ? keys.some(key => key.id === newest) : keys.some(key => !key.fromMe);
   }
 
   /**
@@ -549,7 +580,7 @@ export class BaileysContacts {
    * key it to: what the phone does with a read mark that names no message has not been established (for
    * an unread mark it has, see {@link markUnread}).
    *
-   * Never fails the read. The receipt is out by now and is what the answer reports, so a mark WhatsApp
+   * Never fails the read. A receipt is out by now and is what the answer reports, so a mark WhatsApp
    * does not confirm is logged and the chat stays marked unread until the next read of it.
    *
    * Answers whether WhatsApp confirmed the write. Baileys then clears the mark on the one record the write
@@ -572,7 +603,7 @@ export class BaileysContacts {
       if (socket.ev?.isBuffering?.()) this.host.expectReadEcho?.(range.jid);
       return true;
     } catch (err) {
-      this.host.logger.warn('Sent the read receipt of a chat but could not undo its unread mark', {
+      this.host.logger.warn('Could not undo the unread mark of a chat', {
         chatId,
         error: err instanceof Error ? err.message : String(err),
       });
@@ -615,11 +646,19 @@ export class BaileysContacts {
       // After a restart memory holds none until the next one arrives; the gateway's stored copy
       // stands in, rebuilt the way a chat write keys it.
       const last = this.sinceDeletion(chatId, this.host.lastInboundMessage(chatId));
-      if (last && (await this.matchesChat(last.key, chatId, socket))) return [last.key];
-      if (!isEngineChatId(chatId)) return [];
+      const held = last && (await this.matchesChat(last.key, chatId, socket)) ? [last.key] : [];
+      // One that came late, as on its second delivery, can be older than the newest stored one after a restart, and
+      // stands for the chat only when that one cannot be read.
+      if (held.length && last!.key.id === (this.host.newestInboundId?.(chatId) ?? last!.key.id)) return held;
+      if (chatKind(chatId) === 'channel') {
+        // The stored lookup is one of messages addressed to the account, which a channel's posts are not.
+        const id = this.host.newestInboundId?.(chatId);
+        return id ? [{ remoteJid: this.host.toEngineJid(chatId), id, fromMe: false }] : held;
+      }
+      if (!isEngineChatId(chatId)) return held;
       const row = this.sinceDeletion(chatId, await this.readStored(chatId, storedLast));
       const received = row && !row.fromMe ? this.storedTarget(chatId, row) : null;
-      return received && (await this.matchesChat(received.key, chatId, socket)) ? [received.key] : [];
+      return received && (await this.matchesChat(received.key, chatId, socket)) ? [received.key] : held;
     }
     if (messageIds.length === 0) {
       return []; // an explicit empty list asks for nothing to be acknowledged, not for the newest
@@ -810,12 +849,16 @@ export class BaileysContacts {
       sock.chatModify({ markRead: false, lastMessages: range.lastMessages }, range.jid),
       'the unread mark',
     );
+    this.host.listMarkedUnread?.(range.jid);
     return true;
   }
 
   async clearChatMessages(chatId: string, stored?: StoredChatMessageLookup): Promise<boolean> {
     this.host.ensureReady();
     const socket = this.sock();
+    const newestReceived = (): string | undefined =>
+      this.host.newestInboundId?.(chatId) ?? this.host.lastInboundMessage(chatId)?.key.id ?? undefined;
+    const newest = newestReceived();
     const range = await this.chatWriteRange(socket, chatId, stored);
     if (!range) {
       return false; // the clear removes messages up to the one it is keyed to; never guess one
@@ -826,6 +869,12 @@ export class BaileysContacts {
       sock.chatModify({ clear: true, lastMessages: range.lastMessages }, range.jid),
       'the chat clear',
     );
+    // Nothing cleared is left to read, and WhatsApp Web marks the chat seen too. A message that came since was not in it.
+    if (newestReceived() === newest && !this.host.hasUnrecordedInbound?.(chatId)) {
+      this.host.clearUnread(chatId, false);
+    } else {
+      this.host.readUpTo?.(chatId, newest ? [newest] : [], true);
+    }
     return true;
   }
 

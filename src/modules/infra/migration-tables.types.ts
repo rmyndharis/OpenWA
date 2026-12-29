@@ -154,6 +154,8 @@ export interface ChatStateRow {
   // Epoch ms of a deletion a message has since re-created the chat of; absent from an archive taken before the
   // column existed.
   deletionFloor?: number | null;
+  // What the chat holds unread, a mark set by hand below zero; absent from an archive taken before the column existed.
+  unreadCount?: number | null;
   updatedAt: string;
 }
 

@@ -1,3 +1,4 @@
+import type { Chat } from '@whiskeysockets/baileys';
 import { DataSource } from 'typeorm';
 import { BaileysSessionStore } from './baileys-session-store';
 import { LidMapping } from '../identity/lid-mapping.entity';
@@ -12,6 +13,14 @@ import {
 import { userPart } from '../identity/wa-id';
 import type { StoredChatPreview } from './baileys-stored-chat-previews.service';
 import type { ChatUpdateEvent } from '../interfaces/whatsapp-engine.interface';
+
+/** The chat update the library raises for a message a contact sent: its count, its time and the message. */
+const received = (id: string, messageId: string, at: number): Partial<Chat> => ({
+  id,
+  unreadCount: 1,
+  conversationTimestamp: at,
+  messages: [{ message: { key: { remoteJid: id, fromMe: false, id: messageId }, messageTimestamp: at } }],
+});
 
 /** In-memory ChatStateStore for tests: remember() applies synchronously so a following read sees it. */
 class FakeChatStateStore implements ChatStateStore {
@@ -406,7 +415,8 @@ describe('BaileysSessionStore', () => {
   });
 
   it('records the newest message per chat and surfaces it in getChats', () => {
-    store.upsertChats([{ id: '628111@s.whatsapp.net', name: 'Alice', unreadCount: 2 }]);
+    store.upsertChats([{ ...received('628111@s.whatsapp.net', 'OLD', 100), name: 'Alice' }]);
+    store.upsertChats([received('628111@s.whatsapp.net', 'NEW', 200)]);
     store.recordMessage({
       key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'OLD' },
       message: { conversation: 'old' },
@@ -1686,7 +1696,7 @@ describe('BaileysSessionStore', () => {
         'lists a chat it alone tells of, with a pin from %s, at the time the phone gave it',
         (_who, fromMe, unread) => {
           const s = newStore();
-          s.upsertChats([chunk(PHONE, fromMe)]);
+          s.upsertChats([chunk(PHONE, fromMe)], true);
           expect(s.listChats()).toEqual([
             expect.objectContaining({ id: '628111@c.us', timestamp: T, unreadCount: unread, lastMessage: undefined }),
           ]);
@@ -1857,11 +1867,11 @@ describe('BaileysSessionStore', () => {
           ['an archive', {}, { archived: true }, { archived: true }],
           ['the unarchive pair', { archived: true }, { archived: false, readOnly: false }, { archived: false }],
           ['a read mark', {}, { unreadCount: -1 }, { unreadCount: -1 }],
-          ['a read', { unreadCount: 3 }, { unreadCount: 0 }, { unreadCount: 0 }],
+          ['a read', received('', 'M1', T), { unreadCount: 0 }, { unreadCount: 0 }],
         ])('lists %s on the one row of the chat', (_what, before, update, state) => {
           const s = create();
           s.addLidMappings([{ lid: LID, pn: PHONE }]);
-          s.upsertChats([{ id: held, conversationTimestamp: T, unreadCount: 0, ...before }]);
+          s.upsertChats([{ conversationTimestamp: T, unreadCount: 0, ...before, id: held }]);
 
           s.upsertChats([{ id: other, ...update }]);
 
@@ -2030,12 +2040,12 @@ describe('BaileysSessionStore', () => {
     ])('keeps both raw chat records, whichever arrived first (%s)', (_order, ids) => {
       const s = new BaileysSessionStore();
       for (const id of ids) {
-        s.upsertChats([id === LID ? { id, name: 'Alice', unreadCount: 2, conversationTimestamp: 50 } : { id }]);
+        s.upsertChats([id === LID ? { ...received(LID, 'M1', 50), name: 'Alice' } : { id }]);
       }
       s.addLidMappings([{ lid: LID, pn: PHONE }]);
       expect(s.listChats()).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ id: LID, name: 'Alice', unreadCount: 2, timestamp: 50 }),
+          expect.objectContaining({ id: LID, name: 'Alice', unreadCount: 1, timestamp: 50 }),
           expect.objectContaining({ id: '628111@c.us', unreadCount: 0, timestamp: 0 }),
         ]),
       );
@@ -2043,14 +2053,11 @@ describe('BaileysSessionStore', () => {
 
     it('takes the unread count from the more recently active of the two records', () => {
       const s = new BaileysSessionStore();
-      s.upsertChats([
-        { id: PHONE, name: 'Alice', unreadCount: 0, conversationTimestamp: 10 },
-        { id: LID, unreadCount: 2, conversationTimestamp: 50 },
-      ]);
+      s.upsertChats([{ id: PHONE, name: 'Alice', unreadCount: 0, conversationTimestamp: 10 }, received(LID, 'M1', 50)]);
       s.addLidMappings([{ lid: LID, pn: PHONE }]);
       expect(s.listChats()).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ id: LID, unreadCount: 2, timestamp: 50 }),
+          expect.objectContaining({ id: LID, unreadCount: 1, timestamp: 50 }),
           expect.objectContaining({ id: '628111@c.us', unreadCount: 0, timestamp: 10 }),
         ]),
       );
@@ -2062,17 +2069,18 @@ describe('BaileysSessionStore', () => {
     ])('sets the unread count back to zero under both records once the chat is read by %s', (_form, chatId) => {
       const s = new BaileysSessionStore();
       s.upsertChats([
-        { id: PHONE, name: 'Alice', unreadCount: 1, conversationTimestamp: 10 },
-        { id: LID, unreadCount: 2, conversationTimestamp: 50 },
-        { id: '628222@s.whatsapp.net', unreadCount: 3, conversationTimestamp: 60 },
+        { ...received(PHONE, 'M1', 10), name: 'Alice' },
+        received(LID, 'M2', 50),
+        received('628222@s.whatsapp.net', 'M3', 60),
       ]);
+      expect(s.listChats().map(chat => chat.unreadCount)).toEqual([1, 1, 1]);
       s.addLidMappings([{ lid: LID, pn: PHONE }]);
       s.clearUnread(chatId);
       expect(s.listChats()).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ id: LID, unreadCount: 0 }),
           expect.objectContaining({ id: '628111@c.us', unreadCount: 0 }),
-          expect.objectContaining({ id: '628222@c.us', unreadCount: 3 }),
+          expect.objectContaining({ id: '628222@c.us', unreadCount: 1 }),
         ]),
       );
     });
@@ -2098,10 +2106,7 @@ describe('BaileysSessionStore', () => {
       // The mark was set while the chat was keyed by its phone; newer messages count under its lid, which
       // is the record Baileys clears. Left on the phone record, the mark made every later read undo it again.
       const s = new BaileysSessionStore();
-      s.upsertChats([
-        { id: PHONE, unreadCount: -1, conversationTimestamp: 10 },
-        { id: LID, unreadCount: 1, conversationTimestamp: 50 },
-      ]);
+      s.upsertChats([{ id: PHONE, unreadCount: -1, conversationTimestamp: 10 }, received(LID, 'M1', 50)]);
       s.addLidMappings([{ lid: LID, pn: PHONE }]);
       expect(s.isMarkedUnread(LID)).toBe(true);
       s.clearUnread(LID, true);
@@ -2134,13 +2139,10 @@ describe('BaileysSessionStore', () => {
 
       it('leaves a chat that holds a count or a mark as it is', () => {
         const s = new BaileysSessionStore();
-        s.upsertChats([
-          { id: PHONE, unreadCount: 0, conversationTimestamp: 10 },
-          { id: LID, unreadCount: 2, conversationTimestamp: 5 },
-        ]);
+        s.upsertChats([{ id: PHONE, unreadCount: 0, conversationTimestamp: 10 }, received(LID, 'M1', 5)]);
         s.addLidMappings([{ lid: LID, pn: PHONE }]);
         s.keepUnread(PHONE);
-        expect(countsById(s)).toEqual({ '628111@c.us': 0, [LID]: 2 });
+        expect(countsById(s)).toEqual({ '628111@c.us': 0, [LID]: 1 });
         const marked = new BaileysSessionStore();
         marked.upsertChats([{ id: PHONE, unreadCount: -1, conversationTimestamp: 10 }]);
         marked.keepUnread(PHONE);
@@ -2219,16 +2221,13 @@ describe('BaileysSessionStore', () => {
       s.upsertChats([{ id: PHONE, pinned: 2 }]);
       s.removeChats([PHONE]);
       // Baileys applies an own write locally, and a resync can bring a change from before the deletion.
-      s.upsertChats([
-        { id: PHONE, archived: true },
-        { id: PHONE, conversationTimestamp: 100, unreadCount: 1 },
-      ]);
+      s.upsertChats([{ id: PHONE, archived: true }, received(PHONE, 'OLD', 100)]);
       expect(fake.get(SID, PHONE)).toMatchObject({ archived: false, deletedAt: expect.any(Number) as number });
       const deletedAt = fake.get(SID, PHONE)?.deletedAt;
       expect(s.listChats()).toEqual([]);
       // The update a new message brings can arrive before the message itself.
       const later = Math.ceil(Date.now() / 1000) + 60;
-      s.upsertChats([{ id: PHONE, conversationTimestamp: later, unreadCount: 1 }]);
+      s.upsertChats([received(PHONE, 'NEW', later)]);
       expect(fake.get(SID, PHONE)).toMatchObject({ archived: false, deletionFloor: deletedAt });
       expect(fake.get(SID, PHONE)?.deletedAt ?? null).toBeNull();
       expect(s.listChats()).toEqual([
@@ -2895,7 +2894,7 @@ describe('BaileysSessionStore', () => {
           },
         ]);
         // Re-create the LID entry with an active unread count, seed a state row after deletion forget(), arm a read echo, then record M-HELD.
-        s.upsertChats([{ id: LID, conversationTimestamp: T + 1, unreadCount: 3 }]);
+        s.upsertChats([received(LID, 'M-NEW', T + 1)]);
         s.upsertChats([{ id: LID, archived: true }]);
         s.expectReadEcho(LID);
         s.recordMessage({ key: { id: 'M-HELD', remoteJid: LID, fromMe: false }, messageTimestamp: T + 1 }, 'text');
@@ -2904,7 +2903,7 @@ describe('BaileysSessionStore', () => {
         // The read-echo zero held inside the update must not override/clear unread state via raw Object spread.
         expect(s.listChats().find(chat => chat.id === LID)).toMatchObject({
           archived: true,
-          unreadCount: 3,
+          unreadCount: 1,
         });
       } finally {
         Date.now = origNow;

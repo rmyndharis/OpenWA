@@ -180,6 +180,7 @@ describe('Baileys inbound messages held for storage', () => {
   const lib = {
     normalizeMessageContent: unwrap,
     extractMessageContent: unwrap,
+    isRealMessage: ({ message }: { message?: Row }) => !message?.protocolMessage && !message?.reactionMessage,
     getContentType: (content: Row | undefined) =>
       Object.keys(content ?? {}).find(k => k === 'conversation' || k.endsWith('Message')),
     downloadMediaMessage,
