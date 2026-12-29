@@ -311,6 +311,23 @@ test('a deletion that is told after a newer message leaves that one alone unread
   await lists(session, CHAT, 1);
 });
 
+test('a chat deleted on the phone goes, though a message the deletion covers comes after it in one flush', async t => {
+  const session = await startSocketSession(t);
+  const at = Number(now()) - 60;
+  session.inject(messageNode({ from: PEER, id: 'M1', t: String(at) }, { conversation: 'M1' }));
+  await lists(session, CHAT, 1);
+  session.sock.ev.buffer();
+  const messages = [{ key: { remoteJid: PEER, fromMe: false, id: 'M2' }, timestamp: at + 5 }];
+  const deleteChatAction = { messageRange: { lastMessageTimestamp: at + 5, messages } };
+  act(session, ['deleteChat', PEER, '1'], { deleteChatAction }, -40);
+  session.inject(messageNode({ from: PEER, id: 'M2', offline: '0', t: String(at + 5) }, { conversation: 'M2' }));
+  await until(() => session.written.some(xml => /^<receipt .*id='M2'/.test(xml)), 'the message to be taken');
+  session.sock.ev.flush();
+  await session.settled(async () => (await unread(session, CHAT)) === undefined, 'the chat to go');
+  session.inject(messageNode({ from: PEER, id: 'M3' }, { conversation: 'M3' }));
+  await lists(session, CHAT, 1);
+});
+
 test('a status viewed on the phone reads no chat of its author', async t => {
   const session = await startSocketSession(t);
   session.inject(messageNode({ from: PEER, id: 'M1' }, { conversation: 'M1' }));

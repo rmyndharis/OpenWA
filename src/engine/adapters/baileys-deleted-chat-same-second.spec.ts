@@ -2823,7 +2823,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       expect(fake.get(SID, PHONE)).toMatchObject({ deletionFloor: COVERED_SEC * 1000 });
     });
 
-    it('keeps no floor for an update of the chat that is no newer than the range the deletion covered', async () => {
+    it('applies the deletion for an update of the chat that is no newer than the range it covered', async () => {
       const store = emptySession();
       store.addLidMappings([{ lid: LID, pn: PHONE }]);
       store.recordMessage(STALE, 'text');
@@ -2831,7 +2831,8 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       store.upsertChats([{ id: PHONE, conversationTimestamp: COVERED_SEC, unreadCount: 1 }]);
       await settle();
 
-      expect(fake.get(SID, PHONE)).toBeUndefined();
+      expect(idsOf(store)).toEqual([]);
+      expect(fake.get(SID, PHONE)).toMatchObject({ deletedAt: COVERED_SEC * 1000, deletionFloor: null });
     });
 
     it.each([

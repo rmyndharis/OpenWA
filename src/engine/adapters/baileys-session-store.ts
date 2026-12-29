@@ -2009,21 +2009,22 @@ export class BaileysSessionStore {
 
   /**
    * The event buffer takes an update that follows a chat's deletion in one flush for the chat's re-creation, and drops
-   * the deletion, whose date this store still holds ({@link noteSyncAction}); it does so for an update of the very id the
-   * deletion names, and keeps the deletion for any other spelling of the chat, whose own event then dates it. A deletion
-   * {@link removeChats} dropped, of a chat the session held nothing of, waits under any spelling for the state of the
-   * chat a later flush brings, the latest of the spellings' deletions dating it. An update that only app-state actions
-   * made, none of them setting a state after the deletion was made ({@link newestAction}), re-creates nothing: the
-   * deletion is applied, as though its `chats.delete` had come. A deletion reported as a change is applied by the first
-   * such update, and its date stays for its own event, which the buffer can still send after an update it released ahead
-   * of its window and which applies it once more, to the mark that update left; a waiting one is dropped once the
-   * session holds something of the chat, which then is no longer the one it deleted. An update made of the echoes of the
-   * gateway's own writes alone applies it as well.
+   * the deletion, whose date this store still holds ({@link noteSyncAction}); it does so for an update of the very id
+   * the deletion names, and keeps the deletion for any other spelling of the chat, whose own event then dates it. A
+   * deletion {@link removeChats} dropped, of a chat the session held nothing of, waits under any spelling for the
+   * state of the chat a later flush brings, the latest of the spellings' deletions dating it. An update that only
+   * app-state actions made, none of them setting a state after the deletion was made ({@link newestAction}),
+   * re-creates nothing, and neither does that of a message the deletion covered: the deletion is applied, as though
+   * its `chats.delete` had come. A deletion reported as a change is applied by the first such update, and its date
+   * stays for its own event, which the buffer can still send after an update it released ahead of its window and which
+   * applies it once more, to the mark that update left; a waiting one is dropped once the session holds something of
+   * the chat, which then is no longer the one it deleted. An update made of the echoes of the gateway's own writes
+   * alone applies it as well.
    *
    * Answers when the deletion it weighed was made, if any: what an action made at or before that time set was reset by
    * it, whether or not it was applied, which the update that goes on to re-create the chat must not bring back
    * ({@link withoutStatesBeforeDeletion}). A deletion reported as a change is weighed for any update of its chat, one a
-   * message made as well, which applies it for none.
+   * message made as well.
    */
   private applyDroppedDeletion(r: Partial<Chat>, lidIndex?: Map<string, string[]>): number | undefined {
     if (!r.id || (!this.liveDeletions.size && !this.bygoneDeletions.size)) return undefined;
@@ -2031,7 +2032,8 @@ export class BaileysSessionStore {
     const live = this.liveDeletions.get(r.id);
     if (live) {
       const at = this.toUnixSeconds(r.conversationTimestamp);
-      if (newest !== undefined && !live.applied && live.at !== undefined && live.at >= newest) {
+      const isBefore = newest === undefined ? at > 0 && at * 1000 <= live.bound : (live.at ?? -1) >= newest;
+      if (!live.applied && isBefore) {
         live.applied = true;
         this.removeChats([r.id], () => live);
       } else if (!live.applied && at * 1000 > live.bound) {
