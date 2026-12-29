@@ -3405,11 +3405,13 @@ describe('BaileysEvents poll votes', () => {
 
   function sealPollVote(
     ids: { pollMsgId: string; pollCreatorJid: string; voterJid: string },
-    optionNames: string[],
+    options: Array<string | Buffer>,
     withSecret: Buffer = secret,
   ): { encPayload: Buffer; encIv: Buffer } {
     const plaintext = proto.Message.PollVoteMessage.encode({
-      selectedOptions: optionNames.map(name => createHash('sha256').update(name).digest()),
+      selectedOptions: options.map(option =>
+        typeof option === 'string' ? createHash('sha256').update(option).digest() : option,
+      ),
     }).finish();
     const key0 = createHmac('sha256', Buffer.alloc(32)).update(withSecret).digest();
     const sign = Buffer.concat([
@@ -3457,7 +3459,7 @@ describe('BaileysEvents poll votes', () => {
 
   function makeVoteEnvelope(
     ids: { pollMsgId?: string; pollCreatorJid: string; voterJid: string },
-    optionNames: string[],
+    options: Array<string | Buffer>,
     opts: {
       key?: Record<string, unknown>;
       senderTimestampMs?: unknown;
@@ -3467,7 +3469,7 @@ describe('BaileysEvents poll votes', () => {
     } = {},
   ): WAMessage {
     const pollMsgId = ids.pollMsgId ?? 'POLL1';
-    const sealed = sealPollVote({ ...ids, pollMsgId }, optionNames, opts.withSecret ?? secret);
+    const sealed = sealPollVote({ ...ids, pollMsgId }, options, opts.withSecret ?? secret);
     const pollUpdateMessage = {
       pollCreationMessageKey: { id: pollMsgId, remoteJid: group, fromMe: false },
       vote: sealed,
@@ -3730,6 +3732,96 @@ describe('BaileysEvents poll votes', () => {
     expect(onPollVote2).toHaveBeenCalledWith(
       expect.objectContaining({ chatId: '6281111111111@c.us', voterId: '6281111111111@c.us', selectedOptions: ['A'] }),
     );
+  });
+
+  // A vote is encrypted for one id of the poll's author and one of the voter, those the voter's device goes by.
+  describe('whose people the session knows by one id, and the library alone by both', () => {
+    const pairs = [
+      [peerPhone, peerLid],
+      [voterPhone, voterLid],
+    ];
+    const lidMapping = {
+      getLIDForPN: jest.fn((jid: string) => Promise.resolve(pairs.find(([pn]) => pn === jid)?.[1] ?? null)),
+      getPNForLID: jest.fn((jid: string) => Promise.resolve(pairs.find(([, lid]) => lid === jid)?.[0] ?? null)),
+    };
+    const user = { id: '6280000000000:1@s.whatsapp.net', lid: selfLid };
+    const getSocketOrNull = () => ({ user, signalRepository: { lidMapping } }) as unknown as WASocket;
+    const byLid = { pollCreatorJid: peerLid, voterJid: voterLid };
+    const byNumber = { pollCreatorJid: peerPhone, voterJid: voterPhone };
+    const author = { participant: peerPhone, participantAlt: peerLid };
+    const oneToOne = { remoteJid: voterPhone, participant: undefined };
+
+    it.each([
+      [
+        'its author, a contact, by number',
+        { remoteJid: peerPhone, participant: undefined },
+        { remoteJid: peerLid, participant: undefined, fromMe: true },
+        { pollCreatorJid: peerLid, voterJid: selfLid },
+      ],
+      ['its author by number', { participant: peerPhone }, { participant: voterLid }, byLid],
+      ['its author by lid', { participant: peerLid }, { participant: voterPhone }, byNumber],
+      ['the voter by number', author, { participant: voterPhone }, byLid],
+      ['the voter by lid', author, { participant: voterLid }, byNumber],
+      ['both by number', { participant: peerPhone }, { participant: voterPhone }, byLid],
+      [
+        'the voter of a poll of the account by number',
+        { ...oneToOne, fromMe: true },
+        oneToOne,
+        { pollCreatorJid: selfLid, voterJid: voterLid },
+      ],
+    ])('reads a vote, knowing %s', async (_who, pollKey, voteKey, ids) => {
+      const { events, onPollVote } = setup({ getSocketOrNull }, makePoll(['A', 'B'], { key: pollKey }));
+
+      events.handleMessagesUpsert({ type: 'append', messages: [makeVoteEnvelope(ids, ['B'], { key: voteKey })] });
+      await flush();
+
+      expect(onPollVote).toHaveBeenCalledWith(expect.objectContaining({ selectedOptions: ['B'] }));
+    });
+
+    it('asks the library without having it ask WhatsApp, and keeps the vote a teardown cuts there', async () => {
+      const keepUnreadInbound = jest.fn();
+      const { events, onPollVote } = setup({ getSocketOrNull, keepUnreadInbound }, makePoll(['A', 'B']));
+      lidMapping.getLIDForPN.mockImplementationOnce(() => {
+        events.fenceStoredWrites();
+        return Promise.resolve(peerLid);
+      });
+      const vote = makeVoteEnvelope({ pollCreatorJid: peerLid, voterJid: voterPhone }, ['B']);
+
+      events.handleMessagesUpsert({ type: 'notify', messages: [vote] });
+      await flush();
+
+      expect(lidMapping.getLIDForPN).toHaveBeenCalledWith(peerPhone, { useUSync: false });
+      expect(lidMapping.getLIDForPN).not.toHaveBeenCalledWith(expect.anything());
+      expect(onPollVote).not.toHaveBeenCalled();
+      expect(keepUnreadInbound).toHaveBeenCalledWith(vote, 'POLL1', true);
+    });
+  });
+
+  // The author of such a poll chooses the hashes it carries, so one can stand for the text of another option.
+  it('names an option of a poll with pictures by its text alone', async () => {
+    const options = [
+      { optionName: 'Yes', optionHash: 'a1'.repeat(32) },
+      { optionName: 'No', optionHash: createHash('sha256').update('Yes').digest('hex') },
+    ];
+    // The type of the poll as the store gives it back.
+    const poll = { name: 'Lunch?', options, pollContentType: 'IMAGE' };
+    const messageContextInfo = { messageSecret: secret.toString('base64') };
+    const { events, onPollVote } = setup(
+      {},
+      makePoll([], { message: { pollCreationMessage: poll, messageContextInfo } }),
+    );
+    const ids = { pollCreatorJid: peerPhone, voterJid: voterPhone };
+
+    for (const [id, picked] of [
+      ['TEXT', 'Yes'],
+      ['HASH', Buffer.alloc(32, 0xa1)],
+    ] as const) {
+      const vote = makeVoteEnvelope(ids, [picked], { key: { id } });
+      events.handleMessagesUpsert({ type: 'notify', messages: [vote] });
+      await flush();
+    }
+
+    expect(onPollVote.mock.calls).toEqual([[expect.objectContaining({ selectedOptions: ['Yes'] })]]);
   });
 
   it('skips with debug log when poll is missing, not a poll, or lacks messageSecret', async () => {

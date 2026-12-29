@@ -303,11 +303,13 @@ describe('Baileys chat deletions weighed against the messages the table stores',
       await synced(store, deletion({}, ['SENT1']), unpin);
       expect(store.listChats()).toEqual([]);
 
-      store.upsertChats([{ id: PHONE, conversationTimestamp: BOUND_SEC + 9000, unreadCount: 3 }]);
+      const at = BOUND_SEC + 9000;
+      const message = { key: { remoteJid: PHONE, fromMe: false, id: 'NEW1' }, messageTimestamp: at };
+      store.upsertChats([{ id: PHONE, conversationTimestamp: at, unreadCount: 1, messages: [{ message }] }]);
       answer(rows);
       await settle();
 
-      expect(store.listChats().map(chat => [chat.id, chat.unreadCount])).toEqual([[LISTED, 3]]);
+      expect(store.listChats().map(chat => [chat.id, chat.unreadCount])).toEqual([[LISTED, 1]]);
       expect(store.chatDeletedAt(PHONE)).toBe(BOUND_SEC * 1000);
     });
 

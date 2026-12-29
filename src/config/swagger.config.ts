@@ -143,14 +143,14 @@ const ERROR_RESPONSE: SchemaObject = {
         'IDEMPOTENCY_KEY_INVALID (400), IDEMPOTENCY_KEY_REUSED (422), ' +
         'IDEMPOTENCY_KEY_IN_PROGRESS and IDEMPOTENCY_OUTCOME_UNKNOWN (409), ' +
         'ALBUM_PARTIALLY_SENT (409, send-album: the album failed after its header went out; do not resend it whole), ' +
-        'POLL_OPTION_NOT_FOUND (400, whatsapp-web.js vote-poll), ' +
+        'POLL_OPTION_NOT_FOUND (400, vote-poll), ' +
         'NO_MEDIA (400), MEDIA_GONE (404) and REFUSED_BY_SETTING (422), when the file of a message is fetched.',
     },
     reason: {
       type: 'string',
       description:
         'With SEND_PACING_LIMITED: the send pacing rule that refused the send, daily_cap, cold_daily_cap, ' +
-        'breaker_open, quiet_hours or min_gap. Later releases can add rules.',
+        'breaker_open, quiet_hours, min_gap or hourly_cap. Later releases can add rules.',
     },
     retryAfterSeconds: {
       type: 'integer',
@@ -269,7 +269,8 @@ export function createSwaggerConfig(): Omit<OpenAPIObject, 'paths'> {
           '`Retry-After`, shutdown teardown has begun: every route except `/api/health` and ' +
           '`/api/health/*` then answers it with `Connection: close`.\n\n' +
           'Every operation that takes an API key can also answer `429 Too Many Requests` (the per-IP ' +
-          'rate-limit windows; with send pacing, a minimum gap or quiet hours set, a send can also be refused with `code: ' +
+          'rate-limit windows; with send pacing, a minimum gap, an hourly cap or quiet hours set, a send can also be ' +
+          'refused with `code: ' +
           'SEND_PACING_LIMITED`, the refusing rule in `reason`, and `retryAfterSeconds`) and `500 Internal Server Error` (an ' +
           'unexpected failure, or `code: ENGINE_PAGE_ERROR` when WhatsApp Web threw inside the page ' +
           'during a whatsapp-web.js send or status post). Error bodies follow the `ErrorResponse` schema.',

@@ -96,6 +96,7 @@ async function reactionsOf(body: () => Promise<void>): Promise<number> {
 
 const lib = {
   normalizeMessageContent: (content: unknown) => content,
+  isRealMessage: () => false,
   extractMessageContent: (content: unknown) => content,
   getContentType: (content: Record<string, unknown> | undefined) =>
     Object.keys(content ?? {}).find(k => k === 'conversation' || k.endsWith('Message')),

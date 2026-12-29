@@ -44,6 +44,7 @@ describe('BaileysEvents inbound media burst', () => {
     const inboundLimiter = new ConcurrencyLimiter(CONCURRENCY);
     const stubLib = {
       normalizeMessageContent: (c: unknown) => c,
+      isRealMessage: () => true,
       extractMessageContent: (c: unknown) => c,
       getContentType: (c: Record<string, unknown> | undefined) =>
         Object.keys(c ?? {}).find(k => k === 'conversation' || k.includes('Message')),

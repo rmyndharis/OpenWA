@@ -157,7 +157,7 @@ class MessagesResource:
         return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/messages/pin", body=body)
 
     def vote_poll(self, session_id: str, body: VotePollRequest) -> SuccessResult:
-        """Cast a vote on a poll. Not supported on the Baileys engine (501)."""
+        """Cast a vote on a poll. On Baileys, 501 for a poll in a channel, and up to OpenWA 0.42.1 for every poll."""
         return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/messages/vote-poll", body=body)
 
     def star(self, session_id: str, body: StarMessageRequest) -> SuccessResult:

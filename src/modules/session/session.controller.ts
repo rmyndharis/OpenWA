@@ -251,8 +251,8 @@ export class SessionController {
       'Merges the supplied keys into the session config; omitted keys are left unchanged and an ' +
       'explicit null clears a key back to its default. No restart is required or performed. ' +
       '`autoRejectCalls` is re-read on every incoming call, `linkPreview` on every `send-text` ' +
-      'or `send-template`, and `quietHours` and `minGapMs` on every send, so they apply immediately; the two ' +
-      'reconnect settings are read once per start and therefore apply on the next start.',
+      'or `send-template`, and `quietHours`, `minGapMs` and `maxPerHour` on every send, so they apply immediately; ' +
+      'the two reconnect settings are read once per start and therefore apply on the next start.',
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   // Stated whole: a body built from the schema would set every key of the session, quiet hours among them.
@@ -278,7 +278,7 @@ export class SessionController {
     await this.auditService.logInfo(AuditAction.SESSION_CONFIG_UPDATED, {
       sessionId: id,
       // The resulting state, not the request: a merge patch is meaningless in an audit trail without
-      // knowing what it merged into. Only the six recognised keys, never the raw column.
+      // knowing what it merged into. Only the seven recognised keys, never the raw column.
       metadata: { ...config },
     });
     return config;
@@ -798,7 +798,8 @@ export class SessionController {
       'read receipt against the newest message the chat received that it holds in memory, else the ' +
       'newest received one the gateway stored, so a chat with neither (one holding only the ' +
       "account's own sends included), or a `messageIds` list of nothing but own sends, is reported as declined " +
-      'rather than marked read. The ' +
+      'rather than marked read. A chat marked unread by hand is the exception when no `messageIds` are named: the ' +
+      'mark is undone without a receipt, and `success` tells whether WhatsApp confirmed it. The ' +
       'whatsapp-web.js engine reads the chat from the page and needs no local history.',
     type: SessionActionResponseDto,
   })

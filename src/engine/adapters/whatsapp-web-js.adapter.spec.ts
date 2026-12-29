@@ -7422,6 +7422,24 @@ describe('votePoll', () => {
 
       expect(vote).toHaveBeenCalledWith([]);
     });
+
+    it('refuses a vote on a poll that has ended, and one that takes a vote back there', async () => {
+      const vote = jest.fn().mockResolvedValue(undefined);
+      const ending = (pollEndTime: number) => ready(chatWith([{ ...poll(vote), _data: { pollEndTime } }]));
+
+      for (const options of [['Pizza'], []]) {
+        const voting = ending(Date.now() - 1_000).votePoll('628123456789@c.us', 'P1', options);
+        const err = await voting.catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(BadRequestException);
+        expect((err as Error).message).toBe('Poll P1 has ended');
+      }
+      expect(vote).not.toHaveBeenCalled();
+
+      await ending(Date.now() + 60_000).votePoll('628123456789@c.us', 'P1', ['Pizza']);
+      // The page sends a vote in a channel without such a check, so WhatsApp judges it there.
+      await ending(Date.now() - 1_000).votePoll('120363000000000001@newsletter', 'P1', ['Pizza']);
+      expect(vote).toHaveBeenCalledTimes(2);
+    });
   });
 });
 

@@ -1063,18 +1063,18 @@ describe('SessionService', () => {
       );
     });
 
-    it('tells the pacing governor the minimum gap a session is created with', async () => {
+    it.each(['minGapMs', 'maxPerHour'])('tells the pacing governor the %s a session is created with', async key => {
       const changed: unknown[] = [];
       const off = onSessionQuietHoursChanged((id, config) => changed.push([id, config]));
       try {
-        const session = createMockSession({ config: { minGapMs: 3000 } });
+        const session = createMockSession({ config: { [key]: 3000 } });
         (repository.findOne as jest.Mock).mockResolvedValue(null);
         (repository.create as jest.Mock).mockReturnValue(session);
         (repository.save as jest.Mock).mockResolvedValue(session);
 
-        await service.create({ name: 'test-session', config: { minGapMs: 3000 } });
+        await service.create({ name: 'test-session', config: { [key]: 3000 } });
 
-        expect(changed).toEqual([[session.id, { minGapMs: 3000 }]]);
+        expect(changed).toEqual([[session.id, { [key]: 3000 }]]);
       } finally {
         off();
       }
@@ -10820,12 +10820,13 @@ describe('SessionService', () => {
     const lookupOf = async (
       method: 'markUnread' | 'clearChatMessages' | 'deleteChat' | 'sendSeen',
       run: () => Promise<unknown>,
+      whoever?: boolean,
     ): Promise<unknown> => {
       mockEngine[method].mockResolvedValueOnce(false);
       await run();
       const calls = mockEngine[method].mock.calls as unknown[][];
       const lookup = calls[calls.length - 1].find(arg => typeof arg === 'function') as StoredChatMessageLookup;
-      return lookup();
+      return lookup(whoever);
     };
     const whereOf = (): unknown =>
       ((messageRepository.findOne as jest.Mock).mock.calls as [{ where: unknown }][])[0][0].where;
@@ -10944,6 +10945,14 @@ describe('SessionService', () => {
     it('for a read receipt, takes only a received message', async () => {
       await expect(lookupOf('sendSeen', () => service.sendSeen('sess-uuid-1', '123@c.us'))).resolves.toBeNull();
       expect(whereOf()).toEqual([expect.objectContaining({ direction: MessageDirection.INCOMING, to: In(ownIds) })]);
+    });
+
+    it('for the unread mark a read undoes, takes the newest message whoever sent it', async () => {
+      await lookupOf('sendSeen', () => service.sendSeen('sess-uuid-1', '123@c.us'), true);
+      expect(whereOf()).toEqual([
+        expect.objectContaining({ direction: MessageDirection.INCOMING, to: In(ownIds) }),
+        expect.objectContaining({ direction: MessageDirection.OUTGOING, from: In(ownIds) }),
+      ]);
     });
 
     // The query itself, on a real database: the id-form `In`, the group sender rule and the ordering.
@@ -13526,6 +13535,7 @@ describe('SessionService', () => {
         linkPreview: null,
         quietHours: null,
         minGapMs: null,
+        maxPerHour: null,
       });
     });
 
@@ -13618,42 +13628,45 @@ describe('SessionService', () => {
       }
     });
 
-    it('stores a minimum gap, tells the pacing governor, and clears it on an explicit null', async () => {
-      const changed: unknown[] = [];
-      const off = onSessionQuietHoursChanged((id, config) =>
-        changed.push([id, (config as { minGapMs?: unknown }).minGapMs]),
-      );
-      try {
-        (repository.findOne as jest.Mock).mockResolvedValue(createMockSession({ config: { linkPreview: false } }));
-        for (const [minGapMs, stored] of [
-          [3000, { linkPreview: false, minGapMs: 3000 }],
-          [0, { linkPreview: false, minGapMs: 0 }],
-          [null, { linkPreview: false }],
-        ] as const) {
-          (repository.update as jest.Mock).mockClear();
-          const answer = await service.updateConfig('sess-uuid-1', { minGapMs });
-          expect(writtenConfig()).toEqual(stored);
-          expect(answer.minGapMs).toBe(minGapMs);
+    it.each(['minGapMs', 'maxPerHour'] as const)(
+      'stores %s, tells the pacing governor, and clears it on an explicit null',
+      async key => {
+        const changed: unknown[] = [];
+        const off = onSessionQuietHoursChanged((id, config) =>
+          changed.push([id, (config as Record<string, unknown>)[key]]),
+        );
+        try {
+          (repository.findOne as jest.Mock).mockResolvedValue(createMockSession({ config: { linkPreview: false } }));
+          for (const [value, stored] of [
+            [3000, { linkPreview: false, [key]: 3000 }],
+            [0, { linkPreview: false, [key]: 0 }],
+            [null, { linkPreview: false }],
+          ] as const) {
+            (repository.update as jest.Mock).mockClear();
+            const answer = await service.updateConfig('sess-uuid-1', { [key]: value });
+            expect(writtenConfig()).toEqual(stored);
+            expect(answer[key]).toBe(value);
+          }
+          expect(changed).toEqual([
+            ['sess-uuid-1', 3000],
+            ['sess-uuid-1', 0],
+            ['sess-uuid-1', undefined],
+          ]);
+        } finally {
+          off();
         }
-        expect(changed).toEqual([
-          ['sess-uuid-1', 3000],
-          ['sess-uuid-1', 0],
-          ['sess-uuid-1', undefined],
-        ]);
-      } finally {
-        off();
-      }
-    });
+      },
+    );
 
-    it('reports a stored minimum gap as the governor reads it', async () => {
+    it.each(['minGapMs', 'maxPerHour'])('reports a stored %s as the governor reads it', async key => {
       for (const [stored, reported] of [
         [false, 0],
         ['3000', null],
         [3_600_001, null],
         [1.5, null],
       ]) {
-        (repository.findOne as jest.Mock).mockResolvedValue(createMockSession({ config: { minGapMs: stored } }));
-        await expect(service.getConfig('sess-uuid-1')).resolves.toMatchObject({ minGapMs: reported });
+        (repository.findOne as jest.Mock).mockResolvedValue(createMockSession({ config: { [key]: stored } }));
+        await expect(service.getConfig('sess-uuid-1')).resolves.toMatchObject({ [key]: reported });
       }
     });
 
@@ -13688,6 +13701,7 @@ describe('SessionService', () => {
         linkPreview: null,
         quietHours: null,
         minGapMs: null,
+        maxPerHour: null,
       });
     });
 

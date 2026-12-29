@@ -550,12 +550,12 @@ A product send (`POST /api/sessions/:sessionId/messages/send-product`) runs `mes
 with a bulk item, a rewritten `chatId` is ignored: the product goes to the chat the request named.
 
 > **`message:sending` does not see every attempted send.** With send pacing enabled
-> (`SEND_PACING_ENABLED`), or quiet hours or a minimum gap set, the pacing governor runs _before_ this
-> hook, so a send it refuses never
+> (`SEND_PACING_ENABLED`), or quiet hours, a minimum gap or an hourly cap set, the pacing governor runs
+> _before_ this hook, so a send it refuses never
 > fires `message:sending` — plugins are not asked to moderate, and cannot rewrite, traffic that
 > policy already forbids. Treat the hook as a complete record of sends **actually attempted against
 > WhatsApp**, not of send _requests_. A paced-out request surfaces to the caller as `429` with
-> `code: SEND_PACING_LIMITED`; a plugin veto stays `400`. All three are off by default, so a deployment
+> `code: SEND_PACING_LIMITED`; a plugin veto stays `400`. All of these are off by default, so a deployment
 > that has not opted in sees the hook fire exactly as before.
 >
 > A plugin's own send refused this way rejects with the refusal's text only, without its `code` or wait. With a

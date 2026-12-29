@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `429 SEND_PACING_LIMITED`, `reason: min_gap` and the rest of the gap in `retryAfterSeconds`; a bulk batch waits for
   the gap instead. The five SDKs carry `minGapMs`
   ([#2384](https://github.com/rmyndharis/OpenWA/issues/2384)). Thanks @tuandtb0801.
+- Send pacing: an opt-in hourly cap, set by `SEND_PACING_MAX_PER_HOUR` or the session's own `config.maxPerHour`, with
+  `SEND_PACING_ENABLED` on or off. A send past that many of a session in any 60 minutes is refused with
+  `429 SEND_PACING_LIMITED`, `reason: hourly_cap` and the wait in `retryAfterSeconds`; a bulk batch waits for its turn
+  instead. The five SDKs carry `maxPerHour` ([#2384](https://github.com/rmyndharis/OpenWA/issues/2384)). Thanks
+  @7odaifa-ab for the request.
+- Baileys: `POST /api/sessions/:sessionId/messages/vote-poll` votes on a poll in a one-to-one chat or a group, and takes
+  the vote back with an empty list. It answered `501`, which a poll in a channel still does.
 
 ### Changed
 
@@ -21,11 +28,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It answered `409` until then.
 - Baileys: `group.update` is also sent when WhatsApp suspends a group or releases it, and when reports to its admins are
   switched on or off, with empty `changes`.
+- whatsapp-web.js: a vote in a chat or a group on a poll that has ended answers `400`. WhatsApp Web sends no such vote.
+- Baileys: `unreadCount` of a chat is the number of messages received since the chat was last read or cleared, here or on
+  the phone. It was that of the last batch, `1` as a rule, and a read on the phone left it.
 
 ### Fixed
 
+- Baileys: the chat list keeps the unread count of a chat, and an unread mark set by hand, when the gateway restarts or
+  another node takes the session over. Every chat was listed as read until its next message
+  ([#2345](https://github.com/rmyndharis/OpenWA/discussions/2345)).
+- Baileys: a message the phone hands over for one that reached the gateway without its content, as the first one from an
+  ad does, counts as unread.
+- Baileys: `POST /api/sessions/:sessionId/chats/read` undoes an unread mark set by hand on a chat that has received no
+  message, as the one the account has with itself. It answered `success: false` and left the mark.
+- Baileys: a chat marked unread through the API is listed so at once. In the first 30 seconds of a connection it could
+  take that long, and a read in that time left the mark on the account.
+- Baileys: an unread mark set or taken back on the phone is no longer lost when it reaches the gateway in one batch with
+  a message, as after a reconnect.
+- Baileys: an unread mark taken back on the phone goes from both rows of a contact listed under their number and their
+  lid, and a history chunk no longer takes a mark away.
+- Baileys: a chat deleted on the phone no longer stays listed when a message the deletion covers, a pin or a timer change
+  reaches the gateway after it in one batch, as after a reconnect.
 - Baileys: a contact deleted from the address book on the phone leaves `GET /api/sessions/:sessionId/contacts` at once.
   It was listed as saved until the gateway started again.
+- Baileys: a vote is reported as `poll.vote` also when the gateway knew the voter or the author of the poll by number or
+  by lid alone. It was dropped when the voter's phone had encrypted it for the other id.
 - Baileys: an account that asked to appear offline stays so when its push name changes, the first sync of the name after
   a link included. It appeared online until the connection opened again.
 

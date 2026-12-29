@@ -7,6 +7,7 @@ import { Contact, EngineEventCallbacks, MessageType, PresenceState } from '../in
 import { keyParticipant, normalizeBaileysContent } from './baileys-message-mapper';
 import { parseBaileysNumber, toUnixSeconds, type BaileysTimestamp } from './baileys-history';
 import { bytesOf, senderForms, withoutDevice } from './baileys-secret-payload';
+import type { BaileysSessionStore } from './baileys-session-store';
 import { isDroppedEphemeral } from './inbound-media-cap';
 import { parseWaId, userPart } from '../identity/wa-id';
 
@@ -160,6 +161,10 @@ export interface BaileysEventsHost {
   recordMessage(msg: WAMessage, type?: MessageType, order?: number, withhold?: boolean): void;
   /** Reserve a message's place in the observed order on arrival, ahead of any limiter, store or media wait. */
   nextMessageOrder?(): number;
+  /** Count the messages of one flush that their chats have to read, before anything else is done with them. */
+  placeInbound?: BaileysSessionStore['placeInbound'];
+  /** Another device of the account read messages the chat received, or played them: what came after them is unread. */
+  readElsewhere?: BaileysSessionStore['readElsewhere'];
   /** Apply a message edit to the chat preview, when `accept` (if given) accepts the key the preview holds. */
   recordMessageEdit(
     chatId: string,

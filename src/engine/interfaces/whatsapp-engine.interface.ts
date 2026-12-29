@@ -855,7 +855,7 @@ export interface PollVoteEvent {
   pollMessageId: string;
   /** Neutral id of the chat the poll was posted in. */
   chatId: string;
-  /** Neutral id of the voter (the account itself when it voted from its phone). */
+  /** Neutral id of the voter (the account itself for a vote of its own). */
   voterId: string;
   /**
    * The option texts now selected, capped to 32 options of 1024 characters like poll creation options
@@ -1589,6 +1589,11 @@ export interface MessageOperationsCapability {
    *
    * A poll whose options include duplicate texts will select ALL matching options; WhatsApp permits
    * duplicates, and the name is the only handle available.
+   *
+   * A text the poll does not offer is left out, and a request that matches none is refused: the empty
+   * selection it comes to would clear the vote. So is a vote in a chat or a group on a poll that has ended.
+   * Baileys votes in one-to-one chats and groups only, and refuses more options than the poll lets a voter
+   * select.
    */
   votePoll(chatId: string, pollMessageId: string, options: string[]): Promise<void>;
 
@@ -2022,9 +2027,10 @@ export interface StoredChatMessage {
  * Reads the newest stored message of the chat a write is for, across the chat's id forms, among the rows
  * of the account the engine is linked to. Engines call it only when they know no message of the chat
  * themselves, so a lookup costs nothing when it is not needed; it resolves null when the gateway stored
- * none.
+ * none. The one `sendSeen` is handed answers the newest received message, which a receipt names, and asked for
+ * `whoever` sent it the newest of all, which a change of the chat is keyed to.
  */
-export type StoredChatMessageLookup = () => Promise<StoredChatMessage | null>;
+export type StoredChatMessageLookup = (whoever?: boolean) => Promise<StoredChatMessage | null>;
 
 /**
  * Chat-list management: enumeration and per-chat flags (seen, unread, archive, pin, mute,
@@ -2050,7 +2056,8 @@ export interface ChatCapability {
    * Once a receipt that names the chat's newest received message is out, Baileys resets the unread count
    * it lists the chat with, and undoes an unread mark set by hand. The answer reports the receipt alone: a
    * mark WhatsApp refuses or does not confirm is logged, and a chat with no message to key the write to
-   * keeps its mark without a log line.
+   * keeps its mark without a log line. For a chat that has received none there is no receipt, and the answer
+   * tells whether its mark was undone.
    */
   sendSeen(
     chatId: string,

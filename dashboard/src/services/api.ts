@@ -43,6 +43,7 @@ export interface SessionConfig {
   linkPreview: boolean | null;
   quietHours: { start: number; end: number; timeZone?: string } | false | null;
   minGapMs: number | null;
+  maxPerHour: number | null;
 }
 
 export type SessionProxyType = 'http' | 'https' | 'socks4' | 'socks5';

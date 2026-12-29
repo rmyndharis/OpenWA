@@ -125,7 +125,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
 
   /** Ids of the messages this session sent through the API, until each one's library echo returns. */
   private readonly ownSends = new OwnSendRegistry();
-  /** The reactions, edits, deletes, pins and member labels this session sent: their ids name no message. */
+  /** The reactions, edits, deletes, pins, votes and member labels this session sent: their ids name no message. */
   private readonly ownChanges = new OwnSendRegistry();
 
   constructor(private readonly config: BaileysAdapterConfig) {
@@ -339,13 +339,19 @@ export class BaileysAdapter implements IWhatsAppEngine {
       listChats: () => this.sessionStore.listChats(),
       lastMessage: chatId => this.sessionStore.lastMessage(chatId),
       lastInboundMessage: chatId => this.sessionStore.lastInboundMessage(chatId),
+      newestInboundId: chatId => this.sessionStore.newestInboundId(chatId),
       hasUnrecordedInbound: chatId => this.sessionStore.followsLastInbound(chatId, this.events.receivedInFlight()),
       isMarkedUnread: chatId => this.sessionStore.isMarkedUnread(chatId),
       clearUnread: (chatId, marks) => this.sessionStore.clearUnread(chatId, marks),
+      readUpTo: (...read) => this.sessionStore.readUpTo(...read),
       keepUnread: chatId => this.sessionStore.keepUnread(chatId),
+      listMarkedUnread: jid => this.sessionStore.upsertChats([{ id: jid, unreadCount: -1 }]),
+      readElsewhere: (...read) => this.sessionStore.readElsewhere(...read),
+      placeInbound: (messages, handedOver) => this.sessionStore.placeInbound(messages, handedOver),
       expectReadEcho: jid => this.sessionStore.expectReadEcho(jid),
       noteOwnChatWrite: (jid, field) => this.sessionStore.noteOwnChatWrite(jid, field),
       endReadEcho: jid => this.sessionStore.endReadEcho(jid),
+      weighDeletion: jid => this.sessionStore.weighDeletion(jid),
       dropReadEchoes: () => this.sessionStore.dropReadEchoes(),
       clearNumberIdCache: () => this.messaging.clearNumberIdCache(),
       lidOf: jid => this.sessionStore.lidOf(jid),
@@ -359,6 +365,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
       endSyncActions: settle => this.sessionStore.endSyncActions(settle),
       setLinkedAt: at => this.sessionStore.setLinkedAt(at),
       seedStoredPreviews: rows => this.sessionStore.seedStoredPreviews(rows),
+      seedUnread: counts => this.sessionStore.seedUnread(counts),
+      closeUnread: () => this.sessionStore.closeUnread(),
       extractEphemeralDuration: msg => this.sessionStore.extractEphemeralDuration(msg),
       getOnHistoryMessages: () => this.callbacks.onHistoryMessages,
       getScheduledMessages: () => this.lifecycle.scheduledMessages,
@@ -596,6 +604,10 @@ export class BaileysAdapter implements IWhatsAppEngine {
     return this.messaging.unpinMessage(chatId, messageId);
   }
 
+  async votePoll(chatId: string, pollMessageId: string, options: string[]): Promise<void> {
+    return this.messaging.votePoll(chatId, pollMessageId, options);
+  }
+
   async clickButton(chatId: string, messageId: string, buttonId: string, text?: string): Promise<MessageResult> {
     return this.messaging.clickButton(chatId, messageId, buttonId, text);
   }
@@ -825,10 +837,6 @@ export class BaileysAdapter implements IWhatsAppEngine {
     return this.unsupported('getChatsByLabel');
   }
 
-  // Baileys sends a vote with sendMessage(jid, { pollVote }); the adapter does not call it yet.
-  votePoll(_chatId: string, _pollMessageId: string, _options: string[]): Promise<void> {
-    return this.unsupported('votePoll');
-  }
   getChatHistory(
     _chatId: string,
     _limit?: number,

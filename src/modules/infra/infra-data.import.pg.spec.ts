@@ -20,6 +20,7 @@ import { Template } from '../template/entities/template.entity';
 import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-message.entity';
 import { LidMapping } from '../../engine/identity/lid-mapping.entity';
 import { ChatState } from '../../engine/adapters/baileys-chat-state.entity';
+import { ChatStateStoreService } from '../../engine/adapters/baileys-chat-state-store.service';
 import { PluginInstance } from '../integration/entities/plugin-instance.entity';
 import { ConversationMapping } from '../integration/entities/conversation-mapping.entity';
 import { IngressEvent } from '../integration/entities/ingress-event.entity';
@@ -199,6 +200,25 @@ describePostgres('InfraDataController.importData (postgres)', () => {
       deletedAt: null,
       deletionFloor: 1790000000500,
     });
+  });
+
+  it('restores what a chat holds unread, on its own and beside a state', async () => {
+    const repo = ds.getRepository(ChatState);
+    const states = new ChatStateStoreService(repo);
+    states.rememberUnread('counts', '628111@s.whatsapp.net', 4);
+    states.rememberUnread('counts', '120363@g.us', -3);
+    await states.remember('counts', '120363@g.us', { pinned: true });
+    await states.flushUnread('counts');
+    const dump = await controller.exportData().then(readExport);
+    await expect(controller.importData(dump)).resolves.toMatchObject({ imported: true, warnings: [] });
+
+    const restored = new ChatStateStoreService(repo);
+    await restored.refreshSession('counts');
+    expect(restored.chatIds('counts')).toEqual(['120363@g.us']);
+    expect((await restored.unreadCounts('counts')).sort((a, b) => a.unreadCount - b.unreadCount)).toEqual([
+      { chatId: '120363@g.us', unreadCount: -3 },
+      { chatId: '628111@s.whatsapp.net', unreadCount: 4 },
+    ]);
   });
 
   // The runtime pool cancels a statement that outlives statement_timeout (30 s by default), and the

@@ -36,9 +36,15 @@ export function messageNode(attrs, message, extra = []) {
 
 /**
  * Starts a linked session. `from` is a session returned earlier: this one opens its auth folder and stores, as the same
- * session does after a restart. `callbacks` are engine callbacks besides the ones collected here.
+ * session does after a restart. `callbacks` are engine callbacks besides the ones collected here, and `chatStateStore`
+ * what the adapter keeps chat state in, that of `from` or one in memory unless given.
  */
-export async function startSocketSession(t, from, callbacks = {}) {
+export async function startSocketSession(
+  t,
+  from,
+  callbacks = {},
+  chatStateStore = from?.chatStateStore ?? new FakeChatStateStore(),
+) {
   const authDir = from?.authDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-socket-'));
   const stops = from?.stops ?? [];
   if (!from) {
@@ -48,7 +54,6 @@ export async function startSocketSession(t, from, callbacks = {}) {
     });
   }
   const messageStore = from?.messageStore ?? memoryMessageStore();
-  const chatStateStore = from?.chatStateStore ?? new FakeChatStateStore();
   const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   await new Promise(resolve => server.on('listening', resolve));
 

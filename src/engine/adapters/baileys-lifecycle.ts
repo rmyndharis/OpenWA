@@ -64,19 +64,22 @@ import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
  */
 const STORED_PREVIEWS_READ_TIMEOUT_MS = 10_000;
 
-/** The read, or an error once it has taken {@link STORED_PREVIEWS_READ_TIMEOUT_MS}: a late answer is dropped. */
-async function withinStoredReadBudget<T>(read: Promise<T>): Promise<T> {
+/**
+ * How long a stop waits for the unread counts to be written: well under the ten seconds a teardown gets before it counts
+ * as failed, so a database that does not answer cannot fail the stop. The store goes on writing them.
+ */
+const UNREAD_FLUSH_WAIT_MS = 4_000;
+
+/** The work, or an error once it has taken `budgetMs`: a late answer is dropped. */
+async function withinBudget<T>(work: Promise<T>, budgetMs = STORED_PREVIEWS_READ_TIMEOUT_MS): Promise<T> {
   // Suppress late rejections if the timeout wins the race.
-  void read.catch(() => undefined);
+  void work.catch(() => undefined);
   let giveUp: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      read,
+      work,
       new Promise<never>((_, reject) => {
-        giveUp = setTimeout(
-          () => reject(new Error(`no answer within ${STORED_PREVIEWS_READ_TIMEOUT_MS} ms`)),
-          STORED_PREVIEWS_READ_TIMEOUT_MS,
-        );
+        giveUp = setTimeout(() => reject(new Error(`no answer within ${budgetMs} ms`)), budgetMs);
       }),
     ]);
   } finally {
@@ -379,12 +382,18 @@ export interface BaileysLifecycleHost {
   setLinkedAt?: BaileysSessionStore['setLinkedAt'];
   /** End the wait for the replay of a chat's mark-read write: a count the filter took out was that replay. */
   endReadEcho?: BaileysSessionStore['endReadEcho'];
+  /** Apply a deletion of the chat the library dropped for an update of which the filter leaves nothing. */
+  weighDeletion?: BaileysSessionStore['weighDeletion'];
   /** Forget the replays the session awaits of its own mark-read writes: the socket that held them is replaced. */
   dropReadEchoes?: BaileysSessionStore['dropReadEchoes'];
   /** Drop cached send-path recipient number-id lookups when a socket is replaced or torn down. */
   clearNumberIdCache?: () => void;
   /** List the chats the gateway stored messages of (once, before the first socket opens). */
   seedStoredPreviews: BaileysSessionStore['seedStoredPreviews'];
+  /** Take up what the chats held unread when the last engine stopped (once, after the stored chats are listed). */
+  seedUnread: BaileysSessionStore['seedUnread'];
+  /** Note nothing of the unread counts any more: they were written for the next engine, here or elsewhere. */
+  closeUnread?: BaileysSessionStore['closeUnread'];
   /** Learn lid<->phone mappings pushed by the socket (messaging-history.set, lid-mapping.update). */
   addLidMappings: BaileysSessionStore['addLidMappings'];
   handleMessagesUpsert: BaileysEvents['handleMessagesUpsert'];
@@ -758,6 +767,7 @@ export class BaileysLifecycle {
         this.storedPreviewsRead = true;
         if (me) {
           await this.seedStoredPreviews(userPart(me));
+          await this.seedUnread();
           if (this.intentionalClose) {
             return;
           }
@@ -1284,6 +1294,7 @@ export class BaileysLifecycle {
         if (update.id && Object.hasOwn(update, 'unreadCount') && !(kept && Object.hasOwn(kept, 'unreadCount'))) {
           this.host.endReadEcho?.(update.id);
         }
+        if (update.id && !kept) this.host.weighDeletion?.(update.id);
         return kept ?? [];
       }),
     );
@@ -1402,6 +1413,7 @@ export class BaileysLifecycle {
     }
 
     if (isNewLogin) {
+      this.forgetUnread();
       // WhatsApp accepted the QR scan or pairing code. It asks for a restart next (a 515 close, which
       // the branch below turns into INITIALIZING) and the reconnect opens READY. Left at QR_READY, a
       // repeat pairing request in that window would pass the guard and overwrite the just-linked
@@ -1733,6 +1745,8 @@ export class BaileysLifecycle {
     if (!sock?.ev?.isBuffering?.()) return false;
     try {
       sock.ev.flush?.();
+      // The microtask that settles the chats this flush held back finds the teardown under way, and leaves them.
+      if (on === 'teardown') this.settleHeldChats();
     } catch (error) {
       this.host.logger.warn(`Failed to flush buffered Baileys events on ${on}`, {
         sessionId: this.host.config.sessionId,
@@ -1765,7 +1779,7 @@ export class BaileysLifecycle {
     // not-found instead of acting on a closed connection.
     this.dropConnectionState();
     this.setStatus(EngineStatus.DISCONNECTED);
-    return this.drainAuthStates();
+    return Promise.all([this.drainAuthStates(), this.flushUnread()]).then(() => undefined);
   }
 
   disconnect(): Promise<void> {
@@ -1795,6 +1809,7 @@ export class BaileysLifecycle {
     if (options.refusedLink) {
       this.detachSocketListeners(sourceSock, ['connection.update', 'creds.update']);
       this.host.fenceStoredWrites();
+      this.forgetUnread();
       this.setStatus(EngineStatus.DISCONNECTED);
     }
 
@@ -1857,6 +1872,7 @@ export class BaileysLifecycle {
       // retry. Hand on any buffered events before fencing when WhatsApp did not acknowledge the unlink.
       if (!acknowledged && !options.refusedLink) this.releaseBufferedEvents(sourceSock, 'teardown');
       this.localSocketShutdown(sourceSock, { settle: !options.refusedLink });
+      if (!acknowledged && !options.refusedLink) await this.flushUnread();
       // Not a refused link's credentials: kept, they would link that account again at the next start, and an unlink
       // WhatsApp sent it later would clear the session's stores, which are the bound account's. That phone may list the
       // device until it is removed there.
@@ -2039,9 +2055,7 @@ export class BaileysLifecycle {
       SESSION_STORE_MAP_CAP_DEFAULT,
     );
     try {
-      const rows = await withinStoredReadBudget(
-        source.latestPerChat(this.host.config.dbSessionId, ownAccountIds(phone), limit),
-      );
+      const rows = await withinBudget(source.latestPerChat(this.host.config.dbSessionId, ownAccountIds(phone), limit));
       this.host.seedStoredPreviews(rows);
     } catch (err) {
       this.host.logger.warn('Could not read the stored chats; the chat list fills as messages arrive', {
@@ -2049,6 +2063,47 @@ export class BaileysLifecycle {
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+
+  /**
+   * Take up what the chats held unread when the last engine stopped, which nothing delivers again. For an account that was
+   * linked by then, as the stored chats are: {@link forgetUnread} drops what an earlier link left.
+   */
+  private async seedUnread(): Promise<void> {
+    const { chatStateStore, sessionId } = this.host.config;
+    if (!chatStateStore?.unreadCounts) return;
+    try {
+      this.host.seedUnread(await withinBudget(chatStateStore.unreadCounts(sessionId)));
+    } catch (err) {
+      this.host.logger.warn('Could not read the unread counts of the chats; each starts from none', {
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /** Write what the chats hold unread before a stop or a handover ends: the next engine, here or elsewhere, reads it. */
+  private async flushUnread(): Promise<void> {
+    const { chatStateStore, sessionId } = this.host.config;
+    const flushed = chatStateStore?.flushUnread?.(sessionId, true);
+    this.host.closeUnread?.();
+    await withinBudget(Promise.resolve(flushed), UNREAD_FLUSH_WAIT_MS).catch((err: unknown) =>
+      this.host.logger.warn('The unread counts were not written before the session went down', {
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
+
+  /** Drop the unread counts another link of the session left: the history sync of the new one tells its own. */
+  private forgetUnread(): void {
+    const { chatStateStore, sessionId } = this.host.config;
+    void chatStateStore?.forgetUnread?.(sessionId).catch((err: unknown) =>
+      this.host.logger.warn('Could not drop the unread counts of an earlier link', {
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
   }
 
   /**
@@ -2065,7 +2120,7 @@ export class BaileysLifecycle {
     const clears = this.host.accountClears?.();
     let over = false;
     try {
-      const rows = await withinStoredReadBudget(
+      const rows = await withinBudget(
         source.latestOf(
           this.host.config.dbSessionId,
           ownAccountIds(phone),

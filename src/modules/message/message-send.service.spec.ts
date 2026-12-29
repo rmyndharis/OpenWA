@@ -2385,8 +2385,13 @@ describe('MessageSendService', () => {
 
       await expect(service.sendText('sess-1', { chatId: 'test@c.us', text: 'hi' })).rejects.toThrow('refused');
 
-      expect(release).toHaveBeenCalledTimes(1);
-      expect(release).toHaveBeenCalledWith(true);
+      // Settled once more as the refusal proves nothing went out: that frees its place in the hour, the row still counts.
+      expect(release.mock.calls).toEqual([[true], []]);
+
+      release.mockClear();
+      mockEngine.sendTextMessage.mockRejectedValueOnce(new Error('timeout'));
+      await expect(service.sendText('sess-1', { chatId: 'test@c.us', text: 'hi' })).rejects.toThrow('timeout');
+      expect(release.mock.calls).toEqual([[true]]);
     });
 
     // Retiring a session settles every admission whose send still holds a subscription. A send that has

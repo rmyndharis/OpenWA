@@ -1,9 +1,9 @@
 /**
- * A reaction, an edit, a delete for everyone, a pin, a status deletion and a member label made through the compiled
- * adapter over the library's REAL socket. WhatsApp answers each with an acknowledgement of the stanza's id, which the
- * library hands to nobody who did not register for that id. What this pins is the library's part: the stanza goes out
- * under the id the adapter chose, the adapter hears the acknowledgement of that id, and the library's own echo of the
- * change, which comes first, announces nothing.
+ * A reaction, an edit, a delete for everyone, a pin, a vote, a status deletion and a member label made through the
+ * compiled adapter over the library's REAL socket. WhatsApp answers each with an acknowledgement of the stanza's id,
+ * which the library hands to nobody who did not register for that id. What this pins is the library's part: the stanza
+ * goes out under the id the adapter chose, the adapter hears the acknowledgement of that id, and the library's own echo
+ * of the change, which comes first, announces nothing.
  *
  * Runs over dist/: `npm run build && node --test test/engine-real/baileys-change-answer.spec.mjs`.
  * No WhatsApp account, no traffic beyond the loopback.
@@ -16,7 +16,7 @@ import { startSocketSession } from './support/baileys-socket.mjs';
 const LID = '11111111111111@lid';
 const GROUP = '120363000000000000@g.us';
 
-/** A session that holds an own message and an own status, and what it announced of changes. */
+/** A session that holds an own message, a poll and an own status, and what it announced of changes. */
 async function start(t) {
   const announced = [];
   const session = await startSocketSession(t, undefined, {
@@ -24,11 +24,21 @@ async function start(t) {
     onMessageEdited: event => announced.push(['edit', event.messageId]),
     onMessageRevoked: event => announced.push(['delete', event.revokedId]),
     onMessageAck: event => announced.push(['ack', event.messageId]),
+    onPollVote: event => announced.push(['vote', event.pollMessageId]),
   });
+  const messageTimestamp = Math.floor(Date.now() / 1000) - 60;
   session.messageStore.seed({
     key: { remoteJid: LID, fromMe: true, id: 'OWN' },
     message: { conversation: 'as sent' },
-    messageTimestamp: Math.floor(Date.now() / 1000) - 60,
+    messageTimestamp,
+  });
+  session.messageStore.seed({
+    key: { remoteJid: LID, fromMe: false, id: 'POLL' },
+    message: {
+      pollCreationMessage: { name: 'Lunch?', options: [{ optionName: 'Yes' }, { optionName: 'No' }] },
+      messageContextInfo: { messageSecret: Buffer.alloc(32, 1).toString('base64') },
+    },
+    messageTimestamp,
   });
   const status = await session.adapter.postTextStatus('hello', { recipients: [LID] });
   await writtenMessage(session);
@@ -50,6 +60,7 @@ const changes = [
   ['an edit', LID, '1', ({ adapter }) => adapter.editMessage(LID, 'OWN', 'as edited'), [['edit', 'OWN']]],
   ['a delete for everyone', LID, '7', ({ adapter }) => adapter.deleteMessage(LID, 'OWN', true), [['delete', 'OWN']]],
   ['a pin', LID, '2', ({ adapter }) => adapter.pinMessage(LID, 'OWN', 86_400), []],
+  ['a vote', LID, undefined, ({ adapter }) => adapter.votePoll(LID, 'POLL', ['Yes']), [['vote', 'POLL']]],
   ['a status deletion', 'status@broadcast', '7', ({ adapter, status }) => adapter.deleteStatus(status.statusId), []],
   ['a member label', GROUP, undefined, ({ adapter }) => adapter.setGroupMemberLabel(GROUP, 'Site A'), []],
 ];
