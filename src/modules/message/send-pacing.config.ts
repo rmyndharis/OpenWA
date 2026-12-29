@@ -65,9 +65,8 @@ const MIN_DAILY_CAP = 1;
 const MAX_DAILY_CAP = 100_000;
 const MIN_BREAKER_THRESHOLD = 1;
 const MIN_BREAKER_COOLDOWN_MS = 1000;
-/** A gap of 0 is "no gap". An hour is the longest a synchronous caller is asked to wait before retrying. */
-const MIN_GAP_MS = 1;
-const MAX_GAP_MS = 60 * 60_000;
+/** The longest gap: an hour is the most a caller is asked to wait before it sends again. 0 is "no gap". */
+export const MAX_GAP_MS = 60 * 60_000;
 
 const isGapOff = (raw: string | undefined): boolean => {
   const value = raw?.trim().toLowerCase();
@@ -81,8 +80,8 @@ const isGapOff = (raw: string | undefined): boolean => {
 export function minGapEnvError(raw: string | undefined): string | null {
   if (isGapOff(raw)) return null;
   const value = Number(raw!.trim());
-  if (!Number.isInteger(value) || value < MIN_GAP_MS || value > MAX_GAP_MS) {
-    return `SEND_PACING_MIN_GAP_MS must be a whole number of milliseconds from ${MIN_GAP_MS} to ${MAX_GAP_MS}, or off (got ${JSON.stringify(raw)})`;
+  if (!Number.isInteger(value) || value < 0 || value > MAX_GAP_MS) {
+    return `SEND_PACING_MIN_GAP_MS must be a whole number of milliseconds from 0 to ${MAX_GAP_MS}, or off (got ${JSON.stringify(raw)})`;
   }
   return null;
 }
@@ -93,15 +92,13 @@ export function parseMinGap(raw: string | undefined): number | null {
 }
 
 /**
- * Why a value cannot be stored as `config.minGapMs`, or null when it can. `false` turns the gap off for
- * that session. `null` and `undefined` are the caller's business (clear / leave alone).
+ * The `minGapMs` of a session's stored config: 0 for no gap, or null when the session follows
+ * `SEND_PACING_MIN_GAP_MS`, which a value written around the validator does too.
  */
-export function sessionMinGapError(value: unknown): string | null {
-  if (value === false) return null;
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < MIN_GAP_MS || value > MAX_GAP_MS) {
-    return `minGapMs must be false or a whole number of milliseconds from ${MIN_GAP_MS} to ${MAX_GAP_MS}`;
-  }
-  return null;
+export function sessionMinGap(config: unknown): number | null {
+  const value = (config as Record<string, unknown> | null | undefined)?.minGapMs;
+  if (value === false) return 0;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_GAP_MS ? value : null;
 }
 
 /**

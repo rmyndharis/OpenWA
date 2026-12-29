@@ -150,7 +150,7 @@ const ERROR_RESPONSE: SchemaObject = {
       type: 'string',
       description:
         'With SEND_PACING_LIMITED: the send pacing rule that refused the send, daily_cap, cold_daily_cap, ' +
-        'breaker_open or quiet_hours. Later releases can add rules.',
+        'breaker_open, quiet_hours or min_gap. Later releases can add rules.',
     },
     retryAfterSeconds: {
       type: 'integer',

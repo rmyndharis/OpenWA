@@ -48,7 +48,7 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
 import { ACTIVE_STATUSES, Session, SessionStatus } from './entities/session.entity';
 import { STOP_MOVES, type SessionRowWrite } from './session-row-park';
 import { notifySessionQuietHoursChanged, sessionQuietHoursError } from '../../common/utils/quiet-hours';
-import { sessionMinGapError } from '../message/send-pacing.config';
+import { sessionMinGap } from '../message/send-pacing.config';
 import {
   CreateSessionDto,
   QuietHoursSettingDto,
@@ -143,16 +143,6 @@ type LifecycleVerb = keyof typeof LIFECYCLE_DONE;
  * Anything else (absent, or a value written around the validator) is reported as `null`, inheriting
  * `SEND_QUIET_HOURS`, which is how the pacing governor reads it too (see sessionQuietHours).
  */
-/**
- * `config.minGapMs` as stored, when it is one the gateway would honour: a whole number of milliseconds
- * or `false`. Anything else is reported as `null`, inheriting `SEND_PACING_MIN_GAP_MS`.
- */
-export function storedMinGap(config: unknown): number | false | null {
-  const value = (config as Record<string, unknown> | null)?.minGapMs;
-  if (value === undefined || value === null || sessionMinGapError(value)) return null;
-  return value as number | false;
-}
-
 export function storedQuietHours(config: unknown): QuietHoursSettingDto | false | null {
   const value = (config as Record<string, unknown> | null)?.quietHours;
   if (value === undefined || value === null || sessionQuietHoursError(value)) return null;
@@ -802,7 +792,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   }
 
   /**
-   * Project the opaque `config` column onto the five keys the gateway actually reads, resolved
+   * Project the opaque `config` column onto the six keys the gateway actually reads, resolved
    * through the same clamp the engine uses — so a legacy row holding an out-of-range value reports
    * what will really happen rather than what someone once wrote.
    */
@@ -816,7 +806,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       reconnectBaseDelay: baseDelay,
       linkPreview: linkPreviewDefault(config),
       quietHours: storedQuietHours(config),
-      minGapMs: storedMinGap(config),
+      minGapMs: sessionMinGap(config),
     };
   }
 
@@ -885,8 +875,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         { config: config as QueryDeepPartialEntity<Record<string, unknown>> },
       );
       if (affected !== 0) {
-        // The pacing governor keeps each session's quiet hours in memory; update its copy so the change
-        // applies from the next send rather than at its next reload.
+        // The pacing governor keeps each session's quiet hours and minimum gap in memory; update its copy so
+        // the change applies from the next send rather than at its next reload.
         if (dto.quietHours !== undefined || dto.minGapMs !== undefined) notifySessionQuietHoursChanged(id, config);
         return this.projectConfig(config);
       }

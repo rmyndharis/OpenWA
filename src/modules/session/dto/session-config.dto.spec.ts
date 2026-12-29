@@ -79,13 +79,16 @@ describe('UpdateSessionConfigDto', () => {
     it.each([
       [3000, 3000],
       ['3000', 3000],
-      [false, false],
+      [3_600_000, 3_600_000],
+      [0, 0],
+      [false, 0],
+      ['false', 0],
     ])('reads %p as %p', (input, expected) => {
       expect(errorsFor({ minGapMs: input })).toHaveLength(0);
       expect(parse({ minGapMs: input }).minGapMs).toBe(expected);
     });
 
-    it.each([0, -1, 3_600_001, 1.5, 'soon', true])('rejects %p', value => {
+    it.each([-1, 3_600_001, 1.5, 'soon', '', true])('rejects %p', value => {
       expect(errorsFor({ minGapMs: value }).length).toBeGreaterThan(0);
     });
   });

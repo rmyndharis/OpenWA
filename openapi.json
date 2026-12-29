@@ -20877,7 +20877,7 @@
           },
           "config": {
             "type": "object",
-            "description": "Session configuration. Only five keys are read: autoRejectCalls (boolean, default false, Baileys engine only) rejects incoming calls as soon as they ring, and the call.received event is still emitted first; maxReconnectAttempts (0-20, default unlimited) caps consecutive reconnects (the count restarts once the session has stayed READY for 5 minutes); reconnectBaseDelay (1000-300000 ms, default 5000) sets the backoff base, both for the gateway's own reconnect only (on Baileys the engine retries a transient drop itself, with a fixed backoff and no cap); linkPreview (boolean, default unset) is the link preview of a send-text or send-template that sets neither linkPreview nor customLinkPreview; and quietHours (false, or { start, end, timeZone? } in whole hours 0-23 with start != end and an IANA zone) is the session's own quiet hours, overriding SEND_QUIET_HOURS. Anything else is stored but ignored, up to 16384 bytes for the whole object serialised as JSON (a larger one is refused with 400). All five can be changed later with PATCH /api/sessions/{sessionId}/config without a restart: autoRejectCalls applies from the next incoming call, linkPreview and quietHours from the next send, the two reconnect settings from the next session start.",
+            "description": "Session configuration. Only six keys are read: autoRejectCalls (boolean, default false, Baileys engine only) rejects incoming calls as soon as they ring, and the call.received event is still emitted first; maxReconnectAttempts (0-20, default unlimited) caps consecutive reconnects (the count restarts once the session has stayed READY for 5 minutes); reconnectBaseDelay (1000-300000 ms, default 5000) sets the backoff base, both for the gateway's own reconnect only (on Baileys the engine retries a transient drop itself, with a fixed backoff and no cap); linkPreview (boolean, default unset) is the link preview of a send-text or send-template that sets neither linkPreview nor customLinkPreview; quietHours (false, or { start, end, timeZone? } in whole hours 0-23 with start != end and an IANA zone) is the session's own quiet hours, overriding SEND_QUIET_HOURS; and minGapMs (0-3600000 ms, 0 or false for none) is the minimum gap between two sends of the session, overriding SEND_PACING_MIN_GAP_MS. Anything else is stored but ignored, up to 16384 bytes for the whole object serialised as JSON (a larger one is refused with 400). All six can be changed later with PATCH /api/sessions/{sessionId}/config without a restart: autoRejectCalls applies from the next incoming call, linkPreview, quietHours and minGapMs from the next send, the two reconnect settings from the next session start.",
             "example": {
               "autoRejectCalls": false,
               "maxReconnectAttempts": 5,
@@ -21094,22 +21094,10 @@
             ]
           },
           "minGapMs": {
-            "description": "This session's own minimum send gap in milliseconds: a number, `false` for none, or `null` when it follows `SEND_PACING_MIN_GAP_MS`",
-            "nullable": true,
+            "type": "integer",
+            "description": "This session's own minimum gap between two sends, in milliseconds: `0` for none, or `null` when it follows `SEND_PACING_MIN_GAP_MS`",
             "example": 3000,
-            "oneOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 3600000
-              },
-              {
-                "type": "boolean",
-                "enum": [
-                  false
-                ]
-              }
-            ]
+            "nullable": true
           }
         },
         "required": [
@@ -21168,22 +21156,12 @@
             ]
           },
           "minGapMs": {
-            "description": "Minimum gap between two sends of this session, in milliseconds. A send that follows the previous one sooner is refused at once with `429 SEND_PACING_LIMITED`, and `retryAfterSeconds` counts the rest of the gap. A number sets this session's own gap, `false` turns the gap off for this session even when `SEND_PACING_MIN_GAP_MS` sets one, and `null` goes back to `SEND_PACING_MIN_GAP_MS`. Takes effect from the next send, and the session is not restarted. An album counts as one send.",
-            "nullable": true,
+            "type": "integer",
+            "description": "Minimum gap between two sends of this session, in milliseconds. A send that follows the previous one sooner is refused at once with `429 SEND_PACING_LIMITED`, and `retryAfterSeconds` counts the rest of the gap; a bulk batch waits for it instead. `0` (or `false`) means no gap for this session even when `SEND_PACING_MIN_GAP_MS` sets one, and `null` goes back to `SEND_PACING_MIN_GAP_MS`. Takes effect from the next send, and the session is not restarted.",
+            "minimum": 0,
+            "maximum": 3600000,
             "example": 3000,
-            "oneOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 3600000
-              },
-              {
-                "type": "boolean",
-                "enum": [
-                  false
-                ]
-              }
-            ]
+            "nullable": true
           }
         }
       },
@@ -28570,7 +28548,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "With SEND_PACING_LIMITED: the send pacing rule that refused the send, daily_cap, cold_daily_cap, breaker_open or quiet_hours. Later releases can add rules."
+            "description": "With SEND_PACING_LIMITED: the send pacing rule that refused the send, daily_cap, cold_daily_cap, breaker_open, quiet_hours or min_gap. Later releases can add rules."
           },
           "retryAfterSeconds": {
             "type": "integer",

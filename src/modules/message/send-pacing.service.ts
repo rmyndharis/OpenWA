@@ -15,7 +15,7 @@ import { qualifyPgTable } from '../../database/pg-schema-ddl';
 import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { Session } from '../session/entities/session.entity';
 import { phoneKey, phoneSpellings } from '../session/message-mutation-guard';
-import { resolveSendPacingConfig, sessionMinGapError, type SendPacingConfig } from './send-pacing.config';
+import { resolveSendPacingConfig, sessionMinGap, type SendPacingConfig } from './send-pacing.config';
 import {
   onSessionQuietHoursChanged,
   secondsUntilQuietHoursEnd,
@@ -357,8 +357,8 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
    * has one owner, and a restart forgetting it only lets the next send through, never holds one.
    */
   private readonly lastSendAt = new Map<string, number>();
-  /** A session's stored `config.minGapMs`: a number, or `false` to lift the environment's gap. */
-  private readonly minGapIndex = new Map<string, number | false>();
+  /** The stored `config.minGapMs` of every session that has one (0 for none), kept like quietHoursIndex. */
+  private readonly minGapIndex = new Map<string, number>();
   private stopQuietHoursReload?: () => void;
   private readonly stopListeningForQuietHours: () => void;
   /** Chat spellings not stored yet, per session by written id (see saveSpelling); the cold rule reads them too. */
@@ -871,13 +871,12 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
 
   /**
    * Refuse a send that follows the session's previous one sooner than its minimum gap. The session's own
-   * `config.minGapMs` wins (`false` lifts the environment's gap); with neither set, nothing changes.
+   * `config.minGapMs` wins (0 for none); with neither set, nothing changes.
    * Fail-fast: the caller gets `429 SEND_PACING_LIMITED` and `retryAfterSeconds`, and this process never
    * holds the request. `sameSend` is a photo after an album's first: it neither waits nor moves the gap.
    */
   private assertMinGap(sessionId: string, config: SendPacingConfig, sameSend: boolean): void {
-    const own = this.sessionMinGap(sessionId);
-    const gapMs = own === undefined ? config.minGapMs : own;
+    const gapMs = this.minGapIndex.get(sessionId) ?? config.minGapMs;
     if (!gapMs || sameSend) return;
     const last = this.lastSendAt.get(sessionId) ?? null;
     const waitMs = last === null ? 0 : gapMs - (Date.now() - last);
@@ -889,19 +888,11 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     this.lastSendAt.set(sessionId, Date.now());
   }
 
-  /** A session's stored gap: a number, `false` for none, or `undefined` to inherit the environment's. */
-  private sessionMinGap(sessionId: string): number | false | undefined {
-    return this.minGapIndex.get(sessionId);
-  }
-
-  /** Keep a session's stored `config.minGapMs` beside its quiet hours. A bad value inherits the environment. */
+  /** Keep a session's stored `config.minGapMs` beside its quiet hours. */
   private indexMinGap(sessionId: string, config: unknown): void {
-    const raw = (config as Record<string, unknown> | null | undefined)?.minGapMs;
-    if (raw === false || (typeof raw === 'number' && sessionMinGapError(raw) === null)) {
-      this.minGapIndex.set(sessionId, raw);
-    } else {
-      this.minGapIndex.delete(sessionId);
-    }
+    const own = sessionMinGap(config);
+    if (own === null) this.minGapIndex.delete(sessionId);
+    else this.minGapIndex.set(sessionId, own);
   }
 
   /** Read every session's stored quiet hours into the index. One query per reload, none per send. */
