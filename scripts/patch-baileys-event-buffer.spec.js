@@ -128,7 +128,7 @@ test('stands down on a fixed library that keeps the two lines the history sites 
 });
 
 test('a library that fixes only some of the three is refused as an unknown shape', t => {
-  // Still first-wins for groups, though the two lists are handled.
+  // The updates of a group are no list, though the two lists are handled.
   const source = UPSTREAM.replace('data.groupUpdates.push(update);', 'if (!data.groupUpdates[update.id]) {}');
   const { dir, file } = fakeBaileys(t, source);
   assert.throws(() => applyEventBufferPatch(dir), /expected exactly 1 groups\.update append site .* found 0/);
@@ -283,6 +283,7 @@ const own = (id, key) => ({
 });
 const receipt = (id, status, key) => [{ key: { remoteJid: 'peer@lid', id, fromMe: true, ...key }, update: { status } }];
 const LIST = { remoteJid: '1700000000@broadcast' };
+const NO_AUTHOR = { author: undefined, authorPn: undefined, authorUsername: undefined };
 
 const SCENARIOS = [
   {
@@ -295,8 +296,9 @@ const SCENARIOS = [
       ['groups.update', [{ id: GROUP, restrict: true }]],
     ],
     read: seen => seen['groups.update'].flat(),
+    // One update, which carries the marks of the snapshot and none of its author.
     pristine: [
-      { id: GROUP, subject: 'New name' },
+      { ...snapshot, desc: 'New description', restrict: true, ...NO_AUTHOR },
       { id: OTHER, announce: true },
     ],
     patched: [
@@ -851,7 +853,23 @@ test(
   },
 );
 
-test('a reformatted first-wins guard on group updates is refused rather than read as fixed', t => {
-  const { dir } = fakeBaileys(t, shape().replace('if (!data.groupUpdates[', 'if(!data.groupUpdates['));
+test('a reformatted merge of group updates is refused rather than read as fixed', t => {
+  const { dir } = fakeBaileys(t, shape().replace('existing = data.groupUpdates[', 'existing=data.groupUpdates['));
   assert.throws(() => applyEventBufferPatch(dir), /expected exactly 1/);
+});
+
+test('an RSVP kept apart only by the edit of another part is no fix of the library', t => {
+  // Both sites of the third part reformatted: the merge the first part writes looks for eventResponses as well.
+  const moved = ANSWER_SITES.reduce((text, [, find]) => text.replace(find, () => find.replace('if (', 'if(')), shape());
+  const { dir, file } = fakeBaileys(t, moved);
+  assert.throws(() => applyEventBufferPatch(dir), /expected exactly 1 messages\.upsert absorb site .* found 0/);
+  assert.equal(fs.readFileSync(file, 'utf8'), moved);
+
+  // Nor does the startup guard read it as applied where the other parts are.
+  const others = [...SITES, ...CHAT_SITES, ...EDIT_SITES];
+  fs.writeFileSync(
+    file,
+    others.reduce((text, [, find, replace]) => text.replace(find, () => replace), moved),
+  );
+  assert.equal(isApplied(dir), false);
 });

@@ -6,11 +6,11 @@
  * and around every node the socket processes), append() folds what is emitted into one batch per
  * flush. Some of its merges lose data the adapter reports:
  *
- *  1. `groups.update` is stored only when the group has no update yet in the window. WhatsApp sends
- *     one notification per changed setting, so a rename and a new description saved together, or
- *     every change replayed after downtime, reach the listener as the first change only. A
- *     groupFetchAllParticipating() snapshot that lands first (every connect, every GET of the groups)
- *     also hides a real change after it, and the adapter skips the snapshot, so nothing is announced.
+ *  1. `groups.update` merges the updates of one group into one. WhatsApp sends one notification per
+ *     changed setting, so of a rename and a new description by two admins, or of every change replayed
+ *     after downtime, the listener hears one change by the last of them. A change that follows a
+ *     groupFetchAllParticipating() snapshot in the window (every connect, every GET of the groups) is
+ *     merged into it, and the adapter skips the snapshot, so nothing is announced.
  *  2. `messaging-history.set` merges chats, contacts, messages and past participants, and drops
  *     `lidPnMappings`: a sync emitted while buffering reaches the listener without its lid to phone
  *     pairs, while the same sync emitted unbuffered keeps them.
@@ -60,14 +60,14 @@
  * Exact and self-disabling, like the other patchers, in four parts with a marker each: the five sites of
  * the first three fixes, the six of the fourth, the two of the fifth and the five of the last two. A part's
  * sites are all or nothing, an unknown shape fails rather than shipping unpatched, and a part the library
- * carries itself is left alone (the first three: a groups.update case without the first-wins guard, and a
+ * carries itself is left alone (the first three: a groups.update case that keeps a list, and a
  * buffer that handles lidPnMappings and eventResponses; the fourth: a buffer with no conditional chat
  * updates at all; the fifth: a buffer that folds in no update without looking for eventResponses; the
  * last: one that looks for editedMessage). A library that carries only some of the first three fails, as
  * an unknown shape.
  *
- * **RETIRE THIS** once @whiskeysockets/baileys keeps these events itself. 7.2.4 keeps every waiting
- * update of a chat and lets it win over the chunk, but still loses all seven.
+ * **RETIRE THIS** once @whiskeysockets/baileys keeps these events itself. Read against 7.3.1, which keeps
+ * every waiting update of a chat and lets it win over the chunk.
  */
 'use strict';
 
@@ -84,10 +84,13 @@ const GROUPS_FIND = `        case 'groups.update':
             const groupUpdates = eventData;
             for (const update of groupUpdates) {
                 const id = update.id;
-                const groupUpdate = data.groupUpdates[id] || {};
-                if (!data.groupUpdates[id]) {
-                    data.groupUpdates[id] = Object.assign(groupUpdate, update);
-                }
+                const existing = data.groupUpdates[id];
+                // later updates win (a buffered suspend then unsuspend ends unsuspended, \`desc: undefined\`
+                // still clears a description); the actor always comes from the latest update, so an
+                // earlier author is never attributed to a later change
+                data.groupUpdates[id] = existing
+                    ? { ...existing, author: undefined, authorPn: undefined, authorUsername: undefined, ...update }
+                    : { ...update };
             }
             break;`;
 
@@ -335,14 +338,11 @@ const GROUPS_CASE = /case 'groups\.update':((?:(?!break;)[\s\S])*)break;/;
 /** A site that replaces its line, so a library that fixes it no longer has the line; an insertion keeps its line either way. */
 const isRewrite = ([, find, replace]) => !replace.startsWith(find);
 
-/** A library that keeps the first three itself: no first-wins guard on group updates, and a buffer that handles both lists. */
+/** A library that keeps the first three itself: a list of the updates of a group, and a buffer that handles both lists. */
 function carriesEventFix(source) {
   const groups = GROUPS_CASE.exec(source);
   return (
-    !!groups &&
-    !/if\s*\([^)]*groupUpdates/.test(groups[1]) &&
-    /\blidPnMappings\b/.test(source) &&
-    /\beventResponses\b/.test(source)
+    !!groups && /\.push\(/.test(groups[1]) && /\blidPnMappings\b/.test(source) && /\beventResponses\b/.test(source)
   );
 }
 
@@ -385,6 +385,10 @@ const PARTS = [
   },
 ];
 
+/** The library's own text: `source` with every edit of this patch taken back, so that no part takes another's for the library's. */
+const upstreamOf = source =>
+  PARTS.flatMap(part => part.sites).reduce((text, [, find, replace]) => text.split(replace).join(find), source);
+
 /** Apply the transform, part by part. Returns {skipped, reason} or {note}, never a partial write. */
 function applyEventBufferPatch(baileysDir = DEFAULT_BAILEYS) {
   const file = path.join(baileysDir, BUFFER_PATH);
@@ -400,7 +404,7 @@ function applyEventBufferPatch(baileysDir = DEFAULT_BAILEYS) {
       reasons.push('already patched');
       continue;
     }
-    if (part.carriesFix(patched)) {
+    if (part.carriesFix(upstreamOf(source))) {
       reasons.push(part.upstream);
       continue;
     }
@@ -445,7 +449,7 @@ if (require.main === module) run();
 function isApplied(baileysDir = DEFAULT_BAILEYS) {
   try {
     const source = fs.readFileSync(path.join(baileysDir, BUFFER_PATH), 'utf8');
-    return PARTS.every(part => source.includes(part.marker) || part.carriesFix(source));
+    return PARTS.every(part => source.includes(part.marker) || part.carriesFix(upstreamOf(source)));
   } catch {
     return true;
   }

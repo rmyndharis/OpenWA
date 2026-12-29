@@ -15,6 +15,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the gap instead. The five SDKs carry `minGapMs`
   ([#2384](https://github.com/rmyndharis/OpenWA/issues/2384)). Thanks @tuandtb0801.
 
+### Changed
+
+- Baileys: `PUT /api/sessions/:sessionId/presence` works right after a link, before the account's push name has synced.
+  It answered `409` until then.
+- Baileys: `group.update` is also sent when WhatsApp suspends a group or releases it, and when reports to its admins are
+  switched on or off, with empty `changes`.
+
+### Fixed
+
+- Baileys: a contact deleted from the address book on the phone leaves `GET /api/sessions/:sessionId/contacts` at once.
+  It was listed as saved until the gateway started again.
+- Baileys: an account that asked to appear offline stays so when its push name changes, the first sync of the name after
+  a link included. It appeared online until the connection opened again.
+
+### Dependencies
+
+- Update `@whiskeysockets/baileys` to 7.3.1. A send to a large group no longer holds up the other sessions while it is
+  encrypted, a message to a chat addressed by a privacy id no longer fetches new encryption keys each time the device
+  list is read, the phone shows a device as connected as soon as it is linked, and a chat action WhatsApp takes back, as
+  a mute or a deletion, is no longer applied again.
+
 ## [0.42.1] - 2026-12-28
 
 ### Added

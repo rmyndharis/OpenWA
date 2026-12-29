@@ -141,6 +141,18 @@ for (const [path, initial] of [
     assert.ok(await listed(adapter));
   });
 
+  test(`${path}: a deletion that was taken back deletes nothing, and a mute taken back revives nothing`, async t => {
+    const { adapter, sock } = await session(t);
+    await deliver(sock, text('M1', COVERED));
+    const { REMOVE } = lib.proto.SyncdMutation.SyncdOperation;
+
+    await resync(sock, [{ ...deletion(), operation: REMOVE }], { initial });
+    assert.ok(await listed(adapter));
+
+    await resync(sock, [deletion(), { ...mute(DELETED_AT_MS + 1000), operation: REMOVE }], { initial });
+    assert.equal(await listed(adapter), undefined);
+  });
+
   test(`${path}: an archive made after the deletion, which syncs after it, leaves the chat listed`, async t => {
     const { adapter, sock } = await session(t);
     await deliver(sock, text('M1', COVERED));

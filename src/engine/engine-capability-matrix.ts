@@ -408,7 +408,7 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      "wwjs Client.sendPresenceAvailable()/sendPresenceUnavailable() (index.d.ts); baileys sendPresenceUpdate('available'|'unavailable') with no jid — the global <presence> form, distinct from per-chat <chatstate> (Socket/chats.js). Baileys returns without sending when creds.me.name is unset; the adapter surfaces that as EngineNotReadyError. A successful call is remembered on the engine and re-applied once on each connection open, because markOnlineOnConnect re-broadcasts available",
+      "wwjs Client.sendPresenceAvailable()/sendPresenceUnavailable() (index.d.ts); baileys sendPresenceUpdate('available'|'unavailable') with no jid — the global <presence> form, distinct from per-chat <chatstate> (Socket/chats.js). A successful call is remembered on the engine and re-applied once on each connection open, because markOnlineOnConnect re-broadcasts available",
   },
   setProfileName: {
     wwjs: { status: 'supported' },
@@ -448,9 +448,9 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
   },
   votePoll: {
     wwjs: { status: 'supported' },
-    baileys: { status: 'not-available', rootCause: 'library-limitation' },
+    baileys: { status: 'not-available', rootCause: 'adapter-gap' },
     evidence:
-      "wwjs Message.vote(selectedOptions: string[]) (index.d.ts) matches poll options BY NAME against msg.pollOptions and throws a bare STRING on a non-poll target (Message.js); baileys has no vote-send helper at all — only decryptPollVote for RECEIVING (Utils/process-message.d.ts), so sending needs a hand-built proto.Message.PollUpdateMessage with HMAC-SHA256 vote encryption keyed by the poll creation's messageSecret",
+      "wwjs Message.vote(selectedOptions: string[]) (index.d.ts) matches poll options BY NAME against msg.pollOptions and throws a bare STRING on a non-poll target (Message.js); baileys sendMessage(jid, { pollVote: { key, selectedOptions, messageSecret? } }) (Types/Message.d.ts, since 7.3.0) takes the options by name and finds the poll's secret in its own store or through getMessage; the adapter does not call it yet",
   },
   sendAlbumMessage: {
     wwjs: { status: 'not-available', rootCause: 'library-limitation' },
