@@ -493,6 +493,18 @@ describe('the unread counts of Baileys chats, kept in the chat states', () => {
       expect(await row(GROUP)).toMatchObject({ unreadCount: 1 });
     });
 
+    it('that comes due once a shutdown closed the database is not made', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      const { store } = await start();
+      const update = updates();
+      receive(store, GROUP, 'M1');
+      await db.destroy();
+      await jest.advanceTimersByTimeAsync(10 * UNREAD_WRITE_DELAY_MS);
+      await tick(20);
+      expect(update).not.toHaveBeenCalled();
+      await db.initialize();
+    });
+
     it('that is refused reaches the next engine of the process all the same', async () => {
       const { states, store } = await start();
       receive(store, GROUP, 'M1', 'M2');

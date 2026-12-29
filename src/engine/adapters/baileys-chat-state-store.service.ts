@@ -915,6 +915,8 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
   /** One timer at a time, started by the first change it waits for, so no session can put the write off. */
   private scheduleUnread(delayMs: number): void {
     this.unreadTimer ??= setTimeout(() => {
+      // A shutdown closes the database once every session wrote its last counts: nothing can take one noted since.
+      if (!this.repo.manager.connection.isInitialized) return;
       void Promise.all([...this.unread.keys()].map(sessionId => this.flushUnread(sessionId))).then(() => {
         this.unreadTimer = undefined;
         if (this.unread.size) this.scheduleUnread(this.unreadRefused ? UNREAD_RETRY_DELAY_MS : UNREAD_WRITE_DELAY_MS);
