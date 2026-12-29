@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-29
+
+### Upgrade notes (behavior changes)
+
+- Baileys: `unreadCount` of a chat counts every message received since the chat was last read, where earlier versions
+  gave the count of the last batch, mostly `1`. A client that adds up the values it sees has to take the last one. The
+  first start after the upgrade still lists every chat as read.
+- Baileys: after a restart, `GET /api/sessions/:sessionId/chats` also lists a chat that has something unread but no
+  message the gateway still stores, with `timestamp` `0` and no `lastMessage`.
+- The data database gets the column `chat_states.unreadCount`. Before a rollback to 0.42.1, revert that migration with
+  the image of 0.43.0, as `docs/14-migration-guide.md` describes. Without that, the counts kept until then come back with
+  the next upgrade.
+
 ### Added
 
 - Send pacing: an opt-in minimum gap between two sends of a session, set by `SEND_PACING_MIN_GAP_MS` or the session's
@@ -31,12 +44,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: a vote in a chat or a group on a poll that has ended answers `400`. WhatsApp Web sends no such vote.
 - Baileys: `unreadCount` of a chat is the number of messages received since the chat was last read or cleared, here or on
   the phone. It was that of the last batch, `1` as a rule, and a read on the phone left it.
+- Java SDK: the generated records `OpenApiSchemas.UpdateSessionConfigDto` and `SessionConfigResponseDto` take two more
+  constructor arguments, `minGapMs` and `maxPerHour`. `SessionConfig` and `UpdateSessionConfigRequest` keep theirs.
 
 ### Fixed
 
 - Baileys: the chat list keeps the unread count of a chat, and an unread mark set by hand, when the gateway restarts or
   another node takes the session over. Every chat was listed as read until its next message
-  ([#2345](https://github.com/rmyndharis/OpenWA/discussions/2345)).
+  ([#2345](https://github.com/rmyndharis/OpenWA/discussions/2345)). Thanks @marcosilve95 for the report.
 - Baileys: a message the phone hands over for one that reached the gateway without its content, as the first one from an
   ad does, counts as unread.
 - Baileys: `POST /api/sessions/:sessionId/chats/read` undoes an unread mark set by hand on a chat that has received no

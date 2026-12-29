@@ -6681,7 +6681,7 @@ describe('BaileysAdapter store-backed ops', () => {
       expect(fakeSock.sendMessage).toHaveBeenCalledTimes(1);
     });
 
-    // The hashes such a poll carries are its author's to choose, and WhatsApp's own apps go by the text for it too.
+    // The hashes such a poll carries are its author's to choose, and WhatsApp Web goes by the text for it too.
     it('names an option of a poll with pictures by its text', async () => {
       const options = [
         { optionName: 'Pizza', optionHash: 'ab'.repeat(32) },

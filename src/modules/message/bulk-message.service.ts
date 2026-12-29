@@ -150,6 +150,8 @@ function pacingRefusalDetail(body: unknown): Pick<BatchMessageError, 'reason' | 
  * setting is changed, or the send it waits behind is given up.
  */
 const GAP_RECHECK_MS = 1_000;
+/** After how many of those looks it reads its row again. A cancel made on another node is in the row alone. */
+const ROW_RECHECK_LOOKS = 30;
 
 /**
  * Per-process cap on concurrently-processing bulk batches. Each in-flight batch holds its full message
@@ -1075,7 +1077,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       // Pacing runs BEFORE the moderation gate, matching MessageService: a send policy forbids is not
       // offered to plugins at all. A refusal is a 429 that fails THIS item (honouring stopOnError),
       // not the batch — the allowance may free up, and a batch killed outright could not resume.
-      const admission = await this.admitItem(batch.sessionId, chatId, writtenAs, state.abortSignal, lifetime);
+      const admission = await this.admitItem(batch, chatId, writtenAs, state.abortSignal, lifetime);
       if (!admission) {
         if (this.shuttingDown) state.abortedByShutdown = true;
         this.logger.log(`Batch ${batch.batchId} stopped at index ${i} while it waited for its turn`);
@@ -1326,17 +1328,23 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
   /**
    * Pass one item by the pacing governor. A batch runs in the background, so it waits out the session's minimum gap and
    * hourly cap, where a single send is refused: failing the item would lose its recipient. Undefined once the run was
-   * stopped while it waited.
+   * stopped, or the batch ended elsewhere, while it waited.
    */
   private async admitItem(
-    sessionId: string,
+    batch: MessageBatch,
     chatId: string,
     writtenAs: string | undefined,
     abortSignal: AbortSignal,
     lifetime: SessionWriteScope,
   ): Promise<{ settle: SettleAdmission | undefined } | undefined> {
+    const { sessionId } = batch;
+    let looks = 0;
     for (;;) {
       const wait = this.pacing.batchWaitMs(sessionId);
+      if (looks >= (wait > 0 ? ROW_RECHECK_LOOKS : 1)) {
+        if ((await this.leftProcessing(batch)) || abortSignal.aborted || this.shuttingDown) return undefined;
+        looks = 0;
+      }
       if (wait > 0) {
         try {
           await sleep(Math.min(wait, GAP_RECHECK_MS), undefined, { signal: abortSignal });
@@ -1346,6 +1354,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         }
         lifetime.assertCurrent();
         this.assertOwned(sessionId);
+        looks++;
         continue;
       }
       try {
@@ -1355,6 +1364,17 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         // Another send took the turn while the other rules were read.
         if (!isSpacingRefusal(error)) throw error;
       }
+    }
+  }
+
+  /** Whether the row stopped being PROCESSING under this run. One that cannot be read says nothing: the run goes on. */
+  private async leftProcessing(batch: MessageBatch): Promise<boolean> {
+    try {
+      const row = await this.batchRepository.findOne({ where: { id: batch.id }, select: { status: true } });
+      return row?.status !== BatchStatus.PROCESSING;
+    } catch (error) {
+      this.logger.warn(`Batch ${batch.batchId}: its row could not be read while it waited: ${String(error)}`);
+      return false;
     }
   }
 

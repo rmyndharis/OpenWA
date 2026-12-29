@@ -495,7 +495,8 @@ interface Position {
  * `marked` is where a mark set by hand stands among the messages, if the chat has one: the count of the chat takes its
  * place in the listing for as long as one of those that came after it is unread. `madeAt` is the time of the action that
  * set it (epoch ms), if that is known, which a deletion is held against. `deleted` is the end of the range of a
- * deletion that did not remove the chat, or of a clear, and the messages it named: what it covered is gone.
+ * deletion that did not remove the chat, or of a clear, and the messages it named: what it covered is gone. Its last
+ * second is covered as a whole, unless the deletion is `ordered` ({@link DeletionDating}).
  */
 interface Tally {
   unread: Map<string, Position>;
@@ -503,7 +504,7 @@ interface Tally {
   keptTo: number;
   chunkTo?: number;
   marked?: Position & { madeAt?: number };
-  deleted?: { to: number; named?: ReadonlySet<string> };
+  deleted?: { to: number; named?: ReadonlySet<string>; ordered?: boolean };
 }
 
 /**
@@ -550,9 +551,9 @@ const isCovered = ({ unread, kept, keptTo, marked }: Tally): boolean =>
   ((kept > 0 && isAfter({ at: keptTo, order: 0 }, marked)) ||
     [...unread.values()].some(position => isAfter(position, marked)));
 
-/** Whether a message went with a deletion. One of its last second did when the deletion names it, or none. */
-const isGone = ({ to, named }: NonNullable<Tally['deleted']>, messageId: string, at: number): boolean =>
-  at < to || (at === to && !named) || !!named?.has(messageId);
+/** Whether a message went with a deletion or a clear. */
+const isGone = ({ to, named, ordered }: NonNullable<Tally['deleted']>, messageId: string, at: number): boolean =>
+  at < to || (at === to && !ordered) || !!named?.has(messageId);
 
 /** What a record shows of a tally: the count, or -1 for a mark that nothing unread came after. */
 const countOf = (tally: Tally): Pick<StoredChat, 'unreadCount' | 'markCovered'> => {
@@ -851,10 +852,11 @@ export class BaileysSessionStore {
 
   /**
    * Hand what the chat's record holds unread to the persisted store, which writes it with the others a few seconds from
-   * now. Not once the account was unlinked: the rows then written would be the next one's.
+   * now. Not once the account was unlinked: the rows then written would be the next one's. Nor for the statuses, which
+   * expire unread: a restart lists their chat with the next one.
    */
   private noteUnread(key: string): void {
-    if (this.sessionId && !this.accountClears?.() && !this.isUnreadClosed) {
+    if (this.sessionId && !this.accountClears?.() && !this.isUnreadClosed && chatKind(key) !== 'status') {
       this.chatStateStore?.rememberUnread?.(this.sessionId, key, this.unreadOf(key));
     }
   }
@@ -1092,6 +1094,9 @@ export class BaileysSessionStore {
     if (counted && !(this.places.get(sent.id)?.isNamed && tally.unread.has(sent.id))) return counted;
     const position = { at: this.toUnixSeconds(messageTimestamp), order: ++this.arrivals };
     if (tally.deleted && isGone(tally.deleted, sent.id, position.at)) return undefined;
+    // Nor is one of the last second of a deletion that removed the chat, once another message has re-created the chat.
+    const mark = this.deletionMarkOf(key);
+    if (mark && !mark.ordered && position.at <= Math.floor(mark.at / 1000)) return undefined;
     if (!counted && tally.kept && position.at <= (tally.chunkTo ?? -1)) tally.kept--;
     tally.unread.set(sent.id, position);
     this.places.set(sent.id, { chat: key, position, isNamed });
@@ -1156,7 +1161,7 @@ export class BaileysSessionStore {
    * Count the messages of one flush that their chats have to read, each once however often it is delivered. One that a
    * receipt of the same flush, or an earlier one, says was read leaves none before it unread. A message the phone
    * `handedOver` for one that came without its content brings no chat update of its own, and neither does one whose chat
-   * update the event buffer dropped with a deletion made before it.
+   * update the event buffer dropped with a deletion made before it, whether that removed the chat or not.
    */
   placeInbound(messages: FlushedMessage[], handedOver: boolean): void {
     const read: Array<[string, Position]> = [];
@@ -1171,7 +1176,8 @@ export class BaileysSessionStore {
       }
       let position = this.positionOf(key, sent.id, false);
       if (!position || known?.isNamed) {
-        const isDeleted = !this.chats.has(key) && !!this.deletionMark(this.markKeys(key));
+        const isDeleted =
+          !this.chats.has(key) && !!(this.tallies.get(key)?.deleted ?? this.deletionMark(this.markKeys(key)));
         // It can belong to the chat that was deleted.
         if (this.stillDeleted(key, this.toUnixSeconds(messageTimestamp), undefined, sent.id)) continue;
         if (handedOver || isDeleted) {
@@ -2106,7 +2112,7 @@ export class BaileysSessionStore {
    */
   private readDeleted(id: string, date: ChatDeletionDate, lidIndex?: Map<string, string[]>): void {
     const named = date.covered?.size ? date.covered : undefined;
-    this.dropUnread(id, { to: Math.floor(date.bound / 1000), named }, lidIndex);
+    this.dropUnread(id, { to: Math.floor(date.bound / 1000), named, ordered: date.ordered && !!named }, lidIndex);
     for (const key of new Set(this.ownTwins(id, lidIndex))) {
       this.recount(key, tally => {
         const markedAt = tally.marked && (tally.marked.madeAt ?? tally.marked.at * 1000);
@@ -2370,9 +2376,7 @@ export class BaileysSessionStore {
     const sid = this.sessionId;
     if (!store || !sid) return false;
     const lookup = this.markKeys(jid);
-    // A lid whose phone is mapped to more than one lid reads a mark under the phone as it reads the phone's row (below),
-    // which another holder's chat shares: a message of this chat re-creates this chat alone.
-    const mark = this.deletionMark(this.sharedPhoneOf(jid) ? [lookup[0]] : lookup);
+    const mark = this.deletionMarkOf(jid, lookup);
     if (mark) {
       // A message the deletion named belongs to the chat it deleted, whatever time it carries and whenever it comes.
       if (messageId && mark.covered.has(messageId)) return true;
@@ -2611,6 +2615,14 @@ export class BaileysSessionStore {
   private deletionCovers(jid: string, messageId: string): boolean {
     const mark = messageId ? this.deletionMark(this.markKeys(jid)) : undefined;
     return !!mark && !mark.cleared && mark.covered.has(messageId);
+  }
+
+  /**
+   * The mark of the chat's own deletion. A lid whose phone is mapped to more than one lid reads a mark under the phone as
+   * it reads the phone's row, which another holder's chat shares: a message of this chat re-creates this chat alone.
+   */
+  private deletionMarkOf(jid: string, lookup = this.markKeys(jid)): DeletionMark | undefined {
+    return this.deletionMark(this.sharedPhoneOf(jid) ? [lookup[0]] : lookup);
   }
 
   /** The keys a deletion of the chat can be marked under: its state key and the lids its rows can sit under. */

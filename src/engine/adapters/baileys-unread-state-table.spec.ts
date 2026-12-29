@@ -875,11 +875,12 @@ describe('a chat read up to a message', () => {
   });
 
   it('holds what came after the account cleared it on another device', () => {
-    const cleared = (at: number, over: { initial?: boolean; isOwn?: boolean } = {}): Cell => {
+    const cleared = (at: number | 'here', initial?: boolean): Cell => {
       const store = new BaileysSessionStore();
       ['M1', 'M2'].forEach((id, i) => deliver(store, [id], { at: i * 5 }));
-      if (over.isOwn) store.noteOwnChatWrite(PHONE, 'clear');
-      store.noteSyncAction({ type: 'clearChat', id: PHONE, at, initial: over.initial });
+      // A clear made here is noted first, and dated by the library after that.
+      if (at === 'here') store.noteOwnChatWrite(PHONE, 'clear');
+      store.noteSyncAction({ type: 'clearChat', id: PHONE, at: at === 'here' ? Date.now() : at, initial });
       return cellOf(store);
     };
     expect(cleared((AT + 4) * 1000)).toBe('u=1 mc=F');
@@ -887,8 +888,8 @@ describe('a chat read up to a message', () => {
     expect(cleared((AT + 5) * 1000 + 900)).toBe('u=1 mc=F');
     expect(cleared((AT + 6) * 1000)).toBe('u=0 mc=F');
     // Before the device was linked, which the history told, or here, where the route reads what it cleared.
-    expect(cleared((AT + 6) * 1000, { initial: true })).toBe('u=2 mc=F');
-    expect(cleared(Date.now(), { isOwn: true })).toBe('u=2 mc=F');
+    expect(cleared((AT + 6) * 1000, true)).toBe('u=2 mc=F');
+    expect(cleared('here')).toBe('u=2 mc=F');
   });
 
   it('holds what came after a message read in the flush it came in', () => {

@@ -134,7 +134,7 @@ export class BaileysPollEventResponses {
   /**
    * Report a poll vote. The adapter reads it itself with the library's `decryptPollVote` and the secret of
    * the stored poll creation message, and names each selected option by the SHA-256 of its text, as
-   * WhatsApp's own apps do for every kind of poll. A vote it cannot read is skipped; the caller drops the
+   * WhatsApp Web does for every kind of poll. A vote it cannot read is skipped; the caller drops the
    * message either way.
    */
   async processPollVote(
@@ -481,7 +481,7 @@ export class BaileysPollEventResponses {
       (await (parseWaId(sender).kind === 'lid'
         ? mapping?.getPNForLID(sender)
         : mapping?.getLIDForPN(sender, { useUSync: false }))) ?? undefined;
-    return { ...key, participantAlt: twin, remoteJidAlt: twin };
+    return { ...key, participantAlt: twin ?? key.participantAlt, remoteJidAlt: twin ?? key.remoteJidAlt };
   }
 
   private decryptPollVoteWithCandidates(
