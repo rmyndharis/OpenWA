@@ -233,6 +233,7 @@ services:
       - SEND_PACING_BREAKER_THRESHOLD=${SEND_PACING_BREAKER_THRESHOLD:-}
       - SEND_PACING_BREAKER_COOLDOWN_MS=${SEND_PACING_BREAKER_COOLDOWN_MS:-}
       - SEND_PACING_MIN_GAP_MS=${SEND_PACING_MIN_GAP_MS:-}
+      - SEND_PACING_MAX_PER_HOUR=${SEND_PACING_MAX_PER_HOUR:-}
       - SEND_QUIET_HOURS=${SEND_QUIET_HOURS:-}
       - SEND_QUIET_HOURS_TZ=${SEND_QUIET_HOURS_TZ:-}
       # Inbound media: the response budget for inline media on the message list, and the download

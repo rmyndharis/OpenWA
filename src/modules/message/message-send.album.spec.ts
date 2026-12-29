@@ -223,6 +223,21 @@ describe('MessageSendService.sendAlbum', () => {
     expect(pacing.minGapWaitMs('s1')).toBe(0);
   });
 
+  it.each([false, true])('is one send to the hourly cap once its header is out (caps on: %p)', async enabled => {
+    pacingConfig = { ...pacingConfig, enabled, warmupSchedule: [100], maxPerHour: 3 };
+    onHook('message:sending', () => ({ continue: false }));
+    await expectError(sender.sendAlbum('s1', album(3)));
+    hooks.unregisterPlugin('test');
+
+    // One goes out whole, one has only its header out, and one its header and a photo.
+    await sender.sendAlbum('s1', album(3));
+    for (failAt of [0, 1]) await expectError(sender.sendAlbum('s1', album(3)));
+
+    const refused = await expectError(sender.sendAlbum('s1', album(3)));
+    expect((refused.getResponse() as { reason: string }).reason).toBe('hourly_cap');
+    expect(engine.sendAlbumMessage).toHaveBeenCalledTimes(3);
+  });
+
   it('admits every photo with the pacing governor before any hook, and releases all when one is refused', async () => {
     pacingConfig.enabled = true;
     const sending = jest.fn();

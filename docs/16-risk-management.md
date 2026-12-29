@@ -136,10 +136,11 @@ counting into it. Clearing or deleting a chat removes its stored rows, so that c
 stop counting toward either cap, and the next send to it counts as a new conversation.
 
 Also opt-in, with `SEND_PACING_ENABLED` on or off: `SEND_PACING_MIN_GAP_MS`, or a session's own
-`config.minGapMs`, sets the least time between two sends of a session. A send that comes sooner is
-refused, and a bulk batch waits.
+`config.minGapMs`, sets the least time between two sends of a session, and `SEND_PACING_MAX_PER_HOUR`,
+or its `config.maxPerHour`, the most sends in any 60 minutes. A send that comes sooner, or is one too
+many, is refused, and a bulk batch waits.
 
-Still not implemented: there are no per-minute or per-hour caps and no media-specific delay. With
+Still not implemented: there is no per-minute cap and no media-specific delay. With
 pacing off — the default — the guidelines below are operator discipline, not something the gateway
 enforces.
 

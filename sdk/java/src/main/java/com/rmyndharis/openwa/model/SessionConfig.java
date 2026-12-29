@@ -18,6 +18,8 @@ import com.google.gson.JsonElement;
  *     kept as JSON because the value is a union (see {@link #quietHoursSetting()})
  * @param minGapMs this session's own minimum gap between two sends, in milliseconds: 0 for none even when
  *     {@code SEND_PACING_MIN_GAP_MS} sets one, or null when it follows {@code SEND_PACING_MIN_GAP_MS}
+ * @param maxPerHour this session's own hourly cap, the most sends in any 60 minutes: 0 for none even when
+ *     {@code SEND_PACING_MAX_PER_HOUR} sets one, or null when it follows {@code SEND_PACING_MAX_PER_HOUR}
  */
 public record SessionConfig(
         Boolean autoRejectCalls,
@@ -25,7 +27,8 @@ public record SessionConfig(
         Integer reconnectBaseDelay,
         Boolean linkPreview,
         JsonElement quietHours,
-        Integer minGapMs) {
+        Integer minGapMs,
+        Integer maxPerHour) {
 
     public SessionConfig {
         // Gson hands a JSON null to a JsonElement component as JsonNull.
@@ -34,14 +37,14 @@ public record SessionConfig(
         }
     }
 
-    /** Back-compatible constructor without {@code minGapMs}. */
+    /** Back-compatible constructor without {@code minGapMs} or {@code maxPerHour}. */
     public SessionConfig(
             Boolean autoRejectCalls,
             Integer maxReconnectAttempts,
             Integer reconnectBaseDelay,
             Boolean linkPreview,
             JsonElement quietHours) {
-        this(autoRejectCalls, maxReconnectAttempts, reconnectBaseDelay, linkPreview, quietHours, null);
+        this(autoRejectCalls, maxReconnectAttempts, reconnectBaseDelay, linkPreview, quietHours, null, null);
     }
 
     /** Back-compatible constructor without {@code quietHours}. */

@@ -73,9 +73,9 @@ class OpenWAApiException extends OpenWAException
 
     /**
      * The body's `reason`: with SEND_PACING_LIMITED, the rule that refused the
-     * send (daily_cap, cold_daily_cap, breaker_open, quiet_hours or min_gap;
-     * later gateways can add rules). Null on every other error and from a
-     * gateway that does not send it.
+     * send (daily_cap, cold_daily_cap, breaker_open, quiet_hours, min_gap or
+     * hourly_cap; later gateways can add rules). Null on every other error and
+     * from a gateway that does not send it.
      */
     public function getReason(): ?string
     {

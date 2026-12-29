@@ -18,7 +18,7 @@ import {
   coerceStrictNumber,
 } from '../../../common/utils/strict-boolean';
 import { sessionQuietHoursError } from '../../../common/utils/quiet-hours';
-import { MAX_GAP_MS } from '../../message/send-pacing.config';
+import { MAX_GAP_MS, MAX_HOURLY_CAP } from '../../message/send-pacing.config';
 
 /** A session's own quiet-hours window. Only the schema: the value is validated by SessionQuietHoursConstraint. */
 export class QuietHoursSettingDto {
@@ -187,13 +187,32 @@ export class UpdateSessionConfigDto {
   @Min(0)
   @Max(MAX_GAP_MS)
   minGapMs?: number | null;
+
+  @ApiPropertyOptional({
+    description:
+      'The most sends of this session in any 60 minutes. One more is refused at once with `429 SEND_PACING_LIMITED`, ' +
+      'and `retryAfterSeconds` counts until the next one may go; a bulk batch waits for its turn instead. `0` (or ' +
+      '`false`) means no hourly cap for this session even when `SEND_PACING_MAX_PER_HOUR` sets one, and `null` goes ' +
+      'back to `SEND_PACING_MAX_PER_HOUR`. Takes effect from the next send, and the session is not restarted.',
+    minimum: 0,
+    maximum: MAX_HOURLY_CAP,
+    example: 60,
+    nullable: true,
+    type: 'integer',
+  })
+  @Transform(params => (coerceStrictBoolean(params) === false ? 0 : coerceStrictNumber(params)))
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(MAX_HOURLY_CAP)
+  maxPerHour?: number | null;
 }
 
 /**
  * The effective configuration, not the stored blob. `config` is deliberately stripped from
  * SessionResponseDto because it is an opaque column an operator may have put anything into
  * (alongside the credential-bearing proxyUrl) — echoing it back would leak that. Reporting only
- * the six recognised keys keeps that guarantee while still letting a caller confirm what landed.
+ * the seven recognised keys keeps that guarantee while still letting a caller confirm what landed.
  *
  * Values are resolved through resolveReconnectConfig, so what is reported is what the engine will
  * actually do, including for legacy rows whose stored values fall outside the accepted range.
@@ -246,4 +265,14 @@ export class SessionConfigResponseDto {
     type: 'integer',
   })
   minGapMs!: number | null;
+
+  @ApiProperty({
+    description:
+      "This session's own hourly cap, the most sends in any 60 minutes: `0` for none, or `null` when it follows " +
+      '`SEND_PACING_MAX_PER_HOUR`',
+    example: 60,
+    nullable: true,
+    type: 'integer',
+  })
+  maxPerHour!: number | null;
 }

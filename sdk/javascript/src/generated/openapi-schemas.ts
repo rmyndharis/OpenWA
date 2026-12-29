@@ -1003,6 +1003,7 @@ export interface SessionConfigResponseDto {
   linkPreview: boolean | null;
   quietHours: QuietHoursSettingDto | false | null;
   minGapMs: number | null;
+  maxPerHour: number | null;
 }
 
 export interface SessionGroupSummaryDto {
@@ -1158,6 +1159,7 @@ export interface UpdateSessionConfigDto {
   linkPreview?: boolean | null;
   quietHours?: QuietHoursSettingDto | false | null;
   minGapMs?: number | null;
+  maxPerHour?: number | null;
 }
 
 export interface UpdateSessionProxyDto {

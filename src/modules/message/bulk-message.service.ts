@@ -36,7 +36,7 @@ import { isMediaUrl } from '../../common/media/media-url';
 import { MessageStatus } from './entities/message.entity';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { MessageService, DEFAULT_TEMPLATE_RENDER_MAX_CHARS } from './message.service';
-import { isMinGapRefusal } from '../../common/errors/send-pacing-limited';
+import { isSpacingRefusal } from '../../common/errors/send-pacing-limited';
 import {
   SendPacingService,
   isPacingLimitedError,
@@ -146,8 +146,8 @@ function pacingRefusalDetail(body: unknown): Pick<BatchMessageError, 'reason' | 
 }
 
 /**
- * How often a batch that waits for the session's minimum gap looks again. The wait can end early: the setting is
- * changed, or the send it waits behind is given up.
+ * How often a batch that waits for the session's minimum gap or hourly cap looks again. The wait can end early: the
+ * setting is changed, or the send it waits behind is given up.
  */
 const GAP_RECHECK_MS = 1_000;
 
@@ -1078,7 +1078,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       const admission = await this.admitItem(batch.sessionId, chatId, writtenAs, state.abortSignal, lifetime);
       if (!admission) {
         if (this.shuttingDown) state.abortedByShutdown = true;
-        this.logger.log(`Batch ${batch.batchId} stopped at index ${i} while it waited for the minimum gap`);
+        this.logger.log(`Batch ${batch.batchId} stopped at index ${i} while it waited for its turn`);
         return false;
       }
       settleAdmission = admission.settle;
@@ -1322,9 +1322,9 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
   }
 
   /**
-   * Pass one item by the pacing governor. A batch runs in the background, so it waits out the session's minimum gap,
-   * where a single send is refused: failing the item would lose its recipient. Undefined once the run was stopped
-   * while it waited.
+   * Pass one item by the pacing governor. A batch runs in the background, so it waits out the session's minimum gap and
+   * hourly cap, where a single send is refused: failing the item would lose its recipient. Undefined once the run was
+   * stopped while it waited.
    */
   private async admitItem(
     sessionId: string,
@@ -1350,8 +1350,8 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         const opts = writtenAs ? { untilSettled: true, writtenAs } : { untilSettled: true };
         return { settle: await this.pacing.assertSendAllowed(sessionId, chatId, opts) };
       } catch (error) {
-        // Another send took the gap while the other rules were read.
-        if (!isMinGapRefusal(error)) throw error;
+        // Another send took the turn while the other rules were read.
+        if (!isSpacingRefusal(error)) throw error;
       }
     }
   }
@@ -1772,9 +1772,16 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     }
   }
 
-  /** The least time between two items: the batch's own delay, or the session's minimum gap when that is longer. */
-  itemInterval({ sessionId, options }: Pick<MessageBatch, 'sessionId' | 'options'>): number {
-    return Math.max(options?.delayBetweenMessages || 3000, this.pacing.minGapMs(sessionId));
+  /**
+   * How long the batch takes at least: its own delay for each item, or the session's minimum gap when that is longer,
+   * and an hour more each time it has used up the session's hourly cap.
+   */
+  leastDurationMs({ sessionId, options, messages }: Pick<MessageBatch, 'sessionId' | 'options' | 'messages'>): number {
+    const items = messages.length;
+    const interval = Math.max(options?.delayBetweenMessages || 3000, this.pacing.minGapMs(sessionId));
+    const maxPerHour = this.pacing.maxPerHour(sessionId);
+    const hours = maxPerHour ? Math.ceil(items / maxPerHour) - 1 : 0;
+    return Math.max(items * interval, hours * 60 * 60_000 + (items - hours * maxPerHour) * interval);
   }
 
   private calculateDelay(options: { delayBetweenMessages: number; randomizeDelay: boolean }): number {

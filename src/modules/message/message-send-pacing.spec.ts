@@ -111,7 +111,7 @@ describe('MessageSendService preparation pacing', () => {
     await ds.destroy();
   });
 
-  describe('with a minimum gap', () => {
+  describe('with a minimum gap or an hourly cap', () => {
     const text = (body: string) => sender.sendText('s1', { chatId: 'first@c.us', text: body });
     const refusal = async (promise: Promise<unknown>) => {
       const error = await promise.then(
@@ -165,6 +165,20 @@ describe('MessageSendService preparation pacing', () => {
 
       await text('goes out');
       expect(await refusal(text('too soon'))).toBe('min_gap');
+    });
+
+    it.each([false, true])('counts one toward the hourly cap once it has a row (caps on: %p)', async enabled => {
+      pacingConfig = { ...pacingConfig, enabled, warmupSchedule: [100], minGapMs: null, maxPerHour: 2 };
+      hooks.register('moderation', 'message:sending', () => Promise.resolve({ continue: false }));
+      await expect(text('blocked')).rejects.toThrow('blocked by plugin');
+      hooks.unregisterPlugin('moderation');
+      await expect(sender.sendImage('s1', { chatId: 'first@c.us' })).rejects.toThrow(HttpException);
+
+      await text('goes out');
+      engine.sendTextMessage.mockRejectedValueOnce(new HttpException('no such chat', 400));
+      await expect(text('nobody')).rejects.toThrow('no such chat');
+      expect(await refusal(text('one too many'))).toBe('hourly_cap');
+      expect(engine.sendTextMessage).toHaveBeenCalledTimes(2);
     });
   });
 

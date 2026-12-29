@@ -18,15 +18,20 @@ describe('UpdateSessionConfigDto', () => {
   });
 
   describe('null clears a key', () => {
-    it.each(['autoRejectCalls', 'maxReconnectAttempts', 'reconnectBaseDelay', 'linkPreview', 'quietHours', 'minGapMs'])(
-      'accepts an explicit null for %s and preserves it as null',
-      key => {
-        expect(errorsFor({ [key]: null })).toHaveLength(0);
-        // The service distinguishes null (delete the key) from undefined (leave it alone), so the
-        // null must survive transformation as a real null rather than being coerced or dropped.
-        expect(parse({ [key]: null })[key as keyof UpdateSessionConfigDto]).toBeNull();
-      },
-    );
+    it.each([
+      'autoRejectCalls',
+      'maxReconnectAttempts',
+      'reconnectBaseDelay',
+      'linkPreview',
+      'quietHours',
+      'minGapMs',
+      'maxPerHour',
+    ])('accepts an explicit null for %s and preserves it as null', key => {
+      expect(errorsFor({ [key]: null })).toHaveLength(0);
+      // The service distinguishes null (delete the key) from undefined (leave it alone), so the
+      // null must survive transformation as a real null rather than being coerced or dropped.
+      expect(parse({ [key]: null })[key as keyof UpdateSessionConfigDto]).toBeNull();
+    });
   });
 
   describe('autoRejectCalls', () => {
@@ -90,6 +95,24 @@ describe('UpdateSessionConfigDto', () => {
 
     it.each([-1, 3_600_001, 1.5, 'soon', '', true])('rejects %p', value => {
       expect(errorsFor({ minGapMs: value }).length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('maxPerHour', () => {
+    it.each([
+      [60, 60],
+      ['60', 60],
+      [10_000, 10_000],
+      [0, 0],
+      [false, 0],
+      ['false', 0],
+    ])('reads %p as %p', (input, expected) => {
+      expect(errorsFor({ maxPerHour: input })).toHaveLength(0);
+      expect(parse({ maxPerHour: input }).maxPerHour).toBe(expected);
+    });
+
+    it.each([-1, 10_001, 1.5, 'many', '', true])('rejects %p', value => {
+      expect(errorsFor({ maxPerHour: value }).length).toBeGreaterThan(0);
     });
   });
 

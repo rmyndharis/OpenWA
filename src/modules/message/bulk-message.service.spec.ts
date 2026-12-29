@@ -504,6 +504,7 @@ describe('BulkMessageService.processBatch', () => {
   let pacing: {
     handOver: jest.Mock;
     minGapMs: jest.Mock;
+    maxPerHour: jest.Mock;
     batchWaitMs: jest.Mock;
     assertSendAllowed: jest.Mock;
     assertOutsideQuietHours: jest.Mock;
@@ -544,6 +545,7 @@ describe('BulkMessageService.processBatch', () => {
     pacing = {
       handOver: jest.fn((_: string, send: () => unknown) => send()),
       minGapMs: jest.fn().mockReturnValue(0),
+      maxPerHour: jest.fn().mockReturnValue(0),
       batchWaitMs: jest.fn().mockReturnValue(0),
       assertSendAllowed: jest.fn().mockResolvedValue(undefined),
       assertOutsideQuietHours: jest.fn(),
@@ -2352,26 +2354,29 @@ describe('BulkMessageService.processBatch', () => {
     );
   });
 
-  describe('when the session has a minimum gap', () => {
-    const minGapRefusal = () =>
-      new HttpException({ statusCode: 429, code: SEND_PACING_LIMITED, reason: 'min_gap', retryAfterSeconds: 1 }, 429);
+  describe('when the session has a minimum gap or an hourly cap', () => {
+    const refusal = (reason: string) =>
+      new HttpException({ statusCode: 429, code: SEND_PACING_LIMITED, reason, retryAfterSeconds: 1 }, 429);
 
-    it('waits for it instead of failing the item, also when another send takes the gap first', async () => {
-      const batch = makeBatch(2);
-      batch.options = { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: true };
-      repo.findOne.mockResolvedValue(batch);
-      pacing.batchWaitMs.mockReturnValueOnce(40).mockReturnValueOnce(0).mockReturnValueOnce(40);
-      pacing.assertSendAllowed.mockRejectedValueOnce(minGapRefusal());
-      const startedAt = Date.now();
+    it.each(['min_gap', 'hourly_cap'])(
+      'waits instead of failing the item when another send takes its turn (%s)',
+      async reason => {
+        const batch = makeBatch(2);
+        batch.options = { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: true };
+        repo.findOne.mockResolvedValue(batch);
+        pacing.batchWaitMs.mockReturnValueOnce(40).mockReturnValueOnce(0).mockReturnValueOnce(40);
+        pacing.assertSendAllowed.mockRejectedValueOnce(refusal(reason));
+        const startedAt = Date.now();
 
-      await runProcessBatch();
+        await runProcessBatch();
 
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(75);
-      expect(engine.sendTextMessage).toHaveBeenCalledTimes(2);
-      expect(batch.progress).toMatchObject({ sent: 2, failed: 0 });
-      // Through the governor, so the gap counts from each item's hand-over.
-      expect(pacing.handOver.mock.calls).toEqual(Array(2).fill(['s1', expect.any(Function), 'batch']));
-    });
+        expect(Date.now() - startedAt).toBeGreaterThanOrEqual(75);
+        expect(engine.sendTextMessage).toHaveBeenCalledTimes(2);
+        expect(batch.progress).toMatchObject({ sent: 2, failed: 0 });
+        // Through the governor, so the gap counts from each item's hand-over.
+        expect(pacing.handOver.mock.calls).toEqual(Array(2).fill(['s1', expect.any(Function), 'batch']));
+      },
+    );
 
     it.each([
       ['a cancel', () => service.cancelBatch('s1', 'bx')],
@@ -2403,12 +2408,20 @@ describe('BulkMessageService.processBatch', () => {
       expect(engine.sendTextMessage).toHaveBeenCalledTimes(1);
     });
 
-    it('puts its items the longer of the delay and the gap apart', () => {
-      const batch = makeBatch(1);
+    it('takes the longer of its delay and the gap for each item, and an hour more each time the cap is used up', () => {
+      const batch = makeBatch(5);
       batch.options = { delayBetweenMessages: 5_000, randomizeDelay: false, stopOnError: false };
-      expect(service.itemInterval(batch)).toBe(5_000);
+      expect(service.leastDurationMs(batch)).toBe(25_000);
       pacing.minGapMs.mockReturnValue(60_000);
-      expect(service.itemInterval(batch)).toBe(60_000);
+      expect(service.leastDurationMs(batch)).toBe(300_000);
+
+      pacing.maxPerHour.mockReturnValue(5);
+      expect(service.leastDurationMs(batch)).toBe(300_000);
+      pacing.maxPerHour.mockReturnValue(2);
+      expect(service.leastDurationMs(batch)).toBe(2 * 3_600_000 + 60_000);
+      // Spaced this far apart, the items never use the cap up.
+      pacing.minGapMs.mockReturnValue(3_600_000);
+      expect(service.leastDurationMs(batch)).toBe(5 * 3_600_000);
     });
   });
 

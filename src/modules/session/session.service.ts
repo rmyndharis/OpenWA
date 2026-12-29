@@ -48,7 +48,7 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
 import { ACTIVE_STATUSES, Session, SessionStatus } from './entities/session.entity';
 import { STOP_MOVES, type SessionRowWrite } from './session-row-park';
 import { notifySessionQuietHoursChanged, sessionQuietHoursError } from '../../common/utils/quiet-hours';
-import { sessionMinGap } from '../message/send-pacing.config';
+import { sessionMaxPerHour, sessionMinGap } from '../message/send-pacing.config';
 import {
   CreateSessionDto,
   QuietHoursSettingDto,
@@ -103,6 +103,9 @@ import { ownAccountIds } from '../../engine/adapters/baileys-stored-chat-preview
 // Type-only: the module binds this class to PLUGIN_SESSION_PORT with a `useExisting` alias, which
 // TypeScript does not check, so `implements` is what keeps the two in step.
 import type { PluginSessionPort } from '../../core/plugins/plugin-host-ports';
+
+/** The keys of a session's config the send pacing governor keeps in memory, so it is told of a change. */
+const PACED_CONFIG_KEYS = ['quietHours', 'minGapMs', 'maxPerHour'] as const;
 
 /** Stagger before the single transient-launch retry; short - the claim is held while it waits. */
 const SESSION_START_RETRY_DELAY_MS = 2_000;
@@ -728,7 +731,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       sessionId: saved.id,
       action: 'create',
     });
-    if (saved.config?.quietHours !== undefined || saved.config?.minGapMs !== undefined) {
+    if (PACED_CONFIG_KEYS.some(key => saved.config?.[key] !== undefined)) {
       notifySessionQuietHoursChanged(saved.id, saved.config);
     }
 
@@ -792,7 +795,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   }
 
   /**
-   * Project the opaque `config` column onto the six keys the gateway actually reads, resolved
+   * Project the opaque `config` column onto the seven keys the gateway actually reads, resolved
    * through the same clamp the engine uses — so a legacy row holding an out-of-range value reports
    * what will really happen rather than what someone once wrote.
    */
@@ -807,6 +810,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       linkPreview: linkPreviewDefault(config),
       quietHours: storedQuietHours(config),
       minGapMs: sessionMinGap(config),
+      maxPerHour: sessionMaxPerHour(config),
     };
   }
 
@@ -858,6 +862,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         'linkPreview',
         'quietHours',
         'minGapMs',
+        'maxPerHour',
       ] as const) {
         const value = dto[key];
         if (value === undefined) continue;
@@ -877,7 +882,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       if (affected !== 0) {
         // The pacing governor keeps each session's quiet hours and minimum gap in memory; update its copy so
         // the change applies from the next send rather than at its next reload.
-        if (dto.quietHours !== undefined || dto.minGapMs !== undefined) notifySessionQuietHoursChanged(id, config);
+        if (PACED_CONFIG_KEYS.some(key => dto[key] !== undefined)) notifySessionQuietHoursChanged(id, config);
         return this.projectConfig(config);
       }
       if (attempt >= 5) {

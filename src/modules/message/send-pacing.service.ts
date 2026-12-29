@@ -15,7 +15,7 @@ import { qualifyPgTable } from '../../database/pg-schema-ddl';
 import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { Session } from '../session/entities/session.entity';
 import { phoneKey, phoneSpellings } from '../session/message-mutation-guard';
-import { resolveSendPacingConfig, sessionMinGap, type SendPacingConfig } from './send-pacing.config';
+import { resolveSendPacingConfig, sessionMaxPerHour, sessionMinGap, type SendPacingConfig } from './send-pacing.config';
 import {
   onSessionQuietHoursChanged,
   secondsUntilQuietHoursEnd,
@@ -177,7 +177,10 @@ const UNSETTLED_ADMISSION_MAX_MS = 5 * 60_000;
  */
 export type SettleAdmission = (mayHaveSent?: boolean) => void;
 
-/** What the minimum gap knows of a session's sends. In memory: a restart only lets the next send through. */
+/**
+ * What the minimum gap and the hourly cap know of a session's sends. In memory: a restart lets the next send through
+ * and starts the hour over.
+ */
 interface SendGap {
   /** The last hand-over to the engine, and whether a bulk batch made it. */
   last?: { at: number; batch: boolean };
@@ -186,13 +189,17 @@ interface SendGap {
    * keeps the others out. An album stays on its way until its last photo went out.
    */
   onItsWay?: { at: number };
-  /** Whether a send was refused for the gap since the last one passed. */
+  /** Whether a send was refused for the gap or the hourly cap since the last one passed. */
   refused?: boolean;
+  /** When each send of the last hour was let through (epoch ms), oldest first. Kept only under an hourly cap. */
+  passed?: number[];
 }
 
+const HOUR_MS = 60 * 60_000;
+
 /**
- * How long after the gap a bulk batch leaves its turn to a send that was refused: `retryAfterSeconds` is rounded up to
- * a second, and the caller needs a moment to come back.
+ * How long a bulk batch leaves its turn to a send that was refused, once the next one may go: `retryAfterSeconds` is
+ * rounded up to a second, and the caller needs a moment to come back.
  */
 const TURN_LEFT_MS = 2_000;
 
@@ -377,10 +384,12 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
   private quietHoursIndex = new Map<string, unknown>();
   /** Changes notified while a reload is in flight, laid over its result so a stale read cannot undo them. */
   private quietHoursChangedDuringReload: Map<string, unknown> | null = null;
-  /** What the minimum gap needs to know, per session. A session has one owning node, which sees all of its sends. */
+  /** What the minimum gap and the hourly cap need, per session. Its one owning node sees all of its sends. */
   private readonly gaps = new Map<string, SendGap>();
   /** The stored `config.minGapMs` of every session that has one (0 for none), kept like quietHoursIndex. */
   private readonly minGapIndex = new Map<string, number>();
+  /** The stored `config.maxPerHour` of every session that has one (0 for none), kept the same way. */
+  private readonly maxPerHourIndex = new Map<string, number>();
   private stopQuietHoursReload?: () => void;
   private readonly stopListeningForQuietHours: () => void;
   /** Chat spellings not stored yet, per session by written id (see saveSpelling); the cold rule reads them too. */
@@ -431,17 +440,19 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     this.quietHoursIndex.delete(sessionId);
     this.gaps.delete(sessionId);
     this.minGapIndex.delete(sessionId);
+    this.maxPerHourIndex.delete(sessionId);
   }
 
   /**
    * Throw unless this session may send right now. Called at the top of every outbound send path.
    *
-   * When the feature is off this does no query and no counting. Quiet hours and the minimum gap are judged
-   * either way, from memory (see quietHoursIndex and minGapIndex); with none set anywhere, they refuse nothing.
+   * When the feature is off this does no query and no counting. Quiet hours, the minimum gap and the hourly cap are
+   * judged either way, from memory (see quietHoursIndex, minGapIndex and maxPerHourIndex); with none set anywhere, they
+   * refuse nothing.
    *
    * `hold: false` judges the send without holding it in the admission window, for a gated send that
    * never writes a row (an edit): holding it would charge the caps for a message that is never sent. It is
-   * no new message either, so it neither waits for the minimum gap nor moves it.
+   * no new message either, so it neither waits for the minimum gap nor moves it, and the hourly cap leaves it out.
    *
    * `untilSettled` holds the admission for as long as the send runs, for a caller whose row lands only
    * after the engine call (a bulk item, a product send): the window starts when the caller settles it
@@ -454,7 +465,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
    * fails before writing a row, and before WhatsApp may have taken it, calls it with nothing so that
    * send stops counting against the caps and the minimum gap at once instead of refusing the next one.
    *
-   * `sameSend` is a photo after an album's first: the album is one send to the minimum gap.
+   * `sameSend` is a photo after an album's first: the album is one send to the minimum gap and to the hourly cap.
    *
    * `writtenAs` is the chat id as the caller wrote it, when the send files it under another: an earlier
    * version filed a send under the id as written, so the chat's history is looked for there too.
@@ -473,12 +484,15 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     const config = resolveSendPacingConfig(this.configService);
     // Quiet hours are their own opt-in, judged whether or not the caps are on.
     this.assertOutsideQuietHours(sessionId, config);
-    // So is the minimum gap.
-    const gapMs = opts.hold === false || opts.sameSend ? 0 : this.minGapMs(sessionId, config);
-    if (!config.enabled) return this.passMinGap(sessionId, gapMs);
+    // So are the minimum gap and the hourly cap.
+    const isNewSend = opts.hold !== false && !opts.sameSend;
+    const gapMs = isNewSend ? this.minGapMs(sessionId, config) : 0;
+    const maxPerHour = isNewSend ? this.maxPerHour(sessionId, config) : 0;
+    if (!config.enabled) return this.passSpacing(sessionId, gapMs, maxPerHour);
 
     this.assertBreakerClosed(sessionId, config);
     // Refused before the reads below; passed only once every other rule has let the send through.
+    this.assertUnderHourlyCap(sessionId, maxPerHour);
     this.assertMinGap(sessionId, gapMs);
     const session = await this.sessionRepository.findOne({ where: { id: sessionId } });
     // No row means the send is about to fail on its own for a better reason than pacing; let it.
@@ -530,12 +544,12 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     // one was reading must count, and this one must count for the next.
     this.assertUnderDailyCap(sessionId, dayStart, ageDays, allowance, sentToday);
     // A status post (no chatId) never writes a row and never has, so it is not held either.
-    if (!chatId) return this.passMinGap(sessionId, gapMs);
+    if (!chatId) return this.passSpacing(sessionId, gapMs, maxPerHour);
     // A chat already held as a cold admission is the same reachout again, not a new one.
     if (cold && !this.heldAdmissions(sessionId, dayStart).some(a => a.cold?.key === key)) {
       this.assertUnderColdCap(sessionId, dayStart, ageDays, cold);
     }
-    const giveBackGap = this.passMinGap(sessionId, gapMs);
+    const giveBackPass = this.passSpacing(sessionId, gapMs, maxPerHour);
     if (opts.hold !== false) {
       const until = opts.whilePreparing
         ? Infinity
@@ -567,7 +581,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
           return;
         }
         // Handed back, it holds nothing.
-        giveBackGap?.();
+        giveBackPass?.();
         admission.until = admission.heldUntil = 0;
         const admissions = this.holds.get(sessionId)?.admissions;
         const index = admissions?.indexOf(admission) ?? -1;
@@ -911,6 +925,17 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     return leftSince(gap.last, gapMs);
   }
 
+  /** The most sends of the session in an hour, 0 for no cap: its own `config.maxPerHour` or the environment's. */
+  maxPerHour(sessionId: string, config = resolveSendPacingConfig(this.configService)): number {
+    return this.maxPerHourIndex.get(sessionId) ?? config.maxPerHour ?? 0;
+  }
+
+  /** How long the hourly cap keeps the session's next send: until the one that many sends back is an hour old. */
+  private hourlyWaitMs(sessionId: string, maxPerHour: number, hourMs = HOUR_MS): number {
+    const at = maxPerHour ? this.gaps.get(sessionId)?.passed?.at(-maxPerHour) : undefined;
+    return leftSince(at === undefined ? undefined : { at }, hourMs);
+  }
+
   /**
    * How long a bulk batch, which waits instead of being refused, has to wait for its next item. After an item of a batch
    * a send that was refused meanwhile goes first: a batch that took every turn would keep the replies of the session out
@@ -919,7 +944,11 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
   batchWaitMs(sessionId: string): number {
     const gapMs = this.minGapMs(sessionId);
     const gap = this.gaps.get(sessionId);
-    return this.minGapWaitMs(sessionId, gapMs && gap?.last?.batch && gap.refused ? gapMs + TURN_LEFT_MS : gapMs);
+    const turnLeftMs = gap?.last?.batch && gap.refused ? TURN_LEFT_MS : 0;
+    return Math.max(
+      this.minGapWaitMs(sessionId, gapMs && gapMs + turnLeftMs),
+      this.hourlyWaitMs(sessionId, this.maxPerHour(sessionId), HOUR_MS + turnLeftMs),
+    );
   }
 
   /** Refuse a send that comes sooner after the session's last one than its minimum gap. */
@@ -932,19 +961,45 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     });
   }
 
-  /** Let the send through as the session's next one. Its settle takes that back while it has not reached the engine. */
-  private passMinGap(sessionId: string, gapMs: number): SettleAdmission | undefined {
+  /** Refuse a send of a session that sent as many as its hourly cap allows in the last 60 minutes. */
+  private assertUnderHourlyCap(sessionId: string, maxPerHour: number): void {
+    const wait = this.hourlyWaitMs(sessionId, maxPerHour);
+    if (wait === 0) return;
+    this.gaps.get(sessionId)!.refused = true;
+    this.refuse('hourly_cap', sessionId, Math.ceil(wait / 1000), {
+      reason: `This session sends at most ${maxPerHour} message(s) an hour`,
+      maxPerHour,
+    });
+  }
+
+  /**
+   * Let the send through as the session's next one, to the minimum gap and to the hourly cap. Its settle takes that
+   * back while it has not reached the engine. The hour counts a send from here, also one that fails at the engine, as
+   * the daily cap does.
+   */
+  private passSpacing(sessionId: string, gapMs: number, maxPerHour: number): SettleAdmission | undefined {
+    this.assertUnderHourlyCap(sessionId, maxPerHour);
     this.assertMinGap(sessionId, gapMs);
-    if (!gapMs) return undefined;
+    if (!gapMs && !maxPerHour) return undefined;
     const gap = this.gaps.get(sessionId) ?? {};
-    const passed = { at: Date.now() };
-    gap.onItsWay = passed;
+    const at = Date.now();
+    const onItsWay = gapMs ? { at } : undefined;
+    if (onItsWay) gap.onItsWay = onItsWay;
+    if (maxPerHour) {
+      // A time ahead of now is from before the clock stepped back: it would count again once the clock gets there.
+      const lastHour = (gap.passed ?? []).filter(earlier => earlier <= at && at - earlier < HOUR_MS);
+      gap.passed = [...lastHour, at];
+    }
     gap.refused = false;
     this.gaps.set(sessionId, gap);
+    let isGivenBack = false;
     return (mayHaveSent = false) => {
-      if (mayHaveSent || gap.onItsWay !== passed) return;
-      gap.onItsWay = undefined;
-      if (!gap.last) this.gaps.delete(sessionId);
+      if (mayHaveSent || isGivenBack) return;
+      isGivenBack = true;
+      const index = maxPerHour ? gap.passed!.lastIndexOf(at) : -1;
+      if (index !== -1) gap.passed!.splice(index, 1);
+      if (onItsWay && gap.onItsWay === onItsWay) gap.onItsWay = undefined;
+      if (!gap.last && !gap.onItsWay && !gap.passed?.length) this.gaps.delete(sessionId);
     };
   }
 
@@ -983,14 +1038,18 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     if (gap.onItsWay) gap.onItsWay.at = Date.now();
   }
 
-  /** Keep a session's stored `config.minGapMs` beside its quiet hours. */
-  private indexMinGap(sessionId: string, config: unknown): void {
-    const own = sessionMinGap(config);
-    if (own === null) this.minGapIndex.delete(sessionId);
-    else this.minGapIndex.set(sessionId, own);
+  /** Keep a session's stored `config.minGapMs` and `config.maxPerHour` beside its quiet hours. */
+  private indexSpacing(sessionId: string, config: unknown): void {
+    for (const [index, own] of [
+      [this.minGapIndex, sessionMinGap(config)],
+      [this.maxPerHourIndex, sessionMaxPerHour(config)],
+    ] as const) {
+      if (own === null) index.delete(sessionId);
+      else index.set(sessionId, own);
+    }
   }
 
-  /** Read every session's stored quiet hours and minimum gap into their index. One query per reload, none per send. */
+  /** Read every session's stored quiet hours and spacing into their index. One query per reload, none per send. */
   async reloadQuietHoursIndex(): Promise<void> {
     const changed = new Map<string, unknown>();
     this.quietHoursChangedDuringReload = changed;
@@ -1001,7 +1060,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
         const value = (row.config as Record<string, unknown> | null)?.quietHours;
         if (value !== undefined && value !== null) index.set(row.id, value);
         // A change notified meanwhile is in place already; this row may be older.
-        if (!changed.has(row.id)) this.indexMinGap(row.id, row.config);
+        if (!changed.has(row.id)) this.indexSpacing(row.id, row.config);
       }
       for (const [sessionId, value] of changed) {
         if (value === undefined) index.delete(sessionId);
@@ -1019,7 +1078,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     if (value === undefined) this.quietHoursIndex.delete(sessionId);
     else this.quietHoursIndex.set(sessionId, value);
     this.quietHoursChangedDuringReload?.set(sessionId, value);
-    this.indexMinGap(sessionId, config);
+    this.indexSpacing(sessionId, config);
   }
 
   private assertBreakerClosed(sessionId: string, config: SendPacingConfig): void {

@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `429 SEND_PACING_LIMITED`, `reason: min_gap` and the rest of the gap in `retryAfterSeconds`; a bulk batch waits for
   the gap instead. The five SDKs carry `minGapMs`
   ([#2384](https://github.com/rmyndharis/OpenWA/issues/2384)). Thanks @tuandtb0801.
+- Send pacing: an opt-in hourly cap, set by `SEND_PACING_MAX_PER_HOUR` or the session's own `config.maxPerHour`, with
+  `SEND_PACING_ENABLED` on or off. A send past that many of a session in any 60 minutes is refused with
+  `429 SEND_PACING_LIMITED`, `reason: hourly_cap` and the wait in `retryAfterSeconds`; a bulk batch waits for its turn
+  instead. The five SDKs carry `maxPerHour` ([#2384](https://github.com/rmyndharis/OpenWA/issues/2384)). Thanks
+  @7odaifa-ab for the request.
 
 ### Changed
 
