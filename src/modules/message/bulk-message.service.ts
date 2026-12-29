@@ -1342,7 +1342,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     for (;;) {
       const wait = this.pacing.batchWaitMs(sessionId);
       if (looks >= (wait > 0 ? ROW_RECHECK_LOOKS : 1)) {
-        if ((await this.leftProcessing(batch)) || abortSignal.aborted) return undefined;
+        if ((await this.leftProcessing(batch)) || abortSignal.aborted || this.shuttingDown) return undefined;
         looks = 0;
       }
       if (wait > 0) {

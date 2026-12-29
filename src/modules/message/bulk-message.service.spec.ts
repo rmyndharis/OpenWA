@@ -2417,16 +2417,27 @@ describe('BulkMessageService.processBatch', () => {
       expect(end.progress).toMatchObject({ sent: 0, failed: 0, pending: 0, cancelled: 2 });
     });
 
-    it('sends nothing more when the shutdown comes while it reads its row', async () => {
+    it.each([
+      ['a cancel', () => service.cancelBatch('s1', 'bx')],
+      ['the shutdown', () => void service.onModuleDestroy()],
+    ])('sends nothing more after %s that came while it read its row', async (_label, stop) => {
       const batch = makeBatch(2);
-      repo.findOne.mockResolvedValueOnce(batch).mockImplementationOnce(() => {
-        void service.onModuleDestroy();
-        return Promise.resolve(batch);
-      });
+      repo.findOne
+        .mockResolvedValueOnce(batch)
+        .mockImplementationOnce(async () => {
+          await stop();
+          return { status: BatchStatus.PROCESSING };
+        })
+        // The stop reads the row as well, and signals the run only after that.
+        .mockImplementationOnce(() => new Promise(resolve => setImmediate(() => resolve(batch))))
+        .mockResolvedValue(batch);
       pacing.batchWaitMs.mockReturnValueOnce(1).mockReturnValue(0);
+
       await runProcessBatch();
+
       expect(pacing.assertSendAllowed).not.toHaveBeenCalled();
       expect(engine.sendTextMessage).not.toHaveBeenCalled();
+      expect(batch.progress.failed).toBe(0);
     });
 
     it('goes on when its row cannot be read while it waits', async () => {
