@@ -190,6 +190,29 @@ describe('MessageSendService.sendAlbum', () => {
     expect(pending).toEqual([1, 1, 1]);
   });
 
+  it('is one send to the minimum gap, which counts from its last photo, also when that one fails', async () => {
+    pacingConfig.minGapMs = 4_000;
+    beforeSent = () => {
+      jest.setSystemTime(Date.now() + 1_000);
+      return Promise.resolve();
+    };
+    await sender.sendAlbum('s1', album(3));
+    expect(pacing.minGapWaitMs('s1')).toBe(3_000);
+
+    jest.setSystemTime(Date.now() + 3_000);
+    failAt = 1;
+    failure = markNothingSent(new HttpException('the photo cannot be read', 400));
+    await expectError(sender.sendAlbum('s1', album(2)));
+    expect(pacing.minGapWaitMs('s1')).toBe(4_000);
+  });
+
+  it('leaves the minimum gap alone when it is refused before anything goes out', async () => {
+    pacingConfig.minGapMs = 4_000;
+    onHook('message:sending', () => ({ continue: false }));
+    await expectError(sender.sendAlbum('s1', album(2)));
+    expect(pacing.minGapWaitMs('s1')).toBe(0);
+  });
+
   it('admits every photo with the pacing governor before any hook, and releases all when one is refused', async () => {
     pacingConfig.enabled = true;
     const sending = jest.fn();

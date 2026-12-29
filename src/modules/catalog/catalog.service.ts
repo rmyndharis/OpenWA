@@ -107,7 +107,7 @@ export class CatalogService {
    */
   private async recordedSend(sessionId: string, send: () => Promise<MessageResult>): Promise<MessageResult> {
     try {
-      const result = await send();
+      const result = await this.pacing.handOver(sessionId, send);
       this.pacing.recordSendSuccess(sessionId);
       return result;
     } catch (error) {

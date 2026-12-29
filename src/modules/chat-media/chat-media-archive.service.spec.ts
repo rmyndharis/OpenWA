@@ -119,7 +119,11 @@ describe('ChatMediaArchiveService', () => {
         engines,
         { execute: (_event: string, data: unknown) => Promise.resolve({ continue: true, data }) } as never,
         {} as never,
-        { assertSendAllowed: () => Promise.resolve(), recordSendSuccess: () => undefined } as never,
+        {
+          handOver: (_: string, send: () => unknown) => send(),
+          assertSendAllowed: () => Promise.resolve(),
+          recordSendSuccess: () => undefined,
+        } as never,
         fakeConfigService({ 'features.simulateTyping': false }),
       );
       if (mode === 'bulk') {
@@ -188,7 +192,11 @@ describe('ChatMediaArchiveService', () => {
         engines,
         { execute: (_event: string, data: unknown) => Promise.resolve({ continue: true, data }) } as never,
         {} as never,
-        { assertSendAllowed: () => Promise.resolve(), recordSendSuccess: () => undefined } as never,
+        {
+          handOver: (_: string, send: () => unknown) => send(),
+          assertSendAllowed: () => Promise.resolve(),
+          recordSendSuccess: () => undefined,
+        } as never,
         fakeConfigService({ 'features.simulateTyping': false }),
       );
       const update = repository.update.bind(repository);

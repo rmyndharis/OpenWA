@@ -177,6 +177,27 @@ const UNSETTLED_ADMISSION_MAX_MS = 5 * 60_000;
  */
 export type SettleAdmission = (mayHaveSent?: boolean) => void;
 
+/** What the minimum gap knows of a session's sends. In memory: a restart only lets the next send through. */
+interface SendGap {
+  /** The last hand-over to the engine. */
+  last?: { at: number };
+  /** The send that passed and is on its way to the engine. It keeps the others out. */
+  onItsWay?: { at: number };
+}
+
+/**
+ * Safety bound on a send that passed the minimum gap and never reaches the engine. Longer than its plugin hooks and
+ * its typing pause take, so it only matters if a caller loses track of one, which then refuses the session's sends
+ * for this long.
+ */
+const GAP_HOLD_MAX_MS = 60_000;
+
+/** How much of `ms` is left since `start`. None once the clock stepped back, which says nothing about the time passed. */
+const leftSince = (start: { at: number } | undefined, ms: number): number => {
+  const passed = start ? Date.now() - start.at : -1;
+  return passed < 0 ? 0 : Math.max(0, ms - passed);
+};
+
 /** Refusals suppressed since the last audited one, per session. */
 interface RefusalSample {
   count: number;
@@ -352,11 +373,8 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
   private quietHoursIndex = new Map<string, unknown>();
   /** Changes notified while a reload is in flight, laid over its result so a stale read cannot undo them. */
   private quietHoursChangedDuringReload: Map<string, unknown> | null = null;
-  /**
-   * When each session last passed the minimum gap, in epoch ms. In memory on the owning node: a session
-   * has one owner, and a restart forgetting it only lets the next send through, never holds one.
-   */
-  private readonly lastSendAt = new Map<string, number>();
+  /** The sessions a minimum gap applies to. A session has one owning node, which sees all of its sends. */
+  private readonly gaps = new Map<string, SendGap>();
   /** The stored `config.minGapMs` of every session that has one (0 for none), kept like quietHoursIndex. */
   private readonly minGapIndex = new Map<string, number>();
   private stopQuietHoursReload?: () => void;
@@ -401,24 +419,25 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     );
   }
 
-  /** Drop what this process keeps for a session whose row is gone: its breaker, admission hold, group tally and quiet hours. */
+  /** Drop what this process keeps for a session whose row is gone. */
   private forgetSession(sessionId: string): void {
     this.breakers.delete(sessionId);
     this.holds.delete(sessionId);
     this.groupReachoutTally.delete(sessionId);
     this.quietHoursIndex.delete(sessionId);
-    this.lastSendAt.delete(sessionId);
+    this.gaps.delete(sessionId);
     this.minGapIndex.delete(sessionId);
   }
 
   /**
    * Throw unless this session may send right now. Called at the top of every outbound send path.
    *
-   * When the feature is off this does no query and no counting. Quiet hours are judged either way, from
-   * memory (see quietHoursIndex); with none set anywhere, they refuse nothing.
+   * When the feature is off this does no query and no counting. Quiet hours and the minimum gap are judged
+   * either way, from memory (see quietHoursIndex and minGapIndex); with none set anywhere, they refuse nothing.
    *
    * `hold: false` judges the send without holding it in the admission window, for a gated send that
-   * never writes a row (an edit): holding it would charge the caps for a message that is never sent.
+   * never writes a row (an edit): holding it would charge the caps for a message that is never sent. It is
+   * no new message either, so it neither waits for the minimum gap nor moves it.
    *
    * `untilSettled` holds the admission for as long as the send runs, for a caller whose row lands only
    * after the engine call (a bulk item, a product send): the window starts when the caller settles it
@@ -429,7 +448,9 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
    *
    * Returns the settle for the admission it held, or undefined when it held none. A caller whose send
    * fails before writing a row, and before WhatsApp may have taken it, calls it with nothing so that
-   * send stops counting against the caps at once instead of refusing the next one.
+   * send stops counting against the caps and the minimum gap at once instead of refusing the next one.
+   *
+   * `sameSend` is a photo after an album's first: the album is one send to the minimum gap.
    *
    * `writtenAs` is the chat id as the caller wrote it, when the send files it under another: an earlier
    * version filed a send under the id as written, so the chat's history is looked for there too.
@@ -442,18 +463,19 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
       untilSettled?: boolean;
       whilePreparing?: boolean;
       writtenAs?: string;
-      album?: boolean;
+      sameSend?: boolean;
     } = {},
   ): Promise<SettleAdmission | undefined> {
     const config = resolveSendPacingConfig(this.configService);
     // Quiet hours are their own opt-in, judged whether or not the caps are on.
     this.assertOutsideQuietHours(sessionId, config);
-    // The gap is its own opt-in, judged whether or not the caps are on. An album's later photos pass
-    // `album: true` and are the same send, so they neither wait on the gap nor move it.
-    this.assertMinGap(sessionId, config, opts.album === true);
-    if (!config.enabled) return;
+    // So is the minimum gap.
+    const gapMs = opts.hold === false || opts.sameSend ? 0 : this.minGapMs(sessionId, config);
+    if (!config.enabled) return this.passMinGap(sessionId, gapMs);
 
     this.assertBreakerClosed(sessionId, config);
+    // Refused before the reads below; passed only once every other rule has let the send through.
+    this.assertMinGap(sessionId, gapMs);
     const session = await this.sessionRepository.findOne({ where: { id: sessionId } });
     // No row means the send is about to fail on its own for a better reason than pacing; let it.
     if (!session) return;
@@ -504,11 +526,12 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     // one was reading must count, and this one must count for the next.
     this.assertUnderDailyCap(sessionId, dayStart, ageDays, allowance, sentToday);
     // A status post (no chatId) never writes a row and never has, so it is not held either.
-    if (!chatId) return;
+    if (!chatId) return this.passMinGap(sessionId, gapMs);
     // A chat already held as a cold admission is the same reachout again, not a new one.
     if (cold && !this.heldAdmissions(sessionId, dayStart).some(a => a.cold?.key === key)) {
       this.assertUnderColdCap(sessionId, dayStart, ageDays, cold);
     }
+    const giveBackGap = this.passMinGap(sessionId, gapMs);
     if (opts.hold !== false) {
       const until = opts.whilePreparing
         ? Infinity
@@ -540,6 +563,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
           return;
         }
         // Handed back, it holds nothing.
+        giveBackGap?.();
         admission.until = admission.heldUntil = 0;
         const admissions = this.holds.get(sessionId)?.admissions;
         const index = admissions?.indexOf(admission) ?? -1;
@@ -869,23 +893,68 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     });
   }
 
+  /** The session's minimum gap in ms, 0 for none: its own `config.minGapMs`, otherwise `SEND_PACING_MIN_GAP_MS`. */
+  minGapMs(sessionId: string, config = resolveSendPacingConfig(this.configService)): number {
+    return this.minGapIndex.get(sessionId) ?? config.minGapMs ?? 0;
+  }
+
+  /** How long the session's next send has to wait for the minimum gap, for a caller that can wait (a bulk batch). */
+  minGapWaitMs(sessionId: string, gapMs = this.minGapMs(sessionId)): number {
+    const gap = this.gaps.get(sessionId);
+    if (!gapMs || !gap) return 0;
+    // The gap counts from the hand-over of the send on its way, which is still to come.
+    if (leftSince(gap.onItsWay, GAP_HOLD_MAX_MS) > 0) return gapMs;
+    return leftSince(gap.last, gapMs);
+  }
+
+  /** Refuse a send that comes sooner after the session's last one than its minimum gap. */
+  private assertMinGap(sessionId: string, gapMs: number): void {
+    const wait = this.minGapWaitMs(sessionId, gapMs);
+    if (wait === 0) return;
+    this.refuse('min_gap', sessionId, Math.ceil(wait / 1000), {
+      reason: `Sends of this session must be at least ${gapMs} ms apart`,
+    });
+  }
+
+  /** Let the send through as the session's next one. Its settle takes that back while it has not reached the engine. */
+  private passMinGap(sessionId: string, gapMs: number): SettleAdmission | undefined {
+    this.assertMinGap(sessionId, gapMs);
+    if (!gapMs) return undefined;
+    const gap = this.gaps.get(sessionId) ?? {};
+    const passed = { at: Date.now() };
+    gap.onItsWay = passed;
+    this.gaps.set(sessionId, gap);
+    return (mayHaveSent = false) => {
+      if (mayHaveSent || gap.onItsWay !== passed) return;
+      gap.onItsWay = undefined;
+      if (!gap.last) this.gaps.delete(sessionId);
+    };
+  }
+
   /**
-   * Refuse a send that follows the session's previous one sooner than its minimum gap. The session's own
-   * `config.minGapMs` wins (0 for none); with neither set, nothing changes.
-   * Fail-fast: the caller gets `429 SEND_PACING_LIMITED` and `retryAfterSeconds`, and this process never
-   * holds the request. `sameSend` is a photo after an album's first: it neither waits nor moves the gap.
+   * Run the engine call of a send that passed assertSendAllowed. The minimum gap counts from here rather than from the
+   * admission: a plugin's hook and the typing pause come in between and would bring two messages closer together. A
+   * failure that proves nothing went out leaves the gap counting from the send before.
    */
-  private assertMinGap(sessionId: string, config: SendPacingConfig, sameSend: boolean): void {
-    const gapMs = this.minGapIndex.get(sessionId) ?? config.minGapMs;
-    if (!gapMs || sameSend) return;
-    const last = this.lastSendAt.get(sessionId) ?? null;
-    const waitMs = last === null ? 0 : gapMs - (Date.now() - last);
-    if (waitMs > 0) {
-      this.refuse('min_gap', sessionId, Math.ceil(waitMs / 1000), {
-        reason: `Sends for this session must be at least ${gapMs} ms apart`,
-      });
+  async handOver<T>(sessionId: string, send: () => Promise<T>): Promise<T> {
+    const gap = this.gaps.get(sessionId);
+    if (!gap?.onItsWay) return send();
+    const before = gap.last;
+    const handOver = { at: Date.now() };
+    gap.last = handOver;
+    gap.onItsWay = undefined;
+    try {
+      return await send();
+    } catch (error) {
+      if (gap.last === handOver && sentNothing(error)) gap.last = before;
+      throw error;
     }
-    this.lastSendAt.set(sessionId, Date.now());
+  }
+
+  /** Another photo of an album goes to the engine: the album is one send, and the gap counts from its last photo. */
+  handOverPhoto(sessionId: string): void {
+    const gap = this.gaps.get(sessionId);
+    if (gap?.last) gap.last = { at: Date.now() };
   }
 
   /** Keep a session's stored `config.minGapMs` beside its quiet hours. */
@@ -895,7 +964,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     else this.minGapIndex.set(sessionId, own);
   }
 
-  /** Read every session's stored quiet hours into the index. One query per reload, none per send. */
+  /** Read every session's stored quiet hours and minimum gap into their index. One query per reload, none per send. */
   async reloadQuietHoursIndex(): Promise<void> {
     const changed = new Map<string, unknown>();
     this.quietHoursChangedDuringReload = changed;
@@ -905,7 +974,8 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
       for (const row of rows) {
         const value = (row.config as Record<string, unknown> | null)?.quietHours;
         if (value !== undefined && value !== null) index.set(row.id, value);
-        this.indexMinGap(row.id, row.config);
+        // A change notified meanwhile is in place already; this row may be older.
+        if (!changed.has(row.id)) this.indexMinGap(row.id, row.config);
       }
       for (const [sessionId, value] of changed) {
         if (value === undefined) index.delete(sessionId);

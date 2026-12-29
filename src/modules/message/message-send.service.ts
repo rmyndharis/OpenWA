@@ -345,7 +345,16 @@ export class MessageSendService {
     initiatedDuringMessageSent: boolean,
     invoke: () => Promise<T>,
   ): Promise<T> {
-    // Every sender reaches the engine here, so a keyed send's claim records the hand-over at this one point.
+    // Every sender reaches the engine here, so the minimum gap and a keyed send's claim record the hand-over at this
+    // one point.
+    return this.pacing.handOver(sessionId, () => this.askEngine(sessionId, initiatedDuringMessageSent, invoke));
+  }
+
+  private async askEngine<T extends MessageResult | { albumId: string }>(
+    sessionId: string,
+    initiatedDuringMessageSent: boolean,
+    invoke: () => Promise<T>,
+  ): Promise<T> {
     await handOverSend();
     if (!initiatedDuringMessageSent) {
       return invoke();
@@ -718,11 +727,11 @@ export class MessageSendService {
   ): Promise<{ engine: IWhatsAppEngine; photos: AlbumPhoto[] }> {
     const opts = writtenAs === dto.chatId ? { whilePreparing: true } : { whilePreparing: true, writtenAs };
     for (const index of dto.items.keys()) {
-      // The album is one send for the minimum gap: the first photo sets it, and the rest are the same send.
-      const release = await this.pacing.assertSendAllowed(sessionId, dto.chatId, {
-        ...opts,
-        album: index > 0,
-      });
+      const release = await this.pacing.assertSendAllowed(
+        sessionId,
+        dto.chatId,
+        index === 0 ? opts : { ...opts, sameSend: true },
+      );
       admissions[index] = release;
       if (release) lifetime.onRetire(release);
       lifetime.assertCurrent();
@@ -776,6 +785,7 @@ export class MessageSendService {
           throw error;
         }
         spend(index);
+        this.pacing.handOverPhoto(sessionId);
       },
       tileSent: async (index, result) => {
         if (releaseEcho) {

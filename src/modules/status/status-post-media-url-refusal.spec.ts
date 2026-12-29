@@ -34,7 +34,12 @@ describe('a status post whose media URL the gateway does not fetch', () => {
   let base: string;
   let requests: number;
   let app: INestApplication<App>;
-  let pacing: { assertSendAllowed: jest.Mock; recordSendSuccess: jest.Mock; recordSendFailure: jest.Mock };
+  let pacing: {
+    handOver: (sessionId: string, send: () => unknown) => unknown;
+    assertSendAllowed: jest.Mock;
+    recordSendSuccess: jest.Mock;
+    recordSendFailure: jest.Mock;
+  };
 
   beforeAll(async () => {
     server = createServer((req, res) => {
@@ -48,7 +53,12 @@ describe('a status post whose media URL the gateway does not fetch', () => {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-    pacing = { assertSendAllowed: jest.fn(), recordSendSuccess: jest.fn(), recordSendFailure: jest.fn() };
+    pacing = {
+      handOver: (_: string, send: () => unknown) => send(),
+      assertSendAllowed: jest.fn(),
+      recordSendSuccess: jest.fn(),
+      recordSendFailure: jest.fn(),
+    };
     const hooks = { execute: jest.fn().mockResolvedValue({ continue: true, data: undefined }) };
     const posted = (media: MediaInput, fallbackType: string) =>
       resolveMediaBuffer(media, undefined, fallbackType).then(() => ({

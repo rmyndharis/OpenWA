@@ -45,6 +45,7 @@ describe('StatusService media validation and selection', () => {
   /** What StorageService.openFile resolves with: the file as a stream, and its size. */
   const opened = (bytes: Buffer) => ({ stream: Readable.from([bytes]), size: bytes.length });
   const pacing = {
+    handOver: jest.fn((_: string, send: () => unknown) => send()),
     assertSendAllowed: jest.fn().mockResolvedValue(undefined),
     recordSendFailure: jest.fn(),
     recordSendSuccess: jest.fn(),
@@ -67,6 +68,8 @@ describe('StatusService media validation and selection', () => {
       await service.postTextStatus('s1', 'hello', { recipients: [] });
       expect(pacing.recordSendSuccess).toHaveBeenCalledWith('s1');
       expect(pacing.recordSendFailure).not.toHaveBeenCalled();
+      // Through the governor, so the minimum gap counts from this post.
+      expect(pacing.handOver).toHaveBeenCalledWith('s1', expect.any(Function));
     });
 
     it('records a failure when the engine refuses a status post', async () => {
@@ -487,6 +490,25 @@ describe('StatusService media validation and selection', () => {
 
       expect(engine.postImageStatus).toHaveBeenCalledWith({ mimetype: 'image/png', data: 'UkVX' }, { recipients: [] });
       expect(engine.postVideoStatus).toHaveBeenCalledWith({ mimetype: 'image/png', data: 'UkVX' }, { recipients: [] });
+    });
+
+    it('gives its pacing admission back when it is refused before the engine is asked', async () => {
+      const settle = jest.fn();
+      pacing.assertSendAllowed.mockResolvedValue(settle);
+
+      hookManager.execute.mockResolvedValueOnce({ continue: false, data: undefined });
+      await expect(service.postTextStatus('s1', 'hi', { recipients: [] })).rejects.toBeInstanceOf(BadRequestException);
+      expect(settle.mock.calls).toEqual([[]]);
+
+      hookManager.execute.mockResolvedValueOnce({
+        continue: true,
+        data: { input: { media: { mimetype: 'image/png', data: '../not/base64.png' }, options: { recipients: [] } } },
+      });
+      await expect(
+        service.postImageStatus('s1', { base64: 'QQ', mimetype: 'image/png' }, { recipients: [] }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(settle.mock.calls).toEqual([[], []]);
+      expect(engine.postImageStatus).not.toHaveBeenCalled();
     });
 
     // The chat path gates first and validates afterwards, so a rewritten chat payload is always
