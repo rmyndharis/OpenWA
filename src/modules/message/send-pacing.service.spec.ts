@@ -8,7 +8,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { SendPacingService, SEND_PACING_LIMITED, countsTowardSendBreaker, sentNothing } from './send-pacing.service';
-import { markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
+import { markNeverWritten, markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import { EnginePageError, RecipientLookupUnansweredError } from '../../common/errors/engine-page.error';
@@ -471,10 +471,14 @@ describe('SendPacingService', () => {
       // The gap of the send before still counts after another was given up or was not sent.
       at(5_000);
       (await service.assertSendAllowed('s1', 'a@c.us', { whilePreparing: true }))?.();
-      await service.assertSendAllowed('s1', 'a@c.us');
-      const refused = markNothingSent(new HttpException('no media', 400));
-      await expect(service.handOver('s1', () => Promise.reject(refused))).rejects.toBe(refused);
-      expect(service.minGapWaitMs('s1')).toBe(0);
+      for (const refused of [
+        markNothingSent(new HttpException('no media', 400)),
+        markNeverWritten(new Error('forbidden')), // a group the account has left
+      ]) {
+        await service.assertSendAllowed('s1', 'a@c.us');
+        await expect(service.handOver('s1', () => Promise.reject(refused))).rejects.toBe(refused);
+        expect(service.minGapWaitMs('s1')).toBe(0);
+      }
 
       // One that may have gone out counts.
       await service.assertSendAllowed('s1', 'a@c.us');
@@ -855,6 +859,11 @@ describe('SendPacingService', () => {
       notifySessionQuietHoursChanged('s1', { maxPerHour: 2, minGapMs: 30 * MINUTE });
       at(3 * HOUR);
       expect(minutes(4)).toBe(120);
+
+      // What went out before the clock stepped back holds up no item.
+      notifySessionQuietHoursChanged('s1', { maxPerHour: 1 });
+      at(-HOUR);
+      expect(minutes(1)).toBe(5 / 60);
     });
 
     it.each([false, true])(

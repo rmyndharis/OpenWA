@@ -44,7 +44,7 @@ import {
 } from '../../engine/interfaces/whatsapp-engine.interface';
 import { Message, MessageDirection, MessageEngineRef, MessageStatus, isRequestedRow } from './entities/message.entity';
 import { HookManager, applySendingGate } from '../../core/hooks';
-import { SendPacingService, SettleAdmission, countsTowardSendBreaker, sentNothing } from './send-pacing.service';
+import { SendPacingService, SettleAdmission, countsTowardSendBreaker, neverWentOut } from './send-pacing.service';
 import type { AlbumProgress } from '../../engine/interfaces/whatsapp-engine.interface';
 import { TemplateService } from '../template/template.service';
 import { renderedLength, renderTemplate, TemplateRenderError } from '../../common/utils/template-render';
@@ -547,7 +547,7 @@ export class MessageSendService {
     input: unknown,
     error: unknown,
   ): Promise<never> {
-    if (sentNothing(error)) this.settles.get(message)?.();
+    if (neverWentOut(error)) this.settles.get(message)?.();
     // A keyed send whose claim refused the hand-over never reached the engine: nothing failed there to record or tell
     // plugins about. Its row is failed at once all the same, not left PENDING for the reaper; a database that refuses
     // this write as well leaves it to the reaper.
@@ -731,6 +731,7 @@ export class MessageSendService {
     admissions: Array<SettleAdmission | undefined>,
   ): Promise<{ engine: IWhatsAppEngine; photos: AlbumPhoto[] }> {
     const opts = writtenAs === dto.chatId ? { whilePreparing: true } : { whilePreparing: true, writtenAs };
+    const subscriptions: Array<() => void> = [];
     for (const index of dto.items.keys()) {
       const release = await this.pacing.assertSendAllowed(
         sessionId,
@@ -738,8 +739,7 @@ export class MessageSendService {
         index === 0 ? opts : { ...opts, sameSend: true },
       );
       admissions[index] = release;
-      // A photo that has its row by then was spent.
-      lifetime.onRetire(() => admissions[index]?.());
+      if (release) subscriptions.push(lifetime.onRetire(release));
       lifetime.assertCurrent();
     }
     // Each photo is gated as a single image send would be; the gate keeps every one in the album's chat.
@@ -750,7 +750,10 @@ export class MessageSendService {
       lifetime.assertCurrent();
     }
     const engine = this.getEngine(sessionId);
-    return { engine, photos: inputs.map(input => ({ input, media: this.buildMediaInput(input) })) };
+    const photos = inputs.map(input => ({ input, media: this.buildMediaInput(input) }));
+    // From here on the album is handed over, and what became of it settles the admissions.
+    for (const unsubscribe of subscriptions) unsubscribe();
+    return { engine, photos };
   }
 
   private async deliverAlbum(
@@ -817,7 +820,7 @@ export class MessageSendService {
       return { albumId, messages };
     } catch (error) {
       // Its header may be out with no row to show for it.
-      if (!sentNothing(error)) spend(0);
+      if (state.albumId !== undefined || !neverWentOut(error)) spend(0);
       return await this.failAlbum(sessionId, chatId, photos, state, error);
     } finally {
       releaseEcho?.();

@@ -28,7 +28,7 @@ import { SEND_PACING_LIMITED, isPacingLimitedError } from '../../common/errors/s
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
-import { hasUnknownOutcome, provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { hasUnknownOutcome, provesNothingSent, wasNeverWritten } from '../../common/errors/engine-not-sent.error';
 import { RecipientLookupUnansweredError } from '../../common/errors/engine-page.error';
 import { SsrfBlockedError } from '../../common/security/ssrf-guard';
 import { ContactDirectory, resolveJidCandidates } from '../../engine/identity/jid-candidates';
@@ -97,6 +97,14 @@ export function sentNothing(error: unknown): boolean {
     (error instanceof HttpException &&
       (error.getStatus() < 500 || error instanceof EngineNotSupportedError || error instanceof EngineThrottledError))
   );
+}
+
+/**
+ * Whether a send that threw takes no place among the session's sends, as it put no message on its way: also one that
+ * failed before its message was written, such as one to a group the account has left, though it keeps its admission.
+ */
+export function neverWentOut(error: unknown): boolean {
+  return sentNothing(error) || wasNeverWritten(error);
 }
 
 /**
@@ -959,7 +967,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
   batchDurationMs(sessionId: string, items: number, intervalMs: number): number {
     const now = Date.now();
     const maxPerHour = this.maxPerHour(sessionId);
-    const passed = [...(this.gaps.get(sessionId)?.passed ?? [])];
+    const passed = (this.gaps.get(sessionId)?.passed ?? []).filter(earlier => earlier <= now);
     let at = now + this.batchWaitMs(sessionId);
     for (let item = 0; item < items; item++) {
       const earlier = maxPerHour ? passed.at(-maxPerHour) : undefined;
@@ -1037,7 +1045,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     try {
       return await send();
     } catch (error) {
-      if (gap.last === handOver && sentNothing(error)) gap.last = before;
+      if (gap.last === handOver && neverWentOut(error)) gap.last = before;
       throw error;
     } finally {
       if (gap.onItsWay === onItsWay) gap.onItsWay = undefined;

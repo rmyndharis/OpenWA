@@ -1194,6 +1194,8 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         // A failure that may still have sent the message keeps its admission for a window from now, while
         // the echo row lands.
         settleAdmission?.(mayHaveSent);
+        // Its place in the hour is free, for no message was on its way.
+        if (wasNeverWritten(engineError)) settleAdmission?.();
         throw engineError;
       } finally {
         releaseEchoOrigin?.();

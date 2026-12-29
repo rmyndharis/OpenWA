@@ -1540,7 +1540,8 @@ describe('BulkMessageService.processBatch', () => {
     expect(pacing.recordSendSuccess).not.toHaveBeenCalled();
   });
 
-  // The breaker watches for just that. Nothing went out, but the admission stays held as it does for a single send.
+  // The breaker watches for just that. Nothing went out, so its place in the hour is free, but the admission stays held as
+  // it does for a single send.
   it('a chat WhatsApp refused feeds the breaker and keeps its admission', async () => {
     const release = jest.fn();
     pacing.assertSendAllowed.mockResolvedValueOnce(release);
@@ -1550,7 +1551,7 @@ describe('BulkMessageService.processBatch', () => {
     await runProcessBatch();
 
     expect(pacing.recordSendFailure).toHaveBeenCalledWith('s1');
-    expect(release.mock.calls).toEqual([[true]]);
+    expect(release.mock.calls).toEqual([[true], []]);
   });
 
   it('a pacing 429 fails the item WITHOUT a message:failed hook or a breaker increment (policy, not delivery)', async () => {

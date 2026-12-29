@@ -14,6 +14,7 @@ import { SendPacingService } from '../message/send-pacing.service';
 import { LoggerService } from '../../common/services/logger.service';
 import { leastCpuMsAsync } from '../../../test/helpers/cpu-time';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { markNeverWritten } from '../../common/errors/engine-not-sent.error';
 import { EngineNotSentError } from '../../common/errors/engine-not-sent.error';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
@@ -511,18 +512,25 @@ describe('StatusService media validation and selection', () => {
       expect(engine.postImageStatus).not.toHaveBeenCalled();
     });
 
-    it('hands the pacing admission back when the engine proves that nothing was posted, and only then', async () => {
+    it.each([
+      ['postTextStatus', () => service.postTextStatus('s1', 'hello', { recipients: [] })],
+      ['postImageStatus', () => service.postImageStatus('s1', { base64: 'QUJD' }, { recipients: [] })],
+      ['postVideoStatus', () => service.postVideoStatus('s1', { base64: 'QUJD' }, { recipients: [] })],
+      ['postVoiceStatus', () => service.postVoiceStatus('s1', { base64: 'QUJD' }, { recipients: [] })],
+    ] as const)('hands the pacing admission of %s back once nothing proves to be posted', async (method, post) => {
       const settle = jest.fn();
       pacing.assertSendAllowed.mockResolvedValue(settle);
-      const post = () => service.postTextStatus('s1', 'hello', { recipients: ['628111@c.us'] });
       await post();
-      engine.postTextStatus.mockRejectedValueOnce(new Error('timeout'));
+      engine[method].mockRejectedValueOnce(new Error('timeout'));
       await expect(post()).rejects.toThrow('timeout');
       expect(settle).not.toHaveBeenCalled();
 
-      engine.postTextStatus.mockRejectedValueOnce(new EngineNotReadyError());
-      await expect(post()).rejects.toThrow(EngineNotReadyError);
-      expect(settle.mock.calls).toEqual([[]]);
+      for (const refused of [new EngineNotReadyError(), markNeverWritten(new Error('request-timeout'))]) {
+        settle.mockClear();
+        engine[method].mockRejectedValueOnce(refused);
+        await expect(post()).rejects.toBe(refused);
+        expect(settle.mock.calls).toEqual([[]]);
+      }
     });
 
     // The chat path gates first and validates afterwards, so a rewritten chat payload is always

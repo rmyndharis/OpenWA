@@ -12,6 +12,9 @@ import { MessageSendService } from './message-send.service';
 import { SEND_PACING_LIMITED, SendPacingService } from './send-pacing.service';
 import { computeSendPacingConfig } from './send-pacing.config';
 import { closeSessionWrites } from '../../common/utils/session-write-scope';
+import { markNeverWritten } from '../../common/errors/engine-not-sent.error';
+import { runClaimedSend } from './idempotency/run-idempotent-send';
+import type { SendIdempotencyService } from './idempotency/send-idempotency.service';
 
 const NOW = new Date('2026-06-01T12:00:00Z');
 const deferred = () => {
@@ -181,7 +184,14 @@ describe('MessageSendService preparation pacing', () => {
           engine.sendTextMessage.mockRejectedValueOnce(new EngineNotReadyError());
           await expect(text('too early')).rejects.toThrow(EngineNotReadyError);
         }
-        await expect(messages.countBy({ status: MessageStatus.FAILED })).resolves.toBe(3);
+        // To a group the account has left, which WhatsApp refuses before the message is written.
+        engine.sendTextMessage.mockRejectedValueOnce(markNeverWritten(new Error('forbidden')));
+        await expect(text('left')).rejects.toThrow('forbidden');
+        // Under an Idempotency-Key whose claim is not its own any more.
+        const store = { handOver: jest.fn().mockRejectedValue(new Error('claim taken over')), release: jest.fn() };
+        const claimed = runClaimedSend(store as unknown as SendIdempotencyService, 'claim', () => text('keyed'));
+        await expect(claimed).rejects.toThrow('claim taken over');
+        await expect(messages.countBy({ status: MessageStatus.FAILED })).resolves.toBe(5);
 
         engine.sendTextMessage.mockRejectedValueOnce(new Error('timeout'));
         await expect(text('perhaps')).rejects.toThrow('timeout');

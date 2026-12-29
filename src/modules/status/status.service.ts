@@ -9,7 +9,7 @@ import { HookManager, applySendingGate } from '../../core/hooks';
 import {
   SendPacingService,
   countsTowardSendBreaker,
-  sentNothing,
+  neverWentOut,
   type SettleAdmission,
 } from '../message/send-pacing.service';
 import { clientFacingSsrfError } from '../../common/media/client-facing-ssrf-error';
@@ -212,7 +212,7 @@ export class StatusService {
     try {
       return await this.pacing.handOver(sessionId, () => this.askEngine(sessionId, kind, post));
     } catch (error) {
-      if (sentNothing(error)) settle?.();
+      if (neverWentOut(error)) settle?.();
       throw error;
     }
   }

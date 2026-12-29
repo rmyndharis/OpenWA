@@ -1,7 +1,7 @@
 import { BadRequestException, HttpException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DataSource, Repository } from 'typeorm';
-import { markNothingSent } from '../../common/errors/engine-not-sent.error';
+import { markNeverWritten, markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { closeSessionWrites } from '../../common/utils/session-write-scope';
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { HookManager, type HookContext } from '../../core/hooks';
@@ -252,6 +252,7 @@ describe('MessageSendService.sendAlbum', () => {
     it.each([
       ['may have gone out', new Error('timeout'), true],
       ['proves not to have', markNothingSent(new HttpException('not connected', 409)), false],
+      ['was never written', markNeverWritten(new Error('forbidden')), false],
     ])('counts by its header, which %s', async (_label, error, isCounted) => {
       engine.sendAlbumMessage.mockRejectedValueOnce(error);
       await expectError(sender.sendAlbum('s1', album(2)));
@@ -273,6 +274,17 @@ describe('MessageSendService.sendAlbum', () => {
 
     describe('when the session is about to be deleted, and stays after all', () => {
       const almostDelete = () => closeSessionWrites(ds, 's1').release();
+
+      it('counts once the row of the first photo is being written, as the header is out', async () => {
+        const save = messages.save.bind(messages) as (...args: unknown[]) => Promise<unknown>;
+        jest.spyOn(messages, 'save').mockImplementationOnce((async (...args: unknown[]) => {
+          const saved = await save(...args);
+          almostDelete();
+          return saved;
+        }) as never);
+        await expectError(sender.sendAlbum('s1', album(2)));
+        await expect(counted()).resolves.toBe(true);
+      });
 
       it('counts once a photo goes out', async () => {
         beforeSent = index => Promise.resolve(index === 0 ? almostDelete() : undefined);
