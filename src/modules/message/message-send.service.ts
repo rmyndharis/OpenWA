@@ -344,10 +344,11 @@ export class MessageSendService {
     sessionId: string,
     initiatedDuringMessageSent: boolean,
     invoke: () => Promise<T>,
+    by?: 'album',
   ): Promise<T> {
     // Every sender reaches the engine here, so the minimum gap and a keyed send's claim record the hand-over at this
     // one point.
-    return this.pacing.handOver(sessionId, () => this.askEngine(sessionId, initiatedDuringMessageSent, invoke));
+    return this.pacing.handOver(sessionId, () => this.askEngine(sessionId, initiatedDuringMessageSent, invoke), by);
   }
 
   private async askEngine<T extends MessageResult | { albumId: string }>(
@@ -785,9 +786,10 @@ export class MessageSendService {
           throw error;
         }
         spend(index);
-        this.pacing.handOverPhoto(sessionId);
+        this.pacing.noteAlbumPhoto(sessionId);
       },
       tileSent: async (index, result) => {
+        this.pacing.noteAlbumPhoto(sessionId);
         if (releaseEcho) {
           this.hookManager?.markEchoOrigin?.(sessionId, result.id);
           releaseEcho();
@@ -801,8 +803,11 @@ export class MessageSendService {
     };
     try {
       const media = photos.map(photo => photo.media);
-      const { albumId } = await this.runEngineSend(sessionId, false, () =>
-        engine.sendAlbumMessage(chatId, media, progress),
+      const { albumId } = await this.runEngineSend(
+        sessionId,
+        false,
+        () => engine.sendAlbumMessage(chatId, media, progress),
+        'album',
       );
       return { albumId, messages };
     } catch (error) {

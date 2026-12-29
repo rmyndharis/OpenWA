@@ -1156,9 +1156,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       // Resolved per item, not once per batch: a session restart or reconnect registers a fresh
       // adapter, and a batch still holding the retired one would fail every remaining item.
       lifetime.assertCurrent();
-      if (typeof this.ownership?.owns === 'function' && !this.ownership.owns(batch.sessionId)) {
-        throw new EngineNotReadyError();
-      }
+      this.assertOwned(batch.sessionId);
       const engine = this.engines.get(batch.sessionId);
       if (!engine) throw new EngineNotReadyError();
 
@@ -1176,7 +1174,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         messageResult = await this.pacing.handOver(
           batch.sessionId,
           () => this.sendMessage(engine, chatId, msg.type, content, state.linkPreview),
-          true,
+          'batch',
         );
         if (state.initiatedDuringMessageSent && messageResult.id) {
           this.hookManager?.markEchoOrigin?.(batch.sessionId, messageResult.id);
@@ -1318,6 +1316,11 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     return true;
   }
 
+  /** Refuse to go on once another node has taken the session over. */
+  private assertOwned(sessionId: string): void {
+    if (typeof this.ownership?.owns === 'function' && !this.ownership.owns(sessionId)) throw new EngineNotReadyError();
+  }
+
   /**
    * Pass one item by the pacing governor. A batch runs in the background, so it waits out the session's minimum gap,
    * where a single send is refused: failing the item would lose its recipient. Undefined once the run was stopped
@@ -1340,6 +1343,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
           throw error;
         }
         lifetime.assertCurrent();
+        this.assertOwned(sessionId);
         continue;
       }
       try {

@@ -559,7 +559,8 @@ with a bulk item, a rewritten `chatId` is ignored: the product goes to the chat 
 > that has not opted in sees the hook fire exactly as before.
 >
 > A plugin's own send refused this way rejects with the refusal's text only, without its `code` or wait. With a
-> minimum gap set, the second of two sends a plugin makes back to back is refused. An
+> minimum gap set, the second of two sends a plugin makes back to back is refused, and so is a send made from inside a
+> `message:sending` handler, because the message it handles is still on its way: rewrite that message instead. An
 > ingress handler that lets the error through fails its delivery, which is retried and then dead-lettered like
 > any other (docs/25 §25.7): redrive it once the session accepts sends again.
 

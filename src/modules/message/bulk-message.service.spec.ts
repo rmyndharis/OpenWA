@@ -2370,7 +2370,7 @@ describe('BulkMessageService.processBatch', () => {
       expect(engine.sendTextMessage).toHaveBeenCalledTimes(2);
       expect(batch.progress).toMatchObject({ sent: 2, failed: 0 });
       // Through the governor, so the gap counts from each item's hand-over.
-      expect(pacing.handOver.mock.calls).toEqual(Array(2).fill(['s1', expect.any(Function), true]));
+      expect(pacing.handOver.mock.calls).toEqual(Array(2).fill(['s1', expect.any(Function), 'batch']));
     });
 
     it.each([
@@ -3299,50 +3299,58 @@ describe('BulkMessageService.createBatch base64 media cap', () => {
     expect(batch.results).toHaveLength(2);
   });
 
-  it('refuses message dispatch in processBatchMessage when session ownership was lost', async () => {
-    const engine = {
-      sendTextMessage: jest.fn().mockResolvedValue({ id: 'wa-owned', timestamp: 1 }),
-    };
-    engines.set('s1', engine as unknown as IWhatsAppEngine);
-    let owns = true;
-    const ownedHookManager = {
-      execute: jest.fn((_ev: string, data: unknown) => {
-        // Simulate lease loss occurring while the pre-send hook awaits.
-        owns = false;
-        return Promise.resolve({ continue: true, data });
-      }),
-    };
-    const svcWithOwnership = new BulkMessageService(
-      repo as never,
-      engines,
-      { saveOutgoingMessage: jest.fn() } as never,
-      ownedHookManager as never,
-      {
-        handOver: (_: string, send: () => unknown) => send(),
-        batchWaitMs: () => 0,
-        assertSendAllowed: jest.fn().mockResolvedValue(undefined),
-        assertOutsideQuietHours: jest.fn(),
-        recordSendFailure: jest.fn(),
-        recordSendSuccess: jest.fn(),
-      } as never,
-      { owns: jest.fn(() => owns) } as never,
-    );
+  it.each(['while the pre-send hook runs', 'while the batch waits for the minimum gap'])(
+    'refuses message dispatch in processBatchMessage when session ownership was lost %s',
+    async when => {
+      const waiting = when.includes('minimum gap');
+      const engine = {
+        sendTextMessage: jest.fn().mockResolvedValue({ id: 'wa-owned', timestamp: 1 }),
+      };
+      engines.set('s1', engine as unknown as IWhatsAppEngine);
+      let owns = true;
+      const ownedHookManager = {
+        execute: jest.fn((_ev: string, data: unknown) => {
+          // Simulate lease loss occurring while the pre-send hook awaits.
+          if (!waiting) owns = false;
+          return Promise.resolve({ continue: true, data });
+        }),
+      };
+      const svcWithOwnership = new BulkMessageService(
+        repo as never,
+        engines,
+        { saveOutgoingMessage: jest.fn() } as never,
+        ownedHookManager as never,
+        {
+          handOver: (_: string, send: () => unknown) => send(),
+          batchWaitMs: () => {
+            if (!waiting) return 0;
+            owns = false;
+            return 60 * 60_000;
+          },
+          assertSendAllowed: jest.fn().mockResolvedValue(undefined),
+          assertOutsideQuietHours: jest.fn(),
+          recordSendFailure: jest.fn(),
+          recordSendSuccess: jest.fn(),
+        } as never,
+        { owns: jest.fn(() => owns) } as never,
+      );
 
-    const dto = {
-      messages: [{ chatId: 'a@c.us', type: 'text' as const, content: { text: 'after lease loss' } }],
-      options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: true },
-    } as unknown as SendBulkMessageDto;
+      const dto = {
+        messages: [{ chatId: 'a@c.us', type: 'text' as const, content: { text: 'after lease loss' } }],
+        options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: true },
+      } as unknown as SendBulkMessageDto;
 
-    const batch = await svcWithOwnership.createBatch('s1', dto);
-    repo.findOne.mockResolvedValue(batch);
-    await (
-      svcWithOwnership as unknown as {
-        processBatch: (id: string, reserved: boolean, lifetime: SessionWriteScope) => Promise<void>;
-      }
-    ).processBatch(batch.id, false, captureSessionWrites(repo, batch.sessionId));
+      const batch = await svcWithOwnership.createBatch('s1', dto);
+      repo.findOne.mockResolvedValue(batch);
+      await (
+        svcWithOwnership as unknown as {
+          processBatch: (id: string, reserved: boolean, lifetime: SessionWriteScope) => Promise<void>;
+        }
+      ).processBatch(batch.id, false, captureSessionWrites(repo, batch.sessionId));
 
-    expect(engine.sendTextMessage).not.toHaveBeenCalled();
-  });
+      expect(engine.sendTextMessage).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('BulkMessageService normalized message_batch_results storage', () => {

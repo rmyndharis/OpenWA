@@ -192,15 +192,25 @@ describe('MessageSendService.sendAlbum', () => {
 
   it('is one send to the minimum gap, which counts from its last photo, also when that one fails', async () => {
     pacingConfig.minGapMs = 4_000;
-    beforeSent = () => {
-      jest.setSystemTime(Date.now() + 1_000);
-      return Promise.resolve();
+    const refused: string[] = [];
+    // Each photo takes longer than the gap, and another send is tried while it uploads.
+    beforeSent = async () => {
+      jest.setSystemTime(Date.now() + 5_000);
+      const error = await expectError(pacing.assertSendAllowed('s1', 'other@c.us'));
+      refused.push((error.getResponse() as { reason: string }).reason);
     };
     await sender.sendAlbum('s1', album(3));
-    expect(pacing.minGapWaitMs('s1')).toBe(3_000);
+    expect(refused).toEqual(['min_gap', 'min_gap', 'min_gap']);
+    expect(pacing.minGapWaitMs('s1')).toBe(4_000);
 
-    jest.setSystemTime(Date.now() + 3_000);
-    failAt = 1;
+    // It waits for the gap itself, as any send does.
+    const early = await expectError(sender.sendAlbum('s1', album(2)));
+    expect((early.getResponse() as { reason: string }).reason).toBe('min_gap');
+    expect(engine.sendAlbumMessage).toHaveBeenCalledTimes(1);
+
+    // The header is out before the first photo fails, whatever that failure proves about the photo.
+    jest.setSystemTime(Date.now() + 4_000);
+    failAt = 0;
     failure = markNothingSent(new HttpException('the photo cannot be read', 400));
     await expectError(sender.sendAlbum('s1', album(2)));
     expect(pacing.minGapWaitMs('s1')).toBe(4_000);

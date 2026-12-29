@@ -433,9 +433,9 @@ describe('SendPacingService', () => {
     it('stops waiting for a send that never reaches the engine', async () => {
       const { service } = build({ enabled: false, minGapMs: 5_000 });
       await service.assertSendAllowed('s1');
-      at(59_999);
+      at(5 * 60_000 - 1);
       await expectPacingRefusal(service.assertSendAllowed('s1'));
-      at(60_000);
+      at(5 * 60_000);
       await send(service);
     });
 
@@ -517,7 +517,7 @@ describe('SendPacingService', () => {
 
     const batchItem = async (service: Service) => {
       await service.assertSendAllowed('s1');
-      await service.handOver('s1', () => Promise.resolve(), true);
+      await service.handOver('s1', () => Promise.resolve(), 'batch');
     };
 
     it('gives a send that was refused its turn between the items of a batch', async () => {
@@ -529,7 +529,7 @@ describe('SendPacingService', () => {
       expect((await expectPacingRefusal(service.assertSendAllowed('s1'))).retryAfterSeconds).toBe(3);
       // The caller is back within three seconds and a little more, so the batch leaves it the turn.
       at(5_000);
-      expect(service.batchWaitMs('s1')).toBe(1_500);
+      expect(service.batchWaitMs('s1')).toBe(2_000);
       at(5_600);
       await send(service);
 
@@ -540,10 +540,13 @@ describe('SendPacingService', () => {
       expect(service.batchWaitMs('s1')).toBe(0);
       await batchItem(service);
 
-      // One that does not come back holds the batch up no longer than that.
+      // One that does not come back holds the batch up no longer than that, and the gap that counts is the current one.
       at(11_000);
       await expectPacingRefusal(service.assertSendAllowed('s1'));
-      at(17_000);
+      expect(service.batchWaitMs('s1')).toBe(6_600);
+      notifySessionQuietHoursChanged('s1', { minGapMs: 1_000 });
+      expect(service.batchWaitMs('s1')).toBe(2_600);
+      notifySessionQuietHoursChanged('s1', { minGapMs: 0 });
       expect(service.batchWaitMs('s1')).toBe(0);
     });
 
@@ -555,6 +558,7 @@ describe('SendPacingService', () => {
       await send(service);
       at(1_000);
       await batchItem(service);
+      // Nobody was refused since.
       expect(service.batchWaitMs('s1')).toBe(500);
     });
 
@@ -566,22 +570,31 @@ describe('SendPacingService', () => {
       expect((await expectPacingRefusal(service.assertSendAllowed('s1'))).retryAfterSeconds).toBe(4);
     });
 
-    it('counts an album as one send, from its last photo', async () => {
+    it('counts an album as one send, which keeps the others out until its last photo', async () => {
       const { service } = build({ enabled: false, minGapMs: 5_000 });
       await service.assertSendAllowed('s1', 'a@c.us');
       await service.assertSendAllowed('s1', 'a@c.us', { sameSend: true });
       await service.assertSendAllowed('s1', 'a@c.us', { sameSend: true });
       const tooLate = new HttpException('the third photo is no image', 400);
-      const album = service.handOver('s1', () => {
-        at(1_000);
-        service.handOverPhoto('s1');
-        at(3_000);
-        service.handOverPhoto('s1');
-        return Promise.reject(tooLate);
-      });
-      // Its header and two photos went out, whatever the failure of the third one proves.
+      const album = service.handOver(
+        's1',
+        async () => {
+          for (const photo of [1, 2, 3]) {
+            // Four minutes each: longer than the gap, and all three longer than one send may stay on its way.
+            at(photo * 240_000 - 1);
+            await expectPacingRefusal(service.assertSendAllowed('s1', 'b@c.us'));
+            at(photo * 240_000);
+            service.noteAlbumPhoto('s1');
+          }
+          throw tooLate;
+        },
+        'album',
+      );
+      // Its header and photos went out, whatever the last failure proves.
       await expect(album).rejects.toBe(tooLate);
       expect(service.minGapWaitMs('s1')).toBe(5_000);
+      at(3 * 240_000 + 5_000);
+      await send(service);
     });
 
     it("follows the session's own gap, which 0 or false turns off", async () => {

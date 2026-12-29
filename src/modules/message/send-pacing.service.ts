@@ -181,21 +181,20 @@ export type SettleAdmission = (mayHaveSent?: boolean) => void;
 interface SendGap {
   /** The last hand-over to the engine, and whether a bulk batch made it. */
   last?: { at: number; batch: boolean };
-  /** The send that passed and is on its way to the engine. It keeps the others out. */
+  /**
+   * The send that passed and is on its way to the engine, bounded by UNSETTLED_ADMISSION_MAX_MS like an admission. It
+   * keeps the others out. An album stays on its way until its last photo went out.
+   */
   onItsWay?: { at: number };
-  /** The last send refused for the gap, and the time within which its caller is to try again. */
-  refused?: { at: number; backWithin: number };
+  /** Whether a send was refused for the gap since the last one passed. */
+  refused?: boolean;
 }
 
 /**
- * Safety bound on a send that passed the minimum gap and never reaches the engine. Longer than its plugin hooks and
- * its typing pause take, so it only matters if a caller loses track of one, which then refuses the session's sends
- * for this long.
+ * How long after the gap a bulk batch leaves its turn to a send that was refused: `retryAfterSeconds` is rounded up to
+ * a second, and the caller needs a moment to come back.
  */
-const GAP_HOLD_MAX_MS = 60_000;
-
-/** How much later than `retryAfterSeconds` a refused send may come back and still find its turn kept by a batch. */
-const RETRY_GRACE_MS = 1_000;
+const TURN_LEFT_MS = 2_000;
 
 /** How much of `ms` is left since `start`. None once the clock stepped back, which says nothing about the time passed. */
 const leftSince = (start: { at: number } | undefined, ms: number): number => {
@@ -908,28 +907,27 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     const gap = this.gaps.get(sessionId);
     if (!gapMs || !gap) return 0;
     // The gap counts from the hand-over of the send on its way, which is still to come.
-    if (leftSince(gap.onItsWay, GAP_HOLD_MAX_MS) > 0) return gapMs;
+    if (leftSince(gap.onItsWay, UNSETTLED_ADMISSION_MAX_MS) > 0) return gapMs;
     return leftSince(gap.last, gapMs);
   }
 
   /**
    * How long a bulk batch, which waits instead of being refused, has to wait for its next item. After an item of a batch
-   * a send that was refused meanwhile goes first, if it comes back in time: a batch that took every turn would keep the
-   * replies of the session out until its end.
+   * a send that was refused meanwhile goes first: a batch that took every turn would keep the replies of the session out
+   * until its end.
    */
   batchWaitMs(sessionId: string): number {
-    const wait = this.minGapWaitMs(sessionId);
+    const gapMs = this.minGapMs(sessionId);
     const gap = this.gaps.get(sessionId);
-    return gap?.last?.batch && gap.refused ? Math.max(wait, leftSince(gap.refused, gap.refused.backWithin)) : wait;
+    return this.minGapWaitMs(sessionId, gapMs && gap?.last?.batch && gap.refused ? gapMs + TURN_LEFT_MS : gapMs);
   }
 
   /** Refuse a send that comes sooner after the session's last one than its minimum gap. */
   private assertMinGap(sessionId: string, gapMs: number): void {
     const wait = this.minGapWaitMs(sessionId, gapMs);
     if (wait === 0) return;
-    const seconds = Math.ceil(wait / 1000);
-    this.gaps.get(sessionId)!.refused = { at: Date.now(), backWithin: seconds * 1000 + RETRY_GRACE_MS };
-    this.refuse('min_gap', sessionId, seconds, {
+    this.gaps.get(sessionId)!.refused = true;
+    this.refuse('min_gap', sessionId, Math.ceil(wait / 1000), {
       reason: `Sends of this session must be at least ${gapMs} ms apart`,
     });
   }
@@ -941,7 +939,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     const gap = this.gaps.get(sessionId) ?? {};
     const passed = { at: Date.now() };
     gap.onItsWay = passed;
-    gap.refused = undefined;
+    gap.refused = false;
     this.gaps.set(sessionId, gap);
     return (mayHaveSent = false) => {
       if (mayHaveSent || gap.onItsWay !== passed) return;
@@ -955,26 +953,34 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
    * admission: a plugin's hook and the typing pause come in between and would bring two messages closer together. A
    * failure that proves nothing went out leaves the gap counting from the send before. Noted without a gap as well, so
    * one that is set later applies to the next send.
+   *
+   * Whichever send is handed over ends the wait for the one on its way, so none its caller lost track of can keep the
+   * session silent. A send let through before the gap was set can end that of the first one after it, once.
    */
-  async handOver<T>(sessionId: string, send: () => Promise<T>, batch = false): Promise<T> {
+  async handOver<T>(sessionId: string, send: () => Promise<T>, by?: 'batch' | 'album'): Promise<T> {
     const gap = this.gaps.get(sessionId) ?? {};
     this.gaps.set(sessionId, gap);
     const before = gap.last;
-    const handOver = { at: Date.now(), batch };
+    const handOver = { at: Date.now(), batch: by === 'batch' };
     gap.last = handOver;
-    gap.onItsWay = undefined;
+    const { onItsWay } = gap;
+    if (by !== 'album') gap.onItsWay = undefined;
     try {
       return await send();
     } catch (error) {
       if (gap.last === handOver && sentNothing(error)) gap.last = before;
       throw error;
+    } finally {
+      if (gap.onItsWay === onItsWay) gap.onItsWay = undefined;
     }
   }
 
-  /** Another photo of an album goes to the engine: the album is one send, and the gap counts from its last photo. */
-  handOverPhoto(sessionId: string): void {
+  /** A photo of an album is about to go out or did. The album is one send, and the gap counts from its last photo. */
+  noteAlbumPhoto(sessionId: string): void {
     const gap = this.gaps.get(sessionId);
-    if (gap?.last) gap.last = { at: Date.now(), batch: false };
+    if (!gap?.last) return;
+    gap.last = { at: Date.now(), batch: false };
+    if (gap.onItsWay) gap.onItsWay.at = Date.now();
   }
 
   /** Keep a session's stored `config.minGapMs` beside its quiet hours. */
