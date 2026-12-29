@@ -4,7 +4,7 @@ import { EngineRegistry } from '../../engine/engine-registry.service';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
+import { markNeverWritten, markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
 import { SSRF_BLOCKED_CLIENT_MESSAGE, SsrfBlockedError } from '../../common/security/ssrf-guard';
 import { LoggerService } from '../../common/services/logger.service';
 import type { SendPacingService } from '../message/send-pacing.service';
@@ -280,6 +280,16 @@ describe('CatalogService', () => {
       await expect(svc.sendProduct('s1', '628123@c.us', 'prod-1')).rejects.toBeDefined();
       // Held otherwise for a window from the engine's answer, while the own-send echo may still land.
       expect(release.mock.calls).toEqual([[!released]]);
+    });
+
+    it('frees its place in the hour when the message was never written, and keeps its admission', async () => {
+      const release = jest.fn();
+      const pacing = { assertSendAllowed: jest.fn().mockResolvedValue(release) };
+      const sendProduct = jest.fn().mockRejectedValue(markNeverWritten(new Error('forbidden')));
+      const { svc } = makeService({ sendProduct }, pacing, passThroughHooks());
+
+      await expect(svc.sendProduct('s1', '120363000000000000@g.us', 'prod-1')).rejects.toThrow('forbidden');
+      expect(release.mock.calls).toEqual([[true], []]);
     });
 
     // No row exists until the own-send echo, after the engine call, which a catalog query and an image

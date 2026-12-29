@@ -28,7 +28,7 @@ export class CreateSessionDto {
 
   @ApiPropertyOptional({
     description:
-      'Session configuration. Only six keys are read: autoRejectCalls (boolean, default false, ' +
+      'Session configuration. Only seven keys are read: autoRejectCalls (boolean, default false, ' +
       'Baileys engine only) rejects incoming calls as soon as they ring, and the call.received event is still emitted ' +
       'first; maxReconnectAttempts (0-20, default unlimited) caps consecutive reconnects (the count ' +
       'restarts once the session has stayed READY for 5 minutes); ' +
@@ -37,13 +37,14 @@ export class CreateSessionDto {
       'fixed backoff and no cap); linkPreview (boolean, default unset) is the link preview of a ' +
       'send-text or send-template that sets neither linkPreview nor customLinkPreview; quietHours ' +
       '(false, or { start, end, timeZone? } in whole hours 0-23 with start != end and an IANA zone) is the ' +
-      "session's own quiet hours, overriding SEND_QUIET_HOURS; and minGapMs (0-3600000 ms, 0 or false for none) is " +
-      'the minimum gap between two sends of the session, overriding SEND_PACING_MIN_GAP_MS. Anything else is ' +
-      'stored but ignored, up to ' +
+      "session's own quiet hours, overriding SEND_QUIET_HOURS; minGapMs (0-3600000 ms, 0 or false for none) is " +
+      'the minimum gap between two sends of the session, overriding SEND_PACING_MIN_GAP_MS; and maxPerHour (0-10000, ' +
+      '0 or false for none) is the most sends of the session in any 60 minutes, overriding SEND_PACING_MAX_PER_HOUR. ' +
+      'Anything else is stored but ignored, up to ' +
       `${MAX_SESSION_CONFIG_BYTES} bytes for the whole object serialised as JSON (a larger one is refused with 400). ` +
-      'All six can be changed later with PATCH /api/sessions/{sessionId}/config ' +
-      'without a restart: autoRejectCalls applies from the next incoming call, linkPreview, quietHours and minGapMs ' +
-      'from the next send, the two reconnect settings from the next session start.',
+      'All seven can be changed later with PATCH /api/sessions/{sessionId}/config ' +
+      'without a restart: autoRejectCalls applies from the next incoming call, linkPreview, quietHours, minGapMs and ' +
+      'maxPerHour from the next send, the two reconnect settings from the next session start.',
     example: { autoRejectCalls: false, maxReconnectAttempts: 5, reconnectBaseDelay: 5000 },
   })
   @Transform(({ value }) => normaliseSessionConfig(value))

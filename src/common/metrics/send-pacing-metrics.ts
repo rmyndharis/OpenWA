@@ -6,7 +6,8 @@
  * series. Kept in process rather than derived from a table because no row is written for a send that
  * never happened, and because a retention prune would read as a counter reset.
  */
-export type SendPacingRefusalReason = 'daily_cap' | 'cold_daily_cap' | 'breaker_open' | 'quiet_hours' | 'min_gap';
+export type SendPacingRefusalReason =
+  'daily_cap' | 'cold_daily_cap' | 'breaker_open' | 'quiet_hours' | 'min_gap' | 'hourly_cap';
 
 const refusals = new Map<SendPacingRefusalReason, number>();
 

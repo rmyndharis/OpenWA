@@ -67,15 +67,16 @@ class ResourcesTest extends TestCase
         $this->assertSame('http://localhost:2785/api/sessions/s1/start?relink=false', $backend->lastCall()['url']);
     }
 
-    /** 0 turns the gap off and null follows the server again, so neither may be lost on the way out or back. */
-    public function testUpdateConfigSendsAndReadsMinGapMs(): void
+    /** 0 turns the limit off and null follows the server again, so neither may be lost on the way out or back. */
+    public function testUpdateConfigSendsAndReadsThePacingLimits(): void
     {
-        foreach ([3000, 0, null] as $gap) {
+        foreach ([3000, 0, null] as $value) {
+            $limits = ['minGapMs' => $value, 'maxPerHour' => $value];
             $backend = new MockBackend();
-            $backend->on(200, ['minGapMs' => $gap]);
-            $config = $backend->makeClient()->sessions->updateConfig('s1', ['minGapMs' => $gap]);
-            $this->assertSame(['minGapMs' => $gap], $backend->lastCall()['body']);
-            $this->assertSame(['minGapMs' => $gap], $config);
+            $backend->on(200, $limits);
+            $config = $backend->makeClient()->sessions->updateConfig('s1', $limits);
+            $this->assertSame($limits, $backend->lastCall()['body']);
+            $this->assertSame($limits, $config);
         }
     }
 

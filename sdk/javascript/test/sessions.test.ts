@@ -54,12 +54,14 @@ describe('SessionsResource — exact paths', () => {
     expect(t.lastCall!.url).toBe('http://x/api/sessions/s1/start?relink=false');
   });
 
-  // 0 turns the gap off and null follows the server again, so neither may be lost on the way out or back.
-  it.each([3000, 0, null])('updateConfig sends minGapMs %s and reads it back', async minGapMs => {
-    const t = new MockTransport().on('PATCH', /\/sessions\/s1\/config$/, { body: { minGapMs } });
-    const config = await client(t).sessions.updateConfig('s1', { minGapMs });
-    expect(t.lastCall!.body).toEqual({ minGapMs });
-    expect(config.minGapMs).toBe(minGapMs);
+  // 0 turns the limit off and null follows the server again, so neither may be lost on the way out or back.
+  describe.each(['minGapMs', 'maxPerHour'] as const)('updateConfig sends %s', key => {
+    it.each([3000, 0, null])('%s and reads it back', async value => {
+      const t = new MockTransport().on('PATCH', /\/sessions\/s1\/config$/, { body: { [key]: value } });
+      const config = await client(t).sessions.updateConfig('s1', { [key]: value });
+      expect(t.lastCall!.body).toEqual({ [key]: value });
+      expect(config[key]).toBe(value);
+    });
   });
 
   it('getQrCode / requestPairingCode / stats', async () => {

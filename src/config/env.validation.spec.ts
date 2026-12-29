@@ -18,14 +18,17 @@ describe('validateEnv', () => {
     );
   });
 
-  it('refuses a malformed SEND_PACING_MIN_GAP_MS rather than sending with no gap', () => {
-    for (const ok of ['3000', '0', 'off', '']) {
-      expect(() => validateEnv({ SEND_PACING_MIN_GAP_MS: ok })).not.toThrow();
-    }
-    for (const bad of ['3s', '3000-15000', '3600001']) {
-      expect(() => validateEnv({ SEND_PACING_MIN_GAP_MS: bad })).toThrow(/SEND_PACING_MIN_GAP_MS must be/);
-    }
-  });
+  it.each(['SEND_PACING_MIN_GAP_MS', 'SEND_PACING_MAX_PER_HOUR'])(
+    'refuses a malformed %s rather than sending without that limit',
+    key => {
+      for (const ok of ['3000', '0', 'off', '']) {
+        expect(() => validateEnv({ [key]: ok })).not.toThrow();
+      }
+      for (const bad of ['3s', '3000-15000', '3600001']) {
+        expect(() => validateEnv({ [key]: bad })).toThrow(new RegExp(`${key} must be`));
+      }
+    },
+  );
 
   it('rejects a DATABASE_TYPE typo instead of silently falling back to SQLite', () => {
     expect(() => validateEnv({ DATABASE_TYPE: 'postgre' })).toThrow(/DATABASE_TYPE/);

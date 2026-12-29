@@ -136,10 +136,11 @@ counting into it. Clearing or deleting a chat removes its stored rows, so that c
 stop counting toward either cap, and the next send to it counts as a new conversation.
 
 Also opt-in, with `SEND_PACING_ENABLED` on or off: `SEND_PACING_MIN_GAP_MS`, or a session's own
-`config.minGapMs`, sets the least time between two sends of a session. A send that comes sooner is
-refused, and a bulk batch waits.
+`config.minGapMs`, sets the least time between two sends of a session, and `SEND_PACING_MAX_PER_HOUR`,
+or its `config.maxPerHour`, the most sends in any 60 minutes. A send that comes sooner, or is one too
+many, is refused, and a bulk batch waits.
 
-Still not implemented: there are no per-minute or per-hour caps and no media-specific delay. With
+Still not implemented: there is no per-minute cap and no media-specific delay. With
 pacing off — the default — the guidelines below are operator discipline, not something the gateway
 enforces.
 
@@ -557,10 +558,11 @@ The gateway enforces HTTP request throttling (`@nestjs/throttler`, registered gl
 | `SIMULATE_TYPING` / `SIMULATE_TYPING_MAX_MS`          | on / 5000 ms               | Typing pause, text sends only (`send-text` / `send-template`) |
 
 These bound API traffic and bulk pacing — they are **not** per-session WhatsApp send caps. The
-gateway counts no messages per minute or hour, and counts per UTC day only when
-`SEND_PACING_ENABLED=true`, which is off by default; with it off, staying inside WhatsApp's
-undocumented limits remains entirely the operator's responsibility. The thresholds below are targets
-for operator-side monitoring, not values the gateway enforces.
+gateway counts no messages per minute, per hour only when `SEND_PACING_MAX_PER_HOUR` or a session's
+`config.maxPerHour` sets a cap, and per UTC day only when `SEND_PACING_ENABLED=true`. Both are off by
+default; without them, staying inside WhatsApp's undocumented limits remains entirely the operator's
+responsibility. The thresholds below are targets for operator-side monitoring, not values the
+gateway enforces.
 
 **Monitoring Metrics:**
 

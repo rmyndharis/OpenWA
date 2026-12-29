@@ -1327,7 +1327,7 @@ export class MessageController {
     @Body() dto: SendBulkMessageDto,
   ): Promise<BulkMessageResponseDto> {
     const batch = await this.bulkMessageService.createBatch(sessionId, dto);
-    const estimatedTime = new Date(Date.now() + batch.messages.length * this.bulkMessageService.itemInterval(batch));
+    const estimatedTime = new Date(Date.now() + this.bulkMessageService.leastDurationMs(batch));
 
     return {
       batchId: batch.batchId,

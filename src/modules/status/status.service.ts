@@ -6,7 +6,12 @@ import { StorageService, isMissingObjectError } from '../../common/storage/stora
 import type { Status, StatusResult, StatusPostOptions } from '../../engine/interfaces/whatsapp-engine.interface';
 import { assertBase64WithinMediaCap, resolveMediaBody, stripBase64DataUri } from '../message/media-cap.util';
 import { HookManager, applySendingGate } from '../../core/hooks';
-import { SendPacingService, countsTowardSendBreaker, type SettleAdmission } from '../message/send-pacing.service';
+import {
+  SendPacingService,
+  countsTowardSendBreaker,
+  neverWentOut,
+  type SettleAdmission,
+} from '../message/send-pacing.service';
 import { clientFacingSsrfError } from '../../common/media/client-facing-ssrf-error';
 import { isMediaUrl } from '../../common/media/media-url';
 import { createLogger } from '../../common/services/logger.service';
@@ -55,6 +60,12 @@ function hasBase64Bytes(data: string): boolean {
   return false;
 }
 
+/** What the gate let through, and the settle of its pacing admission. */
+interface GatedPost<T> {
+  gated: T;
+  settle?: SettleAdmission;
+}
+
 @Injectable()
 export class StatusService {
   private readonly logger = createLogger('StatusService');
@@ -83,7 +94,7 @@ export class StatusService {
     type: string,
     input: T,
     guard: (gated: T) => T = gated => gated,
-  ): Promise<T> {
+  ): Promise<GatedPost<T>> {
     // Pacing first, for the same reason as the chat path: a post the policy forbids is never offered
     // to plugins. A status post is published to the account's contacts, so it counts as outbound
     // traffic even though it addresses no single chat. Any pre-handover failure (including transient
@@ -91,7 +102,8 @@ export class StatusService {
     let settle: SettleAdmission | undefined;
     try {
       settle = await this.pacing.assertSendAllowed(sessionId);
-      return guard(await applySendingGate(this.hookManager, sessionId, type, input, 'StatusService'));
+      const gated = guard(await applySendingGate(this.hookManager, sessionId, type, input, 'StatusService'));
+      return { gated, settle };
     } catch (error) {
       settle?.();
       throw markNothingSent(error);
@@ -103,7 +115,7 @@ export class StatusService {
     sessionId: string,
     type: string,
     input: { media: { mimetype: string; data: string }; options: StatusPostOptions },
-  ): Promise<typeof input> {
+  ): Promise<GatedPost<typeof input>> {
     return this.gate(sessionId, type, input, gated => ({ ...gated, media: this.guardGatedMedia(gated.media) }));
   }
 
@@ -191,8 +203,18 @@ export class StatusService {
    * be SSRF-blocked): those say nothing about the account's standing. See countsTowardSendBreaker.
    * A media URL the SSRF guard refused leaves as the caller's 400, not as the guard's own error.
    */
-  private recordedPost(sessionId: string, kind: string, post: () => Promise<StatusResult>): Promise<StatusResult> {
-    return this.pacing.handOver(sessionId, () => this.askEngine(sessionId, kind, post));
+  private async recordedPost(
+    sessionId: string,
+    kind: string,
+    settle: SettleAdmission | undefined,
+    post: () => Promise<StatusResult>,
+  ): Promise<StatusResult> {
+    try {
+      return await this.pacing.handOver(sessionId, () => this.askEngine(sessionId, kind, post));
+    } catch (error) {
+      if (neverWentOut(error)) settle?.();
+      throw error;
+    }
   }
 
   private async askEngine(sessionId: string, kind: string, post: () => Promise<StatusResult>): Promise<StatusResult> {
@@ -222,8 +244,8 @@ export class StatusService {
       sessionId,
       () => new NotFoundException(`Session ${sessionId} not found or not connected`),
     );
-    const gated = await this.gate(sessionId, 'status-text', { text, options });
-    return this.recordedPost(sessionId, 'text', () => engine.postTextStatus(gated.text, gated.options));
+    const { gated, settle } = await this.gate(sessionId, 'status-text', { text, options });
+    return this.recordedPost(sessionId, 'text', settle, () => engine.postTextStatus(gated.text, gated.options));
   }
 
   async postImageStatus(
@@ -236,8 +258,8 @@ export class StatusService {
       sessionId,
       () => new NotFoundException(`Session ${sessionId} not found or not connected`),
     );
-    const gated = await this.gateMedia(sessionId, 'status-image', { media: payload, options });
-    return this.recordedPost(sessionId, 'image', () => engine.postImageStatus(gated.media, gated.options));
+    const { gated, settle } = await this.gateMedia(sessionId, 'status-image', { media: payload, options });
+    return this.recordedPost(sessionId, 'image', settle, () => engine.postImageStatus(gated.media, gated.options));
   }
 
   async postVideoStatus(
@@ -250,8 +272,8 @@ export class StatusService {
       sessionId,
       () => new NotFoundException(`Session ${sessionId} not found or not connected`),
     );
-    const gated = await this.gateMedia(sessionId, 'status-video', { media: payload, options });
-    return this.recordedPost(sessionId, 'video', () => engine.postVideoStatus(gated.media, gated.options));
+    const { gated, settle } = await this.gateMedia(sessionId, 'status-video', { media: payload, options });
+    return this.recordedPost(sessionId, 'video', settle, () => engine.postVideoStatus(gated.media, gated.options));
   }
 
   /**
@@ -274,8 +296,8 @@ export class StatusService {
       sessionId,
       () => new NotFoundException(`Session ${sessionId} not found or not connected`),
     );
-    const gated = await this.gateMedia(sessionId, 'status-voice', { media: payload, options });
-    return this.recordedPost(sessionId, 'voice', () => engine.postVoiceStatus(gated.media, gated.options));
+    const { gated, settle } = await this.gateMedia(sessionId, 'status-voice', { media: payload, options });
+    return this.recordedPost(sessionId, 'voice', settle, () => engine.postVoiceStatus(gated.media, gated.options));
   }
 
   async deleteStatus(sessionId: string, statusId: string): Promise<void> {

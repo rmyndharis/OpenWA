@@ -249,6 +249,11 @@ export interface SessionConfig {
    * `SEND_PACING_MIN_GAP_MS` sets one, or `null` when it follows `SEND_PACING_MIN_GAP_MS`.
    */
   minGapMs: number | null;
+  /**
+   * This session's own hourly cap, the most sends in any 60 minutes: `0` for none even when
+   * `SEND_PACING_MAX_PER_HOUR` sets one, or `null` when it follows `SEND_PACING_MAX_PER_HOUR`.
+   */
+  maxPerHour: number | null;
 }
 
 /**
@@ -284,6 +289,11 @@ export interface UpdateSessionConfigRequest {
    * refused with `429 SEND_PACING_LIMITED`. `0` opts out of `SEND_PACING_MIN_GAP_MS`, `null` follows it again.
    */
   minGapMs?: number | null;
+  /**
+   * The most sends of this session in any 60 minutes, a whole number up to 10000. One more is refused with
+   * `429 SEND_PACING_LIMITED`. `0` opts out of `SEND_PACING_MAX_PER_HOUR`, `null` follows it again.
+   */
+  maxPerHour?: number | null;
 }
 
 /** Masked per-session proxy configuration — credentials are never returned. */

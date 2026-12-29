@@ -2,7 +2,7 @@ package com.rmyndharis.openwa.model;
 
 /**
  * Partial update of a session's configuration — no re-link and no QR scan. {@code autoRejectCalls},
- * {@code linkPreview}, {@code quietHours} and {@code minGapMs} apply immediately;
+ * {@code linkPreview}, {@code quietHours}, {@code minGapMs} and {@code maxPerHour} apply immediately;
  * {@code maxReconnectAttempts} and {@code reconnectBaseDelay} apply on the next start.
  *
  * <p>The route needs THREE states per field, not two: an absent key leaves the value unchanged, a key
@@ -27,9 +27,11 @@ public record UpdateSessionConfigRequest(
         boolean disableQuietHours,
         boolean clearQuietHours,
         Integer minGapMs,
-        boolean clearMinGapMs) {
+        boolean clearMinGapMs,
+        Integer maxPerHour,
+        boolean clearMaxPerHour) {
 
-    /** Back-compatible constructor without {@code minGapMs} or {@code clearMinGapMs}. */
+    /** Back-compatible constructor without the fields of {@code minGapMs} and {@code maxPerHour}. */
     public UpdateSessionConfigRequest(
             Boolean autoRejectCalls,
             Integer maxReconnectAttempts,
@@ -54,6 +56,8 @@ public record UpdateSessionConfigRequest(
                 quietHours,
                 disableQuietHours,
                 clearQuietHours,
+                null,
+                false,
                 null,
                 false);
     }
@@ -122,6 +126,8 @@ public record UpdateSessionConfigRequest(
         private boolean clearQuietHours;
         private Integer minGapMs;
         private boolean clearMinGapMs;
+        private Integer maxPerHour;
+        private boolean clearMaxPerHour;
 
         /**
          * Auto-reject incoming calls. Baileys only: whatsapp-web.js stores the flag but cannot reject a
@@ -211,6 +217,22 @@ public record UpdateSessionConfigRequest(
             return this;
         }
 
+        /**
+         * The most sends of this session in any 60 minutes, up to 10000: one more is refused with
+         * {@code 429 SEND_PACING_LIMITED}. 0 means no cap for this session, even when
+         * {@code SEND_PACING_MAX_PER_HOUR} sets one.
+         */
+        public Builder maxPerHour(Integer v) {
+            this.maxPerHour = v;
+            return this;
+        }
+
+        /** Send an explicit null for maxPerHour, so the session follows {@code SEND_PACING_MAX_PER_HOUR} again. */
+        public Builder clearMaxPerHour() {
+            this.clearMaxPerHour = true;
+            return this;
+        }
+
         public UpdateSessionConfigRequest build() {
             return new UpdateSessionConfigRequest(
                     autoRejectCalls,
@@ -225,7 +247,9 @@ public record UpdateSessionConfigRequest(
                     disableQuietHours,
                     clearQuietHours,
                     minGapMs,
-                    clearMinGapMs);
+                    clearMinGapMs,
+                    maxPerHour,
+                    clearMaxPerHour);
         }
     }
 }
