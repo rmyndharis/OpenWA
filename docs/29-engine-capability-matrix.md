@@ -1401,9 +1401,9 @@ adapter boundary — none silently stubs.
   library votes in one-to-one chats and groups only, and a poll in a channel, a status or a broadcast list answers
   `501`; one received from the broadcast list of a contact is voted on in the chat with that contact. More options than
   the poll lets a voter select answer `400`, where the library would send them all. The options are those the poll was
-  posted with: one a member added later, or an edit of the poll brought, is not known to the gateway, so a vote for it
-  answers `400` too. On both engines a vote in a chat or a group on a poll that has ended answers `400`: WhatsApp Web
-  sends none, and the Baileys library would.
+  posted with: one a member added later is not known to the gateway, so a vote for it answers `400` too, and one an edit
+  of the poll removed still is, so a vote for it goes out and counts for nothing. On both engines a vote in a chat or a
+  group on a poll that has ended answers `400`: WhatsApp Web sends none, and the Baileys library would.
 - **`muteChat` addressing.** whatsapp-web.js resolves the chat before writing and answers `400` for a
   chatId it cannot resolve. Baileys keys the app-state patch to the id the session holds the chat under
   (the LID of a LID-migrated contact) and answers `200` for a chat it has never seen. A phone-number
