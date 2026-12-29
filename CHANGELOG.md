@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: a vote in a chat or a group on a poll that has ended answers `400`. WhatsApp Web sends no such vote.
 - Baileys: `unreadCount` of a chat is the number of messages received since the chat was last read or cleared, here or on
   the phone. It was that of the last batch, `1` as a rule, and a read on the phone left it.
+- Java SDK: the generated records `OpenApiSchemas.UpdateSessionConfigDto` and `SessionConfigResponseDto` take two more
+  constructor arguments, `minGapMs` and `maxPerHour`. `SessionConfig` and `UpdateSessionConfigRequest` keep theirs.
 
 ### Fixed
 
