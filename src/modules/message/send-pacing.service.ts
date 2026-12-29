@@ -179,10 +179,12 @@ export type SettleAdmission = (mayHaveSent?: boolean) => void;
 
 /** What the minimum gap knows of a session's sends. In memory: a restart only lets the next send through. */
 interface SendGap {
-  /** The last hand-over to the engine. */
-  last?: { at: number };
+  /** The last hand-over to the engine, and whether a bulk batch made it. */
+  last?: { at: number; batch: boolean };
   /** The send that passed and is on its way to the engine. It keeps the others out. */
   onItsWay?: { at: number };
+  /** The last send refused for the gap, and the time within which its caller is to try again. */
+  refused?: { at: number; backWithin: number };
 }
 
 /**
@@ -191,6 +193,9 @@ interface SendGap {
  * for this long.
  */
 const GAP_HOLD_MAX_MS = 60_000;
+
+/** How much later than `retryAfterSeconds` a refused send may come back and still find its turn kept by a batch. */
+const RETRY_GRACE_MS = 1_000;
 
 /** How much of `ms` is left since `start`. None once the clock stepped back, which says nothing about the time passed. */
 const leftSince = (start: { at: number } | undefined, ms: number): number => {
@@ -373,7 +378,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
   private quietHoursIndex = new Map<string, unknown>();
   /** Changes notified while a reload is in flight, laid over its result so a stale read cannot undo them. */
   private quietHoursChangedDuringReload: Map<string, unknown> | null = null;
-  /** The sessions a minimum gap applies to. A session has one owning node, which sees all of its sends. */
+  /** What the minimum gap needs to know, per session. A session has one owning node, which sees all of its sends. */
   private readonly gaps = new Map<string, SendGap>();
   /** The stored `config.minGapMs` of every session that has one (0 for none), kept like quietHoursIndex. */
   private readonly minGapIndex = new Map<string, number>();
@@ -898,7 +903,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     return this.minGapIndex.get(sessionId) ?? config.minGapMs ?? 0;
   }
 
-  /** How long the session's next send has to wait for the minimum gap, for a caller that can wait (a bulk batch). */
+  /** How long the session's next send has to wait for the minimum gap. */
   minGapWaitMs(sessionId: string, gapMs = this.minGapMs(sessionId)): number {
     const gap = this.gaps.get(sessionId);
     if (!gapMs || !gap) return 0;
@@ -907,11 +912,24 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     return leftSince(gap.last, gapMs);
   }
 
+  /**
+   * How long a bulk batch, which waits instead of being refused, has to wait for its next item. After an item of a batch
+   * a send that was refused meanwhile goes first, if it comes back in time: a batch that took every turn would keep the
+   * replies of the session out until its end.
+   */
+  batchWaitMs(sessionId: string): number {
+    const wait = this.minGapWaitMs(sessionId);
+    const gap = this.gaps.get(sessionId);
+    return gap?.last?.batch && gap.refused ? Math.max(wait, leftSince(gap.refused, gap.refused.backWithin)) : wait;
+  }
+
   /** Refuse a send that comes sooner after the session's last one than its minimum gap. */
   private assertMinGap(sessionId: string, gapMs: number): void {
     const wait = this.minGapWaitMs(sessionId, gapMs);
     if (wait === 0) return;
-    this.refuse('min_gap', sessionId, Math.ceil(wait / 1000), {
+    const seconds = Math.ceil(wait / 1000);
+    this.gaps.get(sessionId)!.refused = { at: Date.now(), backWithin: seconds * 1000 + RETRY_GRACE_MS };
+    this.refuse('min_gap', sessionId, seconds, {
       reason: `Sends of this session must be at least ${gapMs} ms apart`,
     });
   }
@@ -923,6 +941,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     const gap = this.gaps.get(sessionId) ?? {};
     const passed = { at: Date.now() };
     gap.onItsWay = passed;
+    gap.refused = undefined;
     this.gaps.set(sessionId, gap);
     return (mayHaveSent = false) => {
       if (mayHaveSent || gap.onItsWay !== passed) return;
@@ -934,13 +953,14 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
   /**
    * Run the engine call of a send that passed assertSendAllowed. The minimum gap counts from here rather than from the
    * admission: a plugin's hook and the typing pause come in between and would bring two messages closer together. A
-   * failure that proves nothing went out leaves the gap counting from the send before.
+   * failure that proves nothing went out leaves the gap counting from the send before. Noted without a gap as well, so
+   * one that is set later applies to the next send.
    */
-  async handOver<T>(sessionId: string, send: () => Promise<T>): Promise<T> {
-    const gap = this.gaps.get(sessionId);
-    if (!gap?.onItsWay) return send();
+  async handOver<T>(sessionId: string, send: () => Promise<T>, batch = false): Promise<T> {
+    const gap = this.gaps.get(sessionId) ?? {};
+    this.gaps.set(sessionId, gap);
     const before = gap.last;
-    const handOver = { at: Date.now() };
+    const handOver = { at: Date.now(), batch };
     gap.last = handOver;
     gap.onItsWay = undefined;
     try {
@@ -954,7 +974,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
   /** Another photo of an album goes to the engine: the album is one send, and the gap counts from its last photo. */
   handOverPhoto(sessionId: string): void {
     const gap = this.gaps.get(sessionId);
-    if (gap?.last) gap.last = { at: Date.now() };
+    if (gap?.last) gap.last = { at: Date.now(), batch: false };
   }
 
   /** Keep a session's stored `config.minGapMs` beside its quiet hours. */

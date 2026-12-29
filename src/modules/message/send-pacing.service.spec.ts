@@ -515,6 +515,57 @@ describe('SendPacingService', () => {
       expect(service.minGapWaitMs('s1')).toBe(4_000);
     });
 
+    const batchItem = async (service: Service) => {
+      await service.assertSendAllowed('s1');
+      await service.handOver('s1', () => Promise.resolve(), true);
+    };
+
+    it('gives a send that was refused its turn between the items of a batch', async () => {
+      const { service } = build({ enabled: false, minGapMs: 5_000 });
+      await batchItem(service);
+      expect(service.batchWaitMs('s1')).toBe(5_000);
+
+      at(2_500);
+      expect((await expectPacingRefusal(service.assertSendAllowed('s1'))).retryAfterSeconds).toBe(3);
+      // The caller is back within three seconds and a little more, so the batch leaves it the turn.
+      at(5_000);
+      expect(service.batchWaitMs('s1')).toBe(1_500);
+      at(5_600);
+      await send(service);
+
+      // The next turn is the batch's, although another send was refused.
+      at(6_000);
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+      at(10_600);
+      expect(service.batchWaitMs('s1')).toBe(0);
+      await batchItem(service);
+
+      // One that does not come back holds the batch up no longer than that.
+      at(11_000);
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+      at(17_000);
+      expect(service.batchWaitMs('s1')).toBe(0);
+    });
+
+    it('keeps a turn once for a refused send, however short the gap is', async () => {
+      const { service } = build({ enabled: false, minGapMs: 500 });
+      await batchItem(service);
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+      at(500);
+      await send(service);
+      at(1_000);
+      await batchItem(service);
+      expect(service.batchWaitMs('s1')).toBe(500);
+    });
+
+    it('applies a gap that is set later to the send after the last one', async () => {
+      const { service } = build({ enabled: false, minGapMs: null });
+      await send(service);
+      at(1_000);
+      notifySessionQuietHoursChanged('s1', { minGapMs: 5_000 });
+      expect((await expectPacingRefusal(service.assertSendAllowed('s1'))).retryAfterSeconds).toBe(4);
+    });
+
     it('counts an album as one send, from its last photo', async () => {
       const { service } = build({ enabled: false, minGapMs: 5_000 });
       await service.assertSendAllowed('s1', 'a@c.us');
@@ -542,8 +593,6 @@ describe('SendPacingService', () => {
       }
 
       notifySessionQuietHoursChanged('s1', { minGapMs: 2_000 });
-      expect(service.minGapWaitMs('s1')).toBe(0);
-      await send(service);
       expect(service.minGapWaitMs('s1')).toBe(2_000);
 
       // Cleared, or a value written around the validator: the environment's again.
@@ -765,8 +814,8 @@ describe('computeSendPacingConfig', () => {
 // wiring itself rather than the policy: each is a path that reaches WhatsApp, and a refactor that
 // stops calling the governor from any of them reopens a hole silently.
 describe('send paths consult the governor', () => {
-  const refusing = (): { minGapWaitMs: () => number; assertSendAllowed: jest.Mock } => ({
-    minGapWaitMs: () => 0,
+  const refusing = (): { batchWaitMs: () => number; assertSendAllowed: jest.Mock } => ({
+    batchWaitMs: () => 0,
     assertSendAllowed: jest.fn().mockRejectedValue(new HttpException({ code: SEND_PACING_LIMITED }, 429)),
   });
 

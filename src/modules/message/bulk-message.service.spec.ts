@@ -109,6 +109,8 @@ describe('BulkMessageService.onApplicationBootstrap', () => {
           // refuse, so the bulk assertions exercise the paths they were written for.
           provide: SendPacingService,
           useValue: {
+            handOver: (_: string, send: () => unknown) => send(),
+            batchWaitMs: () => 0,
             assertSendAllowed: jest.fn().mockResolvedValue(undefined),
             assertOutsideQuietHours: jest.fn(),
             recordSendFailure: jest.fn(),
@@ -284,6 +286,8 @@ describe('BulkMessageService.onApplicationBootstrap', () => {
           {
             provide: SendPacingService,
             useValue: {
+              handOver: (_: string, send: () => unknown) => send(),
+              batchWaitMs: () => 0,
               assertSendAllowed: jest.fn().mockResolvedValue(undefined),
               assertOutsideQuietHours: jest.fn(),
               recordSendFailure: jest.fn(),
@@ -498,6 +502,9 @@ describe('BulkMessageService.processBatch', () => {
   let engines: EngineRegistry;
   let hookManager: { execute: jest.Mock };
   let pacing: {
+    handOver: jest.Mock;
+    minGapMs: jest.Mock;
+    batchWaitMs: jest.Mock;
     assertSendAllowed: jest.Mock;
     assertOutsideQuietHours: jest.Mock;
     recordSendFailure: jest.Mock;
@@ -535,6 +542,9 @@ describe('BulkMessageService.processBatch', () => {
       execute: jest.fn().mockImplementation((_e: string, data: unknown) => Promise.resolve({ continue: true, data })),
     };
     pacing = {
+      handOver: jest.fn((_: string, send: () => unknown) => send()),
+      minGapMs: jest.fn().mockReturnValue(0),
+      batchWaitMs: jest.fn().mockReturnValue(0),
       assertSendAllowed: jest.fn().mockResolvedValue(undefined),
       assertOutsideQuietHours: jest.fn(),
       recordSendFailure: jest.fn(),
@@ -2342,6 +2352,66 @@ describe('BulkMessageService.processBatch', () => {
     );
   });
 
+  describe('when the session has a minimum gap', () => {
+    const minGapRefusal = () =>
+      new HttpException({ statusCode: 429, code: SEND_PACING_LIMITED, reason: 'min_gap', retryAfterSeconds: 1 }, 429);
+
+    it('waits for it instead of failing the item, also when another send takes the gap first', async () => {
+      const batch = makeBatch(2);
+      batch.options = { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: true };
+      repo.findOne.mockResolvedValue(batch);
+      pacing.batchWaitMs.mockReturnValueOnce(40).mockReturnValueOnce(0).mockReturnValueOnce(40);
+      pacing.assertSendAllowed.mockRejectedValueOnce(minGapRefusal());
+      const startedAt = Date.now();
+
+      await runProcessBatch();
+
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(75);
+      expect(engine.sendTextMessage).toHaveBeenCalledTimes(2);
+      expect(batch.progress).toMatchObject({ sent: 2, failed: 0 });
+      // Through the governor, so the gap counts from each item's hand-over.
+      expect(pacing.handOver.mock.calls).toEqual(Array(2).fill(['s1', expect.any(Function), true]));
+    });
+
+    it.each([
+      ['a cancel', () => service.cancelBatch('s1', 'bx')],
+      ['the shutdown', () => service.onModuleDestroy()],
+    ])('stops at once on %s while it waits, with no item failed for it', async (_label, stop) => {
+      const batch = makeBatch(2);
+      repo.findOne.mockResolvedValue(batch);
+      const waiting = new Promise<void>(resolve =>
+        pacing.batchWaitMs.mockImplementation(() => {
+          setImmediate(resolve);
+          return 60 * 60_000;
+        }),
+      );
+      const run = runProcessBatch();
+      await waiting;
+
+      await stop();
+      await run;
+
+      expect(engine.sendTextMessage).not.toHaveBeenCalled();
+      expect(pacing.assertSendAllowed).not.toHaveBeenCalled();
+      expect(batch.progress.failed).toBe(0);
+    });
+
+    it('looks again while it waits, so a gap that is lifted meanwhile holds it up no longer', async () => {
+      repo.findOne.mockResolvedValue(makeBatch(1));
+      pacing.batchWaitMs.mockReturnValueOnce(60 * 60_000);
+      await runProcessBatch();
+      expect(engine.sendTextMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('puts its items the longer of the delay and the gap apart', () => {
+      const batch = makeBatch(1);
+      batch.options = { delayBetweenMessages: 5_000, randomizeDelay: false, stopOnError: false };
+      expect(service.itemInterval(batch)).toBe(5_000);
+      pacing.minGapMs.mockReturnValue(60_000);
+      expect(service.itemInterval(batch)).toBe(60_000);
+    });
+  });
+
   it('aborts the inter-message delay immediately on cancelBatch', async () => {
     const batch = makeBatch(2);
     batch.options = { delayBetweenMessages: 3000, randomizeDelay: false, stopOnError: false };
@@ -2824,6 +2894,8 @@ describe('BulkMessageService.cancelBatch', () => {
         {
           provide: SendPacingService,
           useValue: {
+            handOver: (_: string, send: () => unknown) => send(),
+            batchWaitMs: () => 0,
             assertSendAllowed: jest.fn().mockResolvedValue(undefined),
             assertOutsideQuietHours: jest.fn(),
             recordSendFailure: jest.fn(),
@@ -2946,6 +3018,8 @@ describe('BulkMessageService.createBatch base64 media cap', () => {
         {
           provide: SendPacingService,
           useValue: {
+            handOver: (_: string, send: () => unknown) => send(),
+            batchWaitMs: () => 0,
             assertSendAllowed: jest.fn().mockResolvedValue(undefined),
             assertOutsideQuietHours: jest.fn(),
             recordSendFailure: jest.fn(),
@@ -3244,6 +3318,8 @@ describe('BulkMessageService.createBatch base64 media cap', () => {
       { saveOutgoingMessage: jest.fn() } as never,
       ownedHookManager as never,
       {
+        handOver: (_: string, send: () => unknown) => send(),
+        batchWaitMs: () => 0,
         assertSendAllowed: jest.fn().mockResolvedValue(undefined),
         assertOutsideQuietHours: jest.fn(),
         recordSendFailure: jest.fn(),
@@ -3300,6 +3376,8 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
         execute: jest.fn((_ev: string, data: unknown) => Promise.resolve({ continue: true, data })),
       } as unknown as HookManager,
       {
+        handOver: (_: string, send: () => unknown) => send(),
+        batchWaitMs: () => 0,
         assertSendAllowed: jest.fn().mockResolvedValue(undefined),
         assertOutsideQuietHours: jest.fn(),
         recordSendFailure: jest.fn(),
@@ -3984,6 +4062,8 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
           execute: jest.fn((_ev: string, data: unknown) => Promise.resolve({ continue: true, data })),
         } as unknown as HookManager,
         {
+          handOver: (_: string, send: () => unknown) => send(),
+          batchWaitMs: () => 0,
           assertSendAllowed: jest.fn().mockResolvedValue(undefined),
           assertOutsideQuietHours: jest.fn(),
           recordSendFailure: jest.fn(),
