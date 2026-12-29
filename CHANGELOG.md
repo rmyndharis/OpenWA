@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes (behavior changes)
+
+- Baileys: `unreadCount` of a chat counts every message received since the chat was last read, where earlier versions
+  gave the count of the last batch, mostly `1`. A client that adds up the values it sees has to take the last one. The
+  first start after the upgrade still lists every chat as read.
+- The data database gets the column `chat_states.unreadCount`. Before a rollback to 0.42.1, revert that migration with
+  the image of 0.43.0, as `docs/14-migration-guide.md` describes. Without that, the counts kept until then come back with
+  the next upgrade.
+
 ### Added
 
 - Send pacing: an opt-in minimum gap between two sends of a session, set by `SEND_PACING_MIN_GAP_MS` or the session's
