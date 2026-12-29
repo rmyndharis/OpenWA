@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `429 SEND_PACING_LIMITED`, `reason: min_gap` and the rest of the gap in `retryAfterSeconds`; a bulk batch waits for
   the gap instead. The five SDKs carry `minGapMs`
   ([#2384](https://github.com/rmyndharis/OpenWA/issues/2384)). Thanks @tuandtb0801.
+- Baileys: `POST /api/sessions/:sessionId/messages/vote-poll` votes on a poll in a one-to-one chat or a group, and takes
+  the vote back with an empty list. It answered `501`, which a poll in a channel still does.
 
 ### Changed
 
@@ -43,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reaches the gateway after it in one batch, as after a reconnect.
 - Baileys: a contact deleted from the address book on the phone leaves `GET /api/sessions/:sessionId/contacts` at once.
   It was listed as saved until the gateway started again.
+- Baileys: a vote on a poll with pictures, and one on a poll whose author the gateway knew by number or by lid alone,
+  is reported as `poll.vote`. It was dropped.
 - Baileys: an account that asked to appear offline stays so when its push name changes, the first sync of the name after
   a link included. It appeared online until the connection opened again.
 

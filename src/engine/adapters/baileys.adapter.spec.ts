@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as qrcode from 'qrcode';
 import * as messagingModule from './baileys-messaging';
 import { BaileysSessionStore } from './baileys-session-store';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { DataSource } from 'typeorm';
 import { EngineRegistry } from '../engine-registry.service';
 import { LidMapping } from '../identity/lid-mapping.entity';
@@ -386,7 +386,7 @@ const safeSendOptions = (): unknown =>
 
 /** The upload option every send hands the library, so a failed upload is known to have sent nothing. */
 const uploadOption = (): unknown => ({ upload: expect.any(Function) as unknown });
-/** The same for a reaction, edit, delete or pin, which goes out under an id chosen ahead. */
+/** The same for a reaction, edit, delete, pin or vote, which goes out under an id chosen ahead. */
 const changeOption = (): unknown => ({
   messageId: expect.stringMatching(/^3EB0CHANGE/) as string,
   upload: expect.any(Function) as unknown,
@@ -6586,11 +6586,161 @@ describe('BaileysAdapter store-backed ops', () => {
     );
   });
 
-  it('votePoll is an honest 501 — Baileys has no vote-send helper, only decryptPollVote', async () => {
-    const adapter = await ready();
-    await expect(adapter.votePoll('628111@s.whatsapp.net', 'P1', ['Pizza'])).rejects.toBeInstanceOf(
-      EngineNotSupportedError,
+  describe('votePoll', () => {
+    const CHAT = '628111@s.whatsapp.net';
+    const secret = Buffer.alloc(32, 7);
+    const pollStored = (
+      fields: object = {},
+      key: object = {},
+      messageSecret: string | null = secret.toString('base64'),
+    ) =>
+      fakeStore.getMessage.mockResolvedValue({
+        key: { ...stored.key, id: 'P1', ...key },
+        message: {
+          pollCreationMessageV3: {
+            name: 'Dinner?',
+            options: [{ optionName: 'Pizza' }, { optionName: 'Sushi' }, { optionName: 'Tacos' }],
+            selectableOptionsCount: 0,
+            ...fields,
+          },
+          messageContextInfo: { messageSecret },
+        },
+      });
+    const hashOf = (text: string) => createHash('sha256').update(text).digest();
+    const vote = async (options: string[], chatId = CHAT) => (await ready()).votePoll(chatId, 'P1', options);
+
+    it.each([
+      ['the options chosen', ['Sushi', 'Pizza'], ['Pizza', 'Sushi']],
+      ['no option, which takes the vote back', [], []],
+      ['the texts the poll offers, without one it does not', ['Pizza', 'Burger'], ['Pizza']],
+    ])('sends %s by their hashes, with the secret of the stored poll', async (_what, options, sent) => {
+      pollStored();
+
+      await vote(options);
+
+      expect(fakeSock.sendMessage).toHaveBeenCalledWith(
+        CHAT,
+        {
+          pollVote: {
+            key: { ...stored.key, id: 'P1' },
+            selectedOptions: sent.map(hashOf),
+            messageSecret: secret,
+          },
+        },
+        changeOption(),
+      );
+    });
+
+    it('refuses texts that match none of the poll with its own, never sending the empty vote', async () => {
+      pollStored();
+
+      const error = await vote(['pizza', 'Burger']).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect((error as BadRequestException).getResponse()).toEqual(
+        expect.objectContaining({ code: 'POLL_OPTION_NOT_FOUND', validOptions: ['Pizza', 'Sushi', 'Tacos'] }),
+      );
+      expect(fakeSock.sendMessage).not.toHaveBeenCalled();
+    });
+
+    const text = { conversation: 'hi', messageContextInfo: { messageSecret: secret.toString('base64') } };
+    it.each<[string, () => void]>([
+      ['a message that is no poll', () => fakeStore.getMessage.mockResolvedValue({ ...stored, message: text })],
+      ['a poll that came without its secret', () => pollStored({}, {}, null)],
+      ['a poll whose secret is cut short', () => pollStored({}, {}, 'c2hvcnQ=')],
+    ])('answers 400 for %s', async (_what, store) => {
+      store();
+
+      const error = await vote([]).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect((error as Error).message).toMatch(/is not a poll/);
+      expect(fakeSock.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, () => void]>([
+      ['the store does not hold', () => fakeStore.getMessage.mockResolvedValue(undefined)],
+      ['is of another chat', () => pollStored({}, { remoteJid: '628999@s.whatsapp.net' })],
+      ['was deleted for everyone', () => fakeStore.getMessage.mockResolvedValue({ ...stored, message: null })],
+    ])('answers 404 for a poll that %s', async (_what, store) => {
+      store();
+
+      await expect(vote(['Pizza'])).rejects.toBeInstanceOf(MessageNotFoundError);
+      expect(fakeSock.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [1, ['Pizza', 'Sushi']],
+      [2, ['Pizza', 'Sushi', 'Tacos']],
+    ])('refuses more options than the %i the poll lets a voter select', async (selectableOptionsCount, options) => {
+      pollStored({ selectableOptionsCount });
+
+      await expect(vote(options)).rejects.toBeInstanceOf(BadRequestException);
+      expect(fakeSock.sendMessage).not.toHaveBeenCalled();
+
+      await vote(options.slice(1));
+      expect(fakeSock.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['a poll with pictures by the hash the poll gives it, where that is one', 2, Buffer.alloc(32, 0xab)],
+      ['any other poll by its text', 1, hashOf('Pizza')],
+    ])('names an option of %s', async (_poll, pollContentType, pizza) => {
+      const options = [
+        { optionName: 'Pizza', optionHash: 'ab'.repeat(32) },
+        { optionName: 'Sushi', optionHash: 'none' },
+      ];
+      pollStored({ pollContentType, options });
+
+      await vote(['Pizza', 'Sushi']);
+
+      expect(fakeSock.sendMessage).toHaveBeenCalledWith(
+        CHAT,
+        { pollVote: expect.objectContaining({ selectedOptions: [pizza, hashOf('Sushi')] }) as unknown },
+        changeOption(),
+      );
+    });
+
+    it('takes a text the poll offers twice for one option', async () => {
+      pollStored({ selectableOptionsCount: 1, options: [{ optionName: 'Pizza' }, { optionName: 'Pizza' }] });
+
+      await vote(['Pizza']);
+
+      expect(fakeSock.sendMessage).toHaveBeenCalledWith(
+        CHAT,
+        { pollVote: expect.objectContaining({ selectedOptions: [hashOf('Pizza')] }) as unknown },
+        changeOption(),
+      );
+    });
+
+    it.each(['120363000000000001@newsletter', 'status@broadcast', '1700000000@broadcast'])(
+      'answers 501 for a poll in %s, where the library sends no vote',
+      async chatId => {
+        await expect(vote(['Pizza'], chatId)).rejects.toBeInstanceOf(EngineNotSupportedError);
+        expect(fakeStore.getMessage).not.toHaveBeenCalled();
+      },
     );
+
+    // The library refuses a key of another chat than the vote goes to, and encrypts the vote for whom the key names.
+    it.each([
+      ['the account beside a contact it names by number', { fromMe: true, remoteJidAlt: '999@lid' }],
+      ['the broadcast list the poll came from', { remoteJid: '1700000000@broadcast', participant: CHAT }],
+    ])('names the chat the vote goes to where the stored key names %s', async (_whom, key) => {
+      fakeSock.signalRepository = { lidMapping: { getLIDForPN: jest.fn().mockResolvedValue('111@lid') } };
+      pollStored({}, key);
+
+      await vote(['Pizza']);
+
+      expect(fakeSock.sendMessage).toHaveBeenCalledWith(
+        '111@lid',
+        {
+          pollVote: expect.objectContaining({
+            key: { ...stored.key, id: 'P1', ...key, remoteJid: '111@lid' },
+          }) as unknown,
+        },
+        changeOption(),
+      );
+    });
   });
 
   it('pinMessage pins IN CHAT via the stored key, with the requested window', async () => {

@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { EditedMessage, IncomingMessage, MessageContact, MessageType } from '../interfaces/whatsapp-engine.interface';
 import { readWid, type SerializedWid } from '../types/whatsapp-web-js.types';
 import { chatKind, messageIdBeside, toNeutralJid } from '../identity/wa-id';
@@ -19,6 +20,19 @@ export function boundPollText(text: string): string {
 /** A poll's options, cut to {@link POLL_MAX_OPTIONS} entries of at most {@link POLL_TEXT_MAX_LENGTH}. */
 export function boundPollOptions(options: string[]): string[] {
   return options.slice(0, POLL_MAX_OPTIONS).map(boundPollText);
+}
+
+/** The 400 of a vote none of whose texts the poll offers, with the texts it does. */
+export function pollOptionNotFoundError(pollMessageId: string, validOptions: string[]): BadRequestException {
+  return new BadRequestException({
+    statusCode: 400,
+    error: 'Bad Request',
+    message: `None of the options match poll ${pollMessageId}; options must be the exact texts: ${validOptions
+      .map(option => JSON.stringify(option))
+      .join(', ')}`,
+    code: 'POLL_OPTION_NOT_FOUND',
+    validOptions,
+  });
 }
 
 /**

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { Chat, proto, WAMessage } from '@whiskeysockets/baileys';
 import {
@@ -1481,21 +1482,38 @@ export function mapBaileysStatus(status: number | null | undefined): DeliverySta
   }
 }
 
-/** Extract un-truncated poll question, raw options and multi-select flag from normalized content. */
+/** An option of a poll, with the hash an image poll gives it. */
+export interface BaileysPollOption {
+  name: string;
+  imageHash?: string;
+}
+
+/** `PollContentType.IMAGE`: a number on a live message, its name on one read back from the store. */
+const IMAGE_POLL: unknown[] = [2, 'IMAGE'];
+
+/**
+ * The hashes a vote can name an option by, as hex, the one to vote with first: that of its text, or in an image poll
+ * the one the poll gives it (`PollVoteOptions` in the library's Types/Message.d.ts).
+ */
+export function pollOptionHashes({ name, imageHash }: BaileysPollOption): string[] {
+  const textHash = createHash('sha256').update(name).digest('hex');
+  return imageHash ? [imageHash, textHash] : [textHash];
+}
+
+/** Extract un-truncated poll question, raw options and how many a voter may select (0: any) from normalized content. */
 export function extractBaileysRawPoll(
   content: proto.IMessage | null | undefined,
-): { name: string; options: string[]; allowMultipleAnswers: boolean } | undefined {
+): { name: string; options: BaileysPollOption[]; selectableCount: number } | undefined {
   const poll = pollCreationOf(content) ?? pollCreationOf(content?.pollCreationMessageV4?.message);
   if (!poll) return undefined;
-  const options = (poll.options ?? [])
-    .map(option => option.optionName)
-    .filter((option): option is string => typeof option === 'string');
+  const isImagePoll = IMAGE_POLL.includes(poll.pollContentType);
+  const options = (poll.options ?? []).flatMap(({ optionName, optionHash }): BaileysPollOption[] => {
+    if (typeof optionName !== 'string') return [];
+    const imageHash = isImagePoll ? /^[\da-f]{64}$/.exec(optionHash ?? '')?.[0] : undefined;
+    return [{ name: optionName, ...(imageHash ? { imageHash } : {}) }];
+  });
   if (!options.length) return undefined;
-  return {
-    name: poll.name ?? '',
-    options,
-    allowMultipleAnswers: poll.selectableOptionsCount !== 1,
-  };
+  return { name: poll.name ?? '', options, selectableCount: poll.selectableOptionsCount ?? 0 };
 }
 
 /** Extract native poll versions from content already normalized by Baileys. */
@@ -1504,8 +1522,8 @@ export function extractBaileysPoll(content: proto.IMessage): IncomingMessage['po
   if (!raw) return undefined;
   return {
     name: boundPollText(raw.name),
-    options: boundPollOptions(raw.options),
-    allowMultipleAnswers: raw.allowMultipleAnswers,
+    options: boundPollOptions(raw.options.map(option => option.name)),
+    allowMultipleAnswers: raw.selectableCount !== 1,
   };
 }
 

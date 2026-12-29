@@ -180,6 +180,8 @@ const CONDITIONAL_THROW_SITES: Readonly<Record<string, string>> = {
     'wwjs unpinMessage is supported; it answers 501 only on a WhatsApp Web build whose WAWebSendPinMessageAction.sendPinInChatMsg takes neither one options object nor the positional arguments whatsapp-web.js passes, or that lacks the enum or the message collection the call needs',
   'setProfileStatus(no status setter on this build)':
     'wwjs setProfileStatus is supported; it answers 501 only on a WhatsApp Web build whose WAWebContactStatusBridge no longer exports setMyStatus, which Client.setStatus calls',
+  'votePoll(a poll outside a one-to-one chat or a group)':
+    'baileys votePoll is supported; it answers 501 only for a poll in a channel, a status or a broadcast list, because the library builds a vote for a one-to-one chat or a group alone',
 };
 
 function readDelegateThrows(): Record<string, Set<string>> {

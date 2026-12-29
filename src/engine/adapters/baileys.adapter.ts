@@ -124,7 +124,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
 
   /** Ids of the messages this session sent through the API, until each one's library echo returns. */
   private readonly ownSends = new OwnSendRegistry();
-  /** The reactions, edits, deletes, pins and member labels this session sent: their ids name no message. */
+  /** The reactions, edits, deletes, pins, votes and member labels this session sent: their ids name no message. */
   private readonly ownChanges = new OwnSendRegistry();
 
   constructor(private readonly config: BaileysAdapterConfig) {
@@ -599,6 +599,10 @@ export class BaileysAdapter implements IWhatsAppEngine {
     return this.messaging.unpinMessage(chatId, messageId);
   }
 
+  async votePoll(chatId: string, pollMessageId: string, options: string[]): Promise<void> {
+    return this.messaging.votePoll(chatId, pollMessageId, options);
+  }
+
   async clickButton(chatId: string, messageId: string, buttonId: string, text?: string): Promise<MessageResult> {
     return this.messaging.clickButton(chatId, messageId, buttonId, text);
   }
@@ -828,10 +832,6 @@ export class BaileysAdapter implements IWhatsAppEngine {
     return this.unsupported('getChatsByLabel');
   }
 
-  // Baileys sends a vote with sendMessage(jid, { pollVote }); the adapter does not call it yet.
-  votePoll(_chatId: string, _pollMessageId: string, _options: string[]): Promise<void> {
-    return this.unsupported('votePoll');
-  }
   getChatHistory(
     _chatId: string,
     _limit?: number,

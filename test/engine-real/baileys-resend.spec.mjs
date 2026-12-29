@@ -259,13 +259,16 @@ test('a deletion made as an admin of the group goes out again as one', async t =
   assert.deepEqual(await answers(retry(GROUP, `${ANN}@lid`, key.id)), alone(GROUP, `${ANN}@lid`, '8'));
 });
 
-test('a reaction, a pin, an edit and a deletion are given again as they went out, to every device that asks', async t => {
+test('a reaction, a pin, a vote, an edit and a deletion are given again as they went out, to all who ask', async t => {
   const { adapter, sock, answers, messages, acknowledge } = await start(t, { roster: [`${ANN}@lid`, `${BOB}@lid`] });
   sock.onWhatsApp = async (...jids) => jids.map(jid => ({ jid, exists: true }));
   /** The `edit` of a stanza, without which WhatsApp Web drops a deletion or a pin, and the change it carries. */
   const said = xml => {
-    const { reactionMessage, pinInChatMessage, protocolMessage } = carried(xml);
-    return [/^<message[^>]* edit='(\d)'/.exec(xml)?.[1], reactionMessage ?? pinInChatMessage ?? protocolMessage];
+    const { reactionMessage, pinInChatMessage, protocolMessage, pollUpdateMessage } = carried(xml);
+    return [
+      /^<message[^>]* edit='(\d)'/.exec(xml)?.[1],
+      reactionMessage ?? pinInChatMessage ?? protocolMessage ?? pollUpdateMessage,
+    ];
   };
   const contact = `${PEER}@s.whatsapp.net`;
   for (const [chat, requests] of [
@@ -273,14 +276,15 @@ test('a reaction, a pin, an edit and a deletion are given again as they went out
     [contact, [contact, `${PEER}:7@s.whatsapp.net`].map(device => id => retry(device, undefined, id))],
   ]) {
     const { id } = await adapter.sendTextMessage(chat, 'hello');
+    const poll = await adapter.sendPollMessage(chat, { name: 'Lunch?', options: ['Rice', 'Soup'] });
     /** Makes a change; gives what went out first, and what each device is sent that asks for it. */
-    const change = async (edit, run) => {
+    const change = async (edit, run, changed = id) => {
       const before = messages().length;
       const done = run();
       await until(() => messages().length > before, 'the change to be sent');
       const first = said(messages().at(-1));
       assert.equal(first[0], edit);
-      assert.equal(first[1].key.id, id);
+      assert.equal((first[1].key ?? first[1].pollCreationMessageKey).id, changed);
       const [, changeId] = /^<message[^>]* id='([^']*)'/.exec(messages().at(-1));
       acknowledge(changeId);
       await done;
@@ -295,6 +299,7 @@ test('a reaction, a pin, an edit and a deletion are given again as they went out
       await change(undefined, () => adapter.reactToMessage(chat, id, '+')),
       await change('2', () => adapter.pinMessage(chat, id, 86400)),
       await change('1', () => adapter.editMessage(chat, id, 'changed')),
+      await change(undefined, () => adapter.votePoll(chat, poll.id, ['Soup']), poll.id),
     ];
     for (const [first, given] of changes) assert.deepEqual(await given(), [first, first], chat);
     sock.messageRetryManager.clear(); // as when the connection ends

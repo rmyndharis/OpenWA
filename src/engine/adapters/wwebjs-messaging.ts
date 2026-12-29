@@ -57,6 +57,7 @@ import {
   hasFile,
   isMarkOfOwnAgent,
   mapContactFields,
+  pollOptionNotFoundError,
   wwebjsBody,
 } from './message-mapper';
 import { buildVCard } from './vcard';
@@ -2358,17 +2359,7 @@ export class WwebjsMessaging {
         const pollOptions = (message as unknown as { pollOptions?: Array<{ name?: unknown }> }).pollOptions;
         if (options.length > 0 && Array.isArray(pollOptions)) {
           const names = pollOptions.map(o => o?.name).filter((n): n is string => typeof n === 'string');
-          if (!options.some(option => names.includes(option))) {
-            throw new BadRequestException({
-              statusCode: 400,
-              error: 'Bad Request',
-              message: `None of the options match poll ${pollMessageId}; options must be the exact texts: ${names
-                .map(n => JSON.stringify(n))
-                .join(', ')}`,
-              code: 'POLL_OPTION_NOT_FOUND',
-              validOptions: names,
-            });
-          }
+          if (!options.some(option => names.includes(option))) throw pollOptionNotFoundError(pollMessageId, names);
         }
         const isChannelPoll = isChannelJid(chatId) && message.type === MessageTypes.POLL_CREATION;
         if (isChannelPoll && (await this.answerChannelPost(message, { options }))) return;

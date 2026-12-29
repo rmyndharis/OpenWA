@@ -276,7 +276,7 @@ public final class MessagesResource {
             SuccessResult.class);
     }
 
-    /** Cast a vote on a poll. Not supported on the Baileys engine (501). */
+    /** Cast a vote on a poll. On Baileys, 501 for a poll in a channel, and up to OpenWA 0.42.1 for every poll. */
     public SuccessResult votePoll(String sessionId, VotePollRequest body) {
         return client.request(
             HttpMethod.POST,
