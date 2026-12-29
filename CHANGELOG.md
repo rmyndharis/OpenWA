@@ -21,8 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It answered `409` until then.
 - Baileys: `group.update` is also sent when WhatsApp suspends a group or releases it, and when reports to its admins are
   switched on or off, with empty `changes`.
-- Baileys: `unreadCount` of a chat is the number of messages received since the chat was last read, here or on the phone,
-  or cleared through the API. It was that of the last batch, `1` as a rule, and a read on the phone left it.
+- Baileys: `unreadCount` of a chat is the number of messages received since the chat was last read or cleared, here or on
+  the phone. It was that of the last batch, `1` as a rule, and a read on the phone left it.
 
 ### Fixed
 

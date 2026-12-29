@@ -1204,7 +1204,7 @@ adapter boundary — none silently stubs.
   unread, and not which: a read of the newest stored one, or of a later one, leaves none of them, the receipt of
   another device takes one off for each older one it names, a read through the gateway that names older ones
   alone leaves them, and one of them that is delivered again, but for the newest stored one, is counted again.
-  `clearChatMessages` clears the count as a read does, with no receipt.
+  `clearChatMessages` clears the count as a read does, with no receipt, and so does a chat cleared on the phone.
   Baileys also counts a contact's encrypted edit or reaction, a pin, a keep-in-chat toggle, an album header, an
   event RSVP, a comment on a message, a scheduled message still sealed, an option added to a poll, a notice that a status
   was shared on, a chat's sharing setting, a request for a bot's greeting, and a fast-ratchet sender-key distribution or

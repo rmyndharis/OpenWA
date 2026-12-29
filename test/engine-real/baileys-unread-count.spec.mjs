@@ -297,6 +297,39 @@ for (const order of [
   });
 }
 
+test('a chat cleared on the phone has nothing from before that to read, and keeps its mark', async t => {
+  const session = await startSocketSession(t);
+  const at = Number(now()) - 60;
+  const receive = (id, seconds) =>
+    session.inject(messageNode({ from: PEER, id, offline: '0', t: String(at + seconds) }, { conversation: id }));
+  receive('M1', 0);
+  await lists(session, CHAT, 1);
+  session.sock.ev.buffer();
+  receive('M2', 5);
+  act(
+    session,
+    ['clearChat', PEER, '1', '0'],
+    { clearChatAction: { messageRange: { lastMessageTimestamp: at + 5 } } },
+    -50,
+  );
+  receive('M3', 20);
+  await until(() => session.written.some(xml => /^<receipt .*id='M3'/.test(xml)), 'the backlog to be taken');
+  session.sock.ev.flush();
+  await lists(session, CHAT, 1);
+
+  mark(session, PEER, false, -30);
+  await lists(session, CHAT, -1);
+  act(
+    session,
+    ['clearChat', PEER, '1', '0'],
+    { clearChatAction: { messageRange: { lastMessageTimestamp: at + 20 } } },
+    -20,
+  );
+  receive('M4', 50);
+  await lists(session, CHAT, 1);
+  assert.equal(isMarked(session, CHAT), true);
+});
+
 test('a message sent in the last second of a deletion is unread, and one the deletion names is not', async t => {
   const session = await startSocketSession(t);
   const at = Number(now()) - 60;

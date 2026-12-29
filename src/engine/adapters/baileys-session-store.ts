@@ -495,7 +495,7 @@ interface Position {
  * `marked` is where a mark set by hand stands among the messages, if the chat has one: the count of the chat takes its
  * place in the listing for as long as one of those that came after it is unread. `madeAt` is the time of the action that
  * set it (epoch ms), if that is known, which a deletion is held against. `deleted` is the end of the range of a
- * deletion that did not remove the chat, and the messages it named: what it covered is the deleted chat's.
+ * deletion that did not remove the chat, or of a clear, and the messages it named: what it covered is gone.
  */
 interface Tally {
   unread: Map<string, Position>;
@@ -550,7 +550,7 @@ const isCovered = ({ unread, kept, keptTo, marked }: Tally): boolean =>
   ((kept > 0 && isAfter({ at: keptTo, order: 0 }, marked)) ||
     [...unread.values()].some(position => isAfter(position, marked)));
 
-/** Whether a message belongs to the chat a deletion removed. One of its last second does when the deletion names it, or none. */
+/** Whether a message went with a deletion. One of its last second did when the deletion names it, or none. */
 const isGone = ({ to, named }: NonNullable<Tally['deleted']>, messageId: string, at: number): boolean =>
   at < to || (at === to && !named) || !!named?.has(messageId);
 
@@ -1105,6 +1105,7 @@ export class BaileysSessionStore {
    * counts: the higher of both counts stays.
    */
   private takeChunk(tally: Tally, count: number, newest: number | undefined): void {
+    if (newest !== undefined && newest <= (tally.deleted?.to ?? -1)) return;
     const known = [...tally.unread]
       .filter(([, { at }]) => newest === undefined || at <= newest)
       .sort(([, a], [, b]) => (isAfter(a, b) ? 1 : -1));
@@ -1593,6 +1594,10 @@ export class BaileysSessionStore {
       return;
     }
     if (!CHAT_ACTIONS.has(type)) return;
+    // The route that clears a chat here reads what it cleared itself.
+    if (type === 'clearChat' && at && !action.initial && !this.writingOwn(id, 'clear', at)) {
+      this.dropUnread(id, { to: Math.floor(at / 1000) - 1 });
+    }
     const key = this.stateKey(id);
     if (STATE_ACTIONS.has(type)) this.stateActed.set(key, true);
     // The echo of a write of this gateway is no change the account made of the chat, and nor is a reset: the chat a
@@ -2100,10 +2105,18 @@ export class BaileysSessionStore {
    * unread, however late it comes, and a mark made before the deletion went with it.
    */
   private readDeleted(id: string, date: ChatDeletionDate, lidIndex?: Map<string, string[]>): void {
-    const deleted = {
-      to: Math.floor(date.bound / 1000),
-      ...(date.covered?.size ? { named: date.covered } : {}),
-    };
+    const named = date.covered?.size ? date.covered : undefined;
+    this.dropUnread(id, { to: Math.floor(date.bound / 1000), named }, lidIndex);
+    for (const key of new Set(this.ownTwins(id, lidIndex))) {
+      this.recount(key, tally => {
+        const markedAt = tally.marked && (tally.marked.madeAt ?? tally.marked.at * 1000);
+        if (markedAt !== undefined && markedAt <= (date.at ?? Infinity)) tally.marked = undefined;
+      });
+    }
+  }
+
+  /** The messages the account deleted, with the chat or by clearing it, are not unread, however late they come. */
+  private dropUnread(id: string, deleted: NonNullable<Tally['deleted']>, lidIndex?: Map<string, string[]>): void {
     for (const key of new Set(this.ownTwins(id, lidIndex))) {
       this.tallyOf(key);
       this.recount(key, tally => {
@@ -2111,8 +2124,6 @@ export class BaileysSessionStore {
           if (isGone(deleted, messageId, at)) tally.unread.delete(messageId);
         }
         if (tally.keptTo <= deleted.to) tally.kept = 0;
-        const markedAt = tally.marked && (tally.marked.madeAt ?? tally.marked.at * 1000);
-        if (markedAt !== undefined && markedAt <= (date.at ?? Infinity)) tally.marked = undefined;
         if (deleted.to >= (tally.deleted?.to ?? 0)) tally.deleted = deleted;
       });
     }

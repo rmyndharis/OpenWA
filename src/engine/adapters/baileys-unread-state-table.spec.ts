@@ -569,6 +569,21 @@ describe('the messages a history chunk counts', () => {
     expect(cellOf(store)).toBe('u=1 mc=F');
   });
 
+  it('are none where the account deleted or cleared the chat since the chunk was made', () => {
+    const range = { lastMessageTimestamp: AT + 1 };
+    for (const type of ['deleteChat', 'clearChat']) {
+      const store = new BaileysSessionStore();
+      deliver(store, ['M1']);
+      store.noteSyncAction({ type, id: PHONE, at: (AT + 5) * 1000, messageRange: range });
+      deliver(store, ['M2'], { at: 9 });
+      expect(cellOf(store)).toBe('u=1 mc=F');
+      chunk(store, 1, 0);
+      expect(cellOf(store)).toBe('u=1 mc=F');
+      chunk(store, 3, 9);
+      expect(cellOf(store)).toBe('u=3 mc=F');
+    }
+  });
+
   it('are none of those known by themselves where a chunk that tells no time counts none', () => {
     const store = new BaileysSessionStore();
     deliver(store, ['M1']);
@@ -857,6 +872,23 @@ describe('a chat read up to a message', () => {
     upsert(read, { unreadCount: -1 });
     deliver(read, ['U1'], { at: 1 });
     expect(cellOf(read)).toBe('u=-1 mc=F');
+  });
+
+  it('holds what came after the account cleared it on another device', () => {
+    const cleared = (at: number, over: { initial?: boolean; isOwn?: boolean } = {}): Cell => {
+      const store = new BaileysSessionStore();
+      ['M1', 'M2'].forEach((id, i) => deliver(store, [id], { at: i * 5 }));
+      if (over.isOwn) store.noteOwnChatWrite(PHONE, 'clear');
+      store.noteSyncAction({ type: 'clearChat', id: PHONE, at, initial: over.initial });
+      return cellOf(store);
+    };
+    expect(cleared((AT + 4) * 1000)).toBe('u=1 mc=F');
+    // In its own second it is not known which came first.
+    expect(cleared((AT + 5) * 1000 + 900)).toBe('u=1 mc=F');
+    expect(cleared((AT + 6) * 1000)).toBe('u=0 mc=F');
+    // Before the device was linked, which the history told, or here, where the route reads what it cleared.
+    expect(cleared((AT + 6) * 1000, { initial: true })).toBe('u=2 mc=F');
+    expect(cleared(Date.now(), { isOwn: true })).toBe('u=2 mc=F');
   });
 
   it('holds what came after a message read in the flush it came in', () => {

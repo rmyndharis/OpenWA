@@ -1191,7 +1191,7 @@ Delete every message in a chat, keeping the chat itself in the list.
 { "success": true }
 ```
 
-On success the gateway also removes its stored copies of the chat's messages (rows, inline and archived media, search entries) and emits `message:deleted` for each. Changes made on the phone are not mirrored. On Baileys the chat's `unreadCount` goes back to the messages that came meanwhile, `0` as a rule.
+On success the gateway also removes its stored copies of the chat's messages (rows, inline and archived media, search entries) and emits `message:deleted` for each. Changes made on the phone are not mirrored. On Baileys the chat's `unreadCount` goes back to the messages that came meanwhile, `0` as a rule, as it does when the chat is cleared on the phone.
 
 > **`success: false` is a real outcome**: an unknown chat on whatsapp-web.js, or on Baileys a chat
 > with no message in memory or stored — the clear is an app-state modification keyed to the chat's
