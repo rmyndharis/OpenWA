@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Send pacing: an opt-in minimum gap between two sends of a session, set by `SEND_PACING_MIN_GAP_MS` or the session's
+  own `config.minGapMs`, with `SEND_PACING_ENABLED` on or off. A send that comes sooner is refused with
+  `429 SEND_PACING_LIMITED`, `reason: min_gap` and the rest of the gap in `retryAfterSeconds`; a bulk batch waits for
+  the gap instead. The five SDKs carry `minGapMs`
+  ([#2384](https://github.com/rmyndharis/OpenWA/issues/2384)). Thanks @tuandtb0801.
+
 ## [0.42.1] - 2026-12-28
 
 ### Added
