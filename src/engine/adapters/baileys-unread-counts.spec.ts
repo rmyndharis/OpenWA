@@ -559,6 +559,34 @@ describe('the unread counts of Baileys chats, kept in the chat states', () => {
       expect((await row(GROUP))?.unreadCount).toBe(1);
     });
 
+    it('is not made for a session another node holds, over what that node counted', async () => {
+      // This node stood still, or lost the database, and another took the session over meanwhile.
+      const { states, store } = await start();
+      receive(store, GROUP, 'M1', 'M2');
+      const elsewhere = await start();
+      receive(elsewhere.store, GROUP, 'M3');
+      await elsewhere.states.flushUnread(SID);
+      let held = true;
+      states.askHeldElsewhere(sessionId => Promise.resolve(held && sessionId === SID));
+
+      await states.flushUnread(SID);
+      expect((await row(GROUP))?.unreadCount).toBe(1);
+      // Nor once that node let go of it.
+      held = false;
+      await states.flushUnread(SID);
+      expect((await row(GROUP))?.unreadCount).toBe(1);
+    });
+
+    it('that cannot learn which node holds the session is refused, and made again', async () => {
+      const { states, store } = await start();
+      receive(store, GROUP, 'M1');
+      states.askHeldElsewhere(jest.fn().mockRejectedValueOnce(unavailable()).mockResolvedValue(false));
+      await states.flushUnread(SID);
+      expect(await row(GROUP)).toBeNull();
+      await states.flushUnread(SID);
+      expect((await row(GROUP))?.unreadCount).toBe(1);
+    });
+
     it('is not made for a read that ends after the session stopped', async () => {
       const { states, store } = await start();
       receive(store, GROUP, 'M1');

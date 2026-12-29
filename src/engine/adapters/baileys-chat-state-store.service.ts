@@ -913,6 +913,16 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
     return [...counts].flatMap(([chatId, unreadCount]) => (unreadCount ? [{ chatId, unreadCount }] : []));
   }
 
+  /**
+   * How a write of unread counts learns that another node holds the session by now, and counts there: a node that stood
+   * still or lost the database for a while still has counts to write when it comes back, before it knows of the loss.
+   */
+  askHeldElsewhere(ask: (sessionId: string) => Promise<boolean>): void {
+    this.heldElsewhere = ask;
+  }
+
+  private heldElsewhere?: (sessionId: string) => Promise<boolean>;
+
   rememberUnread(sessionId: string, chatId: string, unreadCount: number): void {
     const noted = this.unread.get(sessionId) ?? new Map<string, number>();
     this.unread.set(sessionId, noted.set(chatId, unreadCount));
@@ -976,6 +986,7 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
     };
     if (this.clearedUpTo.has(sessionId)) return void noteAgain();
     try {
+      if (await this.heldElsewhere?.(sessionId)) return;
       await this.persistUnread(sessionId, counts);
       this.unreadRefused = false;
     } catch (err) {

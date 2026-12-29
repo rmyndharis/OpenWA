@@ -310,6 +310,9 @@ export class MessageRecoveryPark {
       const key = keptInboundKey(write.sessionId, write.chatId, 'chat-state', String(write.at));
       this.keepInbound(key, write.sessionId, write.chatId, JSON.stringify(write), 'chat-state', write.chatId);
     });
+    this.chatStateStore?.askHeldElsewhere(
+      async id => !!this.ownership && (this.ownership.hasLostLease(id) || (await this.ownership.isHeldByOtherNode(id))),
+    );
     // A received row the database refused comes back before anything is tried, and holds the changes of its message;
     // so does a message the engine could not read for a stored message it could not read, to be handed back to it.
     this.recovery.register('receive', {
