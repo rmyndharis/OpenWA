@@ -495,8 +495,8 @@ interface Position {
  * `marked` is where a mark set by hand stands among the messages, if the chat has one: the count of the chat takes its
  * place in the listing for as long as one of those that came after it is unread. `madeAt` is the time of the action that
  * set it (epoch ms), if that is known, which a deletion is held against. `deleted` is the end of the range of a
- * deletion or a clear, and the messages it named: what it covered is gone, also from a chat a later message re-created.
- * Its last second is covered as a whole, unless the deletion is `ordered` ({@link DeletionDating}).
+ * deletion that did not remove the chat, or of a clear, and the messages it named: what it covered is gone. Its last
+ * second is covered as a whole, unless the deletion is `ordered` ({@link DeletionDating}).
  */
 interface Tally {
   unread: Map<string, Position>;
@@ -1094,6 +1094,9 @@ export class BaileysSessionStore {
     if (counted && !(this.places.get(sent.id)?.isNamed && tally.unread.has(sent.id))) return counted;
     const position = { at: this.toUnixSeconds(messageTimestamp), order: ++this.arrivals };
     if (tally.deleted && isGone(tally.deleted, sent.id, position.at)) return undefined;
+    // Nor is one of the last second of a deletion that removed the chat, once another message has re-created the chat.
+    const mark = this.deletionMarkOf(key);
+    if (mark && !mark.ordered && position.at <= Math.floor(mark.at / 1000)) return undefined;
     if (!counted && tally.kept && position.at <= (tally.chunkTo ?? -1)) tally.kept--;
     tally.unread.set(sent.id, position);
     this.places.set(sent.id, { chat: key, position, isNamed });
@@ -1402,16 +1405,6 @@ export class BaileysSessionStore {
       this.storedPreviews.delete(key);
       this.lastInbound.delete(key);
       this.noteUnread(key);
-    }
-    // None of what a dated deletion took is unread either once a message has re-created the chat, however late it comes.
-    for (const id of ids) {
-      const date = dated.get(id);
-      if (!date) continue;
-      const deleted = { to: Math.floor(date.bound / 1000), named: date.covered, ordered: date.ordered };
-      for (const key of this.ownTwins(id, lidIndex)) {
-        if ((this.tallies.get(key)?.deleted?.to ?? 0) > deleted.to) continue;
-        this.tallies.set(key, { unread: new Map(), kept: 0, keptTo: 0, deleted });
-      }
     }
     // The messages the table stores of these chats are weighed once they are read ({@link weighStored}), against what is
     // left of them in memory now.
@@ -2382,9 +2375,7 @@ export class BaileysSessionStore {
     const sid = this.sessionId;
     if (!store || !sid) return false;
     const lookup = this.markKeys(jid);
-    // A lid whose phone is mapped to more than one lid reads a mark under the phone as it reads the phone's row (below),
-    // which another holder's chat shares: a message of this chat re-creates this chat alone.
-    const mark = this.deletionMark(this.sharedPhoneOf(jid) ? [lookup[0]] : lookup);
+    const mark = this.deletionMarkOf(jid, lookup);
     if (mark) {
       // A message the deletion named belongs to the chat it deleted, whatever time it carries and whenever it comes.
       if (messageId && mark.covered.has(messageId)) return true;
@@ -2623,6 +2614,14 @@ export class BaileysSessionStore {
   private deletionCovers(jid: string, messageId: string): boolean {
     const mark = messageId ? this.deletionMark(this.markKeys(jid)) : undefined;
     return !!mark && !mark.cleared && mark.covered.has(messageId);
+  }
+
+  /**
+   * The mark of the chat's own deletion. A lid whose phone is mapped to more than one lid reads a mark under the phone as
+   * it reads the phone's row, which another holder's chat shares: a message of this chat re-creates this chat alone.
+   */
+  private deletionMarkOf(jid: string, lookup = this.markKeys(jid)): DeletionMark | undefined {
+    return this.deletionMark(this.sharedPhoneOf(jid) ? [lookup[0]] : lookup);
   }
 
   /** The keys a deletion of the chat can be marked under: its state key and the lids its rows can sit under. */

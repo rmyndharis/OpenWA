@@ -338,6 +338,7 @@ for (const steps of [
   'M2 deletion M3',
   'M2 deletion - M3',
   'M2 - deletion - M3',
+  'deletion - older - M3 - M2',
 ]) {
   test(`a message of the last second of a deletion goes with it, named or not: ${steps}`, async t => {
     const session = await startSocketSession(t);
@@ -360,9 +361,14 @@ for (const steps of [
       if (step === 'deletion') {
         act(session, ['deleteChat', PEER, '1'], { deleteChatAction }, -40);
         left = undefined;
+      } else if (step === 'older') {
+        const older = { messageRange: { lastMessageTimestamp: at + 3 } };
+        act(session, ['deleteChat', PEER, '0'], { deleteChatAction: older }, -45);
       } else if (step === 'M2') await receive('M2', 5);
-      else if (step === 'M3') await receive('M3', 6);
-      else {
+      else if (step === 'M3') {
+        await receive('M3', 6);
+        left = 1;
+      } else {
         session.sock.ev.flush();
         await lists(session, CHAT, left);
         session.sock.ev.buffer();
