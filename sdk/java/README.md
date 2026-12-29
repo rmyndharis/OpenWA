@@ -29,6 +29,9 @@ Java 17+, one runtime dependency ([Gson](https://github.com/google/gson)).
 implementation 'com.rmyndharis:openwa:0.22.0'
 ```
 
+If Maven Central does not have this version yet, use the newest one from its
+[version list](https://central.sonatype.com/artifact/com.rmyndharis/openwa/versions).
+
 ## Quickstart
 
 ```java
