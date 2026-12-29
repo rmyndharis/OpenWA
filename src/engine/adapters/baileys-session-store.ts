@@ -1161,7 +1161,7 @@ export class BaileysSessionStore {
    * Count the messages of one flush that their chats have to read, each once however often it is delivered. One that a
    * receipt of the same flush, or an earlier one, says was read leaves none before it unread. A message the phone
    * `handedOver` for one that came without its content brings no chat update of its own, and neither does one whose chat
-   * update the event buffer dropped with a deletion made before it.
+   * update the event buffer dropped with a deletion made before it, whether that removed the chat or not.
    */
   placeInbound(messages: FlushedMessage[], handedOver: boolean): void {
     const read: Array<[string, Position]> = [];
@@ -1176,7 +1176,8 @@ export class BaileysSessionStore {
       }
       let position = this.positionOf(key, sent.id, false);
       if (!position || known?.isNamed) {
-        const isDeleted = !this.chats.has(key) && !!this.deletionMark(this.markKeys(key));
+        const isDeleted =
+          !this.chats.has(key) && !!(this.tallies.get(key)?.deleted ?? this.deletionMark(this.markKeys(key)));
         // It can belong to the chat that was deleted.
         if (this.stillDeleted(key, this.toUnixSeconds(messageTimestamp), undefined, sent.id)) continue;
         if (handedOver || isDeleted) {

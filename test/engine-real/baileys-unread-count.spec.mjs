@@ -382,6 +382,37 @@ for (const steps of [
   });
 }
 
+// The library drops the chat update of the first message for the deletion, which the second keeps from being applied.
+for (const split of [false, true]) {
+  test(`a message under the lid of a contact is unread beside one under the phone, with a deletion of older ones between them${split ? ', each released on its own' : ''}`, async t => {
+    const session = await startSocketSession(t);
+    const LID = '484848484848484@lid';
+    const at = Number(now()) - 60;
+    session.sock.ev.emit('lid-mapping.update', { lid: LID, pn: PEER });
+    const receive = async (from, id, seconds) => {
+      session.inject(messageNode({ from, id, offline: '0', t: String(at + seconds) }, { conversation: id }));
+      await until(
+        () => session.written.some(xml => new RegExp(`^<receipt .*id='${id}'`).test(xml)),
+        `${id} to be taken`,
+      );
+      if (split) session.sock.ev.flush();
+      session.sock.ev.buffer();
+    };
+    session.sock.ev.buffer();
+    await receive(LID, 'M1', 3);
+    act(
+      session,
+      ['deleteChat', LID, '1'],
+      { deleteChatAction: { messageRange: { lastMessageTimestamp: at + 1 } } },
+      -50,
+    );
+    await receive(PEER, 'M2', 5);
+    session.sock.ev.flush();
+    await lists(session, CHAT, 1);
+    await lists(session, LID, 1);
+  });
+}
+
 test('a deletion that is told after a newer message leaves that one alone unread', async t => {
   const session = await startSocketSession(t);
   const at = Number(now()) - 60;
