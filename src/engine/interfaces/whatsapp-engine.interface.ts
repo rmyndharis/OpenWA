@@ -855,7 +855,7 @@ export interface PollVoteEvent {
   pollMessageId: string;
   /** Neutral id of the chat the poll was posted in. */
   chatId: string;
-  /** Neutral id of the voter (the account itself when it voted from its phone). */
+  /** Neutral id of the voter (the account itself for a vote of its own). */
   voterId: string;
   /**
    * The option texts now selected, capped to 32 options of 1024 characters like poll creation options
@@ -1581,6 +1581,11 @@ export interface MessageOperationsCapability {
    *
    * A poll whose options include duplicate texts will select ALL matching options; WhatsApp permits
    * duplicates, and the name is the only handle available.
+   *
+   * A text the poll does not offer is left out, and a request that matches none is refused: the empty
+   * selection it comes to would clear the vote. So is a vote in a chat or a group on a poll that has ended.
+   * Baileys votes in one-to-one chats and groups only, and refuses more options than the poll lets a voter
+   * select.
    */
   votePoll(chatId: string, pollMessageId: string, options: string[]): Promise<void>;
 

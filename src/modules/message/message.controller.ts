@@ -1085,19 +1085,29 @@ export class MessageController {
   @ApiResponse({
     status: 400,
     description:
-      'Session not active, the target message is not a poll, or `POLL_OPTION_NOT_FOUND`: none of the ' +
-      'option texts match the poll (the body lists `validOptions`). Nothing is sent, so the current vote stays.',
+      'Session not active, the target message is not a poll, the poll has ended (in a chat or a group), or ' +
+      '`POLL_OPTION_NOT_FOUND`: none of the option texts match the poll (the body lists `validOptions`). On Baileys, ' +
+      'also when the options are more than the poll lets a voter select. Nothing is sent, so the current vote stays.',
   })
-  @ApiResponse({ status: 404, description: 'Poll not found in the chat’s recent history' })
-  @ApiResponse({ status: 501, description: 'Not supported on the Baileys engine' })
+  @ApiResponse({ status: 404, description: MESSAGE_NOT_FOUND_404 })
+  @ApiResponse({
+    status: 501,
+    description:
+      'On Baileys, the poll is in a channel, a status or a broadcast list: that engine votes in one-to-one chats and ' +
+      'groups only. Nothing was sent.',
+  })
   @ApiResponse({
     status: 403,
-    description: 'WhatsApp Web does not allow the vote in a channel poll. Nothing was sent.',
+    description:
+      'WhatsApp refused the vote. On whatsapp-web.js this is answered for a channel poll only, where WhatsApp Web ' +
+      'does not allow the vote: nothing was sent.',
   })
-  @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
+  @ApiResponse({ status: 409, description: MESSAGE_CHANGE_409 })
   @ApiResponse({
     status: 503,
     description:
+      MESSAGE_CHANGE_503 +
+      ' ' +
       'The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the ' +
       'request budget. The change may or may not have been applied; ' +
       'repeating the request is safe, since it converges on the same state. For a channel poll, also when WhatsApp did ' +

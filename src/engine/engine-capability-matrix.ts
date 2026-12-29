@@ -448,9 +448,9 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
   },
   votePoll: {
     wwjs: { status: 'supported' },
-    baileys: { status: 'not-available', rootCause: 'adapter-gap' },
+    baileys: { status: 'supported' },
     evidence:
-      "wwjs Message.vote(selectedOptions: string[]) (index.d.ts) matches poll options BY NAME against msg.pollOptions and throws a bare STRING on a non-poll target (Message.js); baileys sendMessage(jid, { pollVote: { key, selectedOptions, messageSecret? } }) (Types/Message.d.ts, since 7.3.0) takes the options by name and finds the poll's secret in its own store or through getMessage; the adapter does not call it yet",
+      'wwjs Message.vote(selectedOptions: string[]) (index.d.ts) matches poll options BY NAME against msg.pollOptions and throws a bare STRING on a non-poll target (Message.js); baileys sendMessage(jid, { pollVote: { key, selectedOptions, messageSecret? } }) (Types/Message.d.ts, since 7.3.0) in a one-to-one chat or a group: any other jid, and a key of another chat than the vote goes to, is a Boom 400 (assertAddonChat, Socket/messages-send.js), so the adapter answers 501 for a poll elsewhere and names the chat it votes in. It hands over the texts it matched in the stored poll, and the secret of that poll: the library sends a text the poll does not offer, more options than it allows, and a vote on a poll that has ended, as they are',
   },
   sendAlbumMessage: {
     wwjs: { status: 'not-available', rootCause: 'library-limitation' },

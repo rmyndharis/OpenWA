@@ -279,16 +279,24 @@ describe('a keyed Baileys send refused with the not-ready 409', () => {
     await expect(withKey()).rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_OUTCOME_UNKNOWN' } });
   });
 
-  // A reaction, an edit, a delete and a pin change a message, so their answer says the change may or may not have been
-  // applied, not that a message may or may not have been sent.
+  // A reaction, an edit, a delete, a pin and a vote change a message, so their answer says the change may or may not
+  // have been applied, not that a message may or may not have been sent.
   it.each([
     ['a reaction', () => messaging.reactToMessage(LID, 'Q1', String.fromCodePoint(0x1f44d))],
     ['an edit', () => messaging.editMessage(LID, 'Q1', 'a new body')],
     ['a delete', () => messaging.deleteMessage(LID, 'Q1', true)],
     ['a pin', () => messaging.pinMessage(LID, 'Q1', 86_400)],
+    ['a vote', () => messaging.votePoll(LID, 'POLL', ['Yes'])],
   ])('answers that %s cut off by a replaced connection may or may not have been applied', async (_what, change) => {
+    const poll = {
+      pollCreationMessage: { name: 'Lunch?', options: [{ optionName: 'Yes' }] },
+      messageContextInfo: { messageSecret: Buffer.alloc(32) },
+    };
     getStoredMessage.mockImplementation((id: string) =>
-      Promise.resolve({ key: { remoteJid: LID, id, fromMe: true }, message: { conversation: 'mine' } }),
+      Promise.resolve({
+        key: { remoteJid: LID, id, fromMe: true },
+        message: id === 'POLL' ? poll : { conversation: 'mine' },
+      }),
     );
     loadLib.mockResolvedValue({
       proto: {

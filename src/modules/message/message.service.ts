@@ -1203,13 +1203,15 @@ export class MessageService implements PluginMessagePort {
     return { success: true };
   }
 
-  /**
-   * Cast a vote on a poll. Not supported on the Baileys engine, which surfaces as a 501 from the
-   * adapter. `options` are option texts — see the engine interface for why there are no ids.
-   */
+  /** Cast a vote on a poll. `options` are option texts: see the engine interface for why there are no ids. */
   async votePoll(sessionId: string, dto: { chatId: string; pollMessageId: string; options: string[] }) {
     const engine = this.getEngine(sessionId);
-    await engine.votePoll(dto.chatId, dto.pollMessageId, dto.options);
+    const { chatId, pollMessageId, options } = dto;
+    await engine.votePoll(
+      await this.engineChatOf(sessionId, { chatId, messageId: pollMessageId }),
+      pollMessageId,
+      options,
+    );
     return { success: true };
   }
 

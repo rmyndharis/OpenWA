@@ -9,6 +9,7 @@ import {
 } from '../interfaces/whatsapp-engine.interface';
 import { chatKind, parseWaId, toNeutralJid } from '../identity/wa-id';
 import { boundPollOptions, boundPollText } from './message-mapper';
+import { parseBaileysNumber } from './baileys-number';
 
 /**
  * Content types that change or annotate another message and carry nothing of their own: a poll vote,
@@ -1481,10 +1482,13 @@ export function mapBaileysStatus(status: number | null | undefined): DeliverySta
   }
 }
 
-/** Extract un-truncated poll question, raw options and multi-select flag from normalized content. */
+/**
+ * Extract un-truncated poll question, raw options, how many of them a voter may select (0: any) and when the poll ends
+ * (epoch ms) from normalized content.
+ */
 export function extractBaileysRawPoll(
   content: proto.IMessage | null | undefined,
-): { name: string; options: string[]; allowMultipleAnswers: boolean } | undefined {
+): { name: string; options: string[]; selectableCount: number; endsAt?: number } | undefined {
   const poll = pollCreationOf(content) ?? pollCreationOf(content?.pollCreationMessageV4?.message);
   if (!poll) return undefined;
   const options = (poll.options ?? [])
@@ -1494,7 +1498,8 @@ export function extractBaileysRawPoll(
   return {
     name: poll.name ?? '',
     options,
-    allowMultipleAnswers: poll.selectableOptionsCount !== 1,
+    selectableCount: poll.selectableOptionsCount ?? 0,
+    endsAt: parseBaileysNumber(poll.endTime),
   };
 }
 
@@ -1505,7 +1510,7 @@ export function extractBaileysPoll(content: proto.IMessage): IncomingMessage['po
   return {
     name: boundPollText(raw.name),
     options: boundPollOptions(raw.options),
-    allowMultipleAnswers: raw.allowMultipleAnswers,
+    allowMultipleAnswers: raw.selectableCount !== 1,
   };
 }
 

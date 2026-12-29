@@ -361,7 +361,7 @@ curl "$BASE/api/sessions/$SESSION_ID/messages/628123456789@c.us/true_62812345678
 
 #### POST /api/sessions/:sessionId/messages/vote-poll
 
-Vote on a poll (whatsapp-web.js only).
+Vote on a poll. On Baileys, in one-to-one chats and groups only.
 
 ```bash
 curl -X POST "$BASE/api/sessions/$SESSION_ID/messages/vote-poll" \
