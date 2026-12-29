@@ -2400,6 +2400,30 @@ describe('BulkMessageService.processBatch', () => {
       expect(batch.progress.failed).toBe(0);
     });
 
+    // A cancel made on another node is in the row alone, and the turn can be an hour away.
+    it.each([
+      ['its turn comes', () => pacing.batchWaitMs.mockReturnValueOnce(1).mockReturnValue(0)],
+      ['its turn is far away', () => pacing.batchWaitMs.mockReturnValue(1)],
+    ])('sends nothing more after a cancel elsewhere while it waited, and ends though %s', async (_label, wait) => {
+      repo.findOne.mockResolvedValueOnce(makeBatch(2)).mockResolvedValue({ status: BatchStatus.CANCELLED });
+      wait();
+
+      await runProcessBatch();
+
+      expect(pacing.assertSendAllowed).not.toHaveBeenCalled();
+      expect(engine.sendTextMessage).not.toHaveBeenCalled();
+      const [, end] = (repo.update.mock.calls as Array<[unknown, Partial<MessageBatch>]>).at(-1)!;
+      expect(end).toMatchObject({ status: BatchStatus.CANCELLED, completedAt: expect.any(Date) as unknown });
+      expect(end.progress).toMatchObject({ sent: 0, failed: 0, pending: 0, cancelled: 2 });
+    });
+
+    it('goes on when its row cannot be read while it waits', async () => {
+      repo.findOne.mockResolvedValueOnce(makeBatch(1)).mockRejectedValueOnce(new Error('database is locked'));
+      pacing.batchWaitMs.mockReturnValueOnce(1);
+      await runProcessBatch();
+      expect(engine.sendTextMessage).toHaveBeenCalledTimes(1);
+    });
+
     it('looks again while it waits, so a gap that is lifted meanwhile holds it up no longer', async () => {
       repo.findOne.mockResolvedValue(makeBatch(1));
       pacing.batchWaitMs.mockReturnValueOnce(60 * 60_000);
