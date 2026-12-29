@@ -138,7 +138,8 @@ stop counting toward either cap, and the next send to it counts as a new convers
 Also opt-in, with `SEND_PACING_ENABLED` on or off: `SEND_PACING_MIN_GAP_MS`, or a session's own
 `config.minGapMs`, sets the least time between two sends of a session, and `SEND_PACING_MAX_PER_HOUR`,
 or its `config.maxPerHour`, the most sends in any 60 minutes. A send that comes sooner, or is one too
-many, is refused, and a bulk batch waits.
+many, is refused, and a bulk batch waits. `randomizeDelay` adds its jitter to a minimum gap longer than the
+batch's delay too, so the items do not go out evenly spaced.
 
 Still not implemented: there is no per-minute cap and no media-specific delay. With
 pacing off — the default — the guidelines below are operator discipline, not something the gateway

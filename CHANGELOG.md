@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Bulk: `randomizeDelay` also varies the time between two items when the session's minimum gap is longer than the
+  batch's delay. The gap swallowed the random part, and the items went out evenly spaced
+  ([#2492](https://github.com/rmyndharis/OpenWA/issues/2492)). Thanks @7odaifa-ab.
+
 ## [0.43.0] - 2026-12-29
 
 ### Upgrade notes (behavior changes)
