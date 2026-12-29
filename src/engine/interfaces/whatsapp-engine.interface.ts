@@ -2136,9 +2136,6 @@ export interface PresenceCapability {
    * connect per `markOnlineOnConnect` (`available` by default), which would otherwise replace the
    * caller's choice on a transient reconnect. Replacing the engine drops the preference: stop,
    * restart, reconnect recovery, a watchdog recycle, or a takeover by another node.
-   *
-   * On Baileys this throws when the account push name is not set yet. `sendPresenceUpdate`
-   * resolves without sending in that case (`no name present, ignoring presence update request`).
    */
   setOnlinePresence(available: boolean): Promise<void>;
 

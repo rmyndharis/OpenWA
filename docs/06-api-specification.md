@@ -1067,10 +1067,7 @@ reconnect recovery, a watchdog recycle, or a takeover by another node. Re-issue 
 `session.status` reports `ready` again. On Baileys, typing, recording and outbound sends do not
 change global presence.
 
-Not best-effort — a failure surfaces instead of leaving the account silently online. On Baileys a
-`409` is also returned when the account push name has not synced yet: `sendPresenceUpdate` returns
-without sending until `creds.me.name` is set, and the endpoint refuses that case instead of
-reporting success.
+Not best-effort: a failure surfaces instead of leaving the account silently online.
 
 **Auth:** API key (OPERATOR) · **Scope:** session-scoped
 

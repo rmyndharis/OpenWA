@@ -715,3 +715,10 @@ test('of the receipts that arrive together after a reconnect none takes back or 
     ['TYPED', 'message.sent'],
   ]);
 });
+
+test('own presence goes out for an account whose name has not synced', async t => {
+  const session = await startSocketSession(t);
+  session.sock.authState.creds.me.name = undefined;
+  await session.adapter.setOnlinePresence(false);
+  assert.equal(session.written.at(-1), "<presence type='unavailable'/>");
+});

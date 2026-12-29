@@ -1,4 +1,3 @@
-import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { WwebjsChats } from './wwebjs-chats';
 import { BaileysMessaging, type BaileysMessagingHost } from './baileys-messaging';
 import { createLogger } from '../../common/services/logger.service';
@@ -77,16 +76,8 @@ describe('WwebjsChats.setOnlinePresence', () => {
 });
 
 describe('BaileysMessaging.setOnlinePresence', () => {
-  function makeMessaging(name: string | null = 'Me'): {
-    messaging: BaileysMessaging;
-    sock: { sendPresenceUpdate: jest.Mock; user?: { name?: string } };
-  } {
-    const sock = {
-      sendPresenceUpdate: jest.fn().mockResolvedValue(undefined),
-      // The live credentials Baileys reads. null means creds.me itself is missing; '' is the empty name
-      // Baileys also ignores.
-      authState: { creds: name === null ? {} : { me: { id: '628999:12@s.whatsapp.net', name } } },
-    };
+  function makeMessaging(): { messaging: BaileysMessaging; sock: { sendPresenceUpdate: jest.Mock } } {
+    const sock = { sendPresenceUpdate: jest.fn().mockResolvedValue(undefined) };
     const host = {
       ensureReady: jest.fn(),
       getSocket: () => sock as unknown as WASocket,
@@ -114,33 +105,6 @@ describe('BaileysMessaging.setOnlinePresence', () => {
     const { messaging, sock } = makeMessaging();
     sock.sendPresenceUpdate.mockRejectedValue(new Error('socket closed'));
     await expect(messaging.setOnlinePresence(true)).rejects.toThrow('socket closed');
-  });
-
-  it('refuses when the push name is not set — Baileys would resolve without sending', async () => {
-    const { messaging, sock } = makeMessaging(null);
-    await expect(messaging.setOnlinePresence(true)).rejects.toBeInstanceOf(EngineNotReadyError);
-    expect(sock.sendPresenceUpdate).not.toHaveBeenCalled();
-  });
-
-  it('publishes once the name has synced, though the socket was built before the account had one', async () => {
-    const { messaging, sock } = makeMessaging('Synced Name');
-    // sock.user is the copy of creds.me taken when the socket was built, right after the link.
-    sock.user = {};
-    await messaging.setOnlinePresence(false);
-    expect(sock.sendPresenceUpdate).toHaveBeenCalledWith('unavailable');
-  });
-
-  it('refuses while the live credentials have no name, whatever the build-time copy holds', async () => {
-    const { messaging, sock } = makeMessaging(null);
-    sock.user = { name: 'Stale' };
-    await expect(messaging.setOnlinePresence(true)).rejects.toBeInstanceOf(EngineNotReadyError);
-    expect(sock.sendPresenceUpdate).not.toHaveBeenCalled();
-  });
-
-  it('refuses an empty push name the same way Baileys treats a missing one', async () => {
-    const { messaging, sock } = makeMessaging('');
-    await expect(messaging.setOnlinePresence(false)).rejects.toBeInstanceOf(EngineNotReadyError);
-    expect(sock.sendPresenceUpdate).not.toHaveBeenCalled();
   });
 
   it('sends composing as a per-chat update and nothing global', async () => {

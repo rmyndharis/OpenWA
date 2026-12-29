@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the gap instead. The five SDKs carry `minGapMs`
   ([#2384](https://github.com/rmyndharis/OpenWA/issues/2384)). Thanks @tuandtb0801.
 
+### Changed
+
+- Baileys: `PUT /api/sessions/:sessionId/presence` works right after a link, before the account's push name has synced.
+  It answered `409` until then.
+
 ### Dependencies
 
 - Update `@whiskeysockets/baileys` to 7.3.1. A send to a large group no longer holds up the other sessions while it is
