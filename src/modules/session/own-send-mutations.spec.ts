@@ -78,7 +78,11 @@ describe('an own-send echo losing its first insert to the REST writer', () => {
       engines,
       hooks as never,
       {} as never,
-      { assertSendAllowed: () => Promise.resolve(), recordSendSuccess: () => undefined } as never,
+      {
+        handOver: (_: string, send: () => unknown) => send(),
+        assertSendAllowed: () => Promise.resolve(),
+        recordSendSuccess: () => undefined,
+      } as never,
     );
     try {
       await sender.sendPoll('s1', { chatId: '100@c.us', name: 'Question', options: ['A', 'B'] });

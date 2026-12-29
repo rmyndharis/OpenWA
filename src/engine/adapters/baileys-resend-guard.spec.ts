@@ -171,14 +171,17 @@ describe('a request from somebody a group message was not sent by', () => {
   });
 
   it.each([
-    [true, 'fewer members than it counts', { ...listing({ id: ANN }), size: 2 }],
-    [true, 'the admins of a community alone', { ...listing({ id: ANN, admin: 'admin' }), isCommunityAnnounce: true }],
-    [true, 'the admins in the group of the community', { ...listing({ id: ANN, admin: 'admin' }), isCommunity: true }],
+    [false, 'fewer members than it counts', { ...listing({ id: ANN }), size: 2 }],
+    [false, 'the admins of a community alone', { ...listing({ id: ANN, admin: 'admin' }), isCommunityAnnounce: true }],
+    [false, 'the admins in the group of the community', { ...listing({ id: ANN, admin: 'admin' }), isCommunity: true }],
     [false, 'the members of a community too', { ...listing({ id: ANN }), isCommunityAnnounce: true, size: 1 }],
     [false, 'a group of admins', { ...listing({ id: ANN, admin: 'admin' }), size: 1 }],
   ])('is allowed (%p) where WhatsApp names %s', async (allowed, _names, group) => {
     roster = group;
     expect(await allows(GROUP, 'M1', EVE)).toBe(allowed);
+    expect(await allows(GROUP, 'M1', ANN)).toBe(true);
+    guard.record(GROUP, 'M2', [EVE]);
+    expect(await allows(GROUP, 'M2', EVE)).toBe(true);
   });
 
   it('is refused when the group cannot be read twice, and the next request reads it again', async () => {

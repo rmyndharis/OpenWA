@@ -210,6 +210,18 @@ describe('BaileysSessionStore', () => {
     expect(store.listChats()).toHaveLength(2);
   });
 
+  it.each(['contact', 'lid_contact'])('lets go of the saved name when a %s action is taken back', type => {
+    const id = '628111@s.whatsapp.net';
+    store.upsertContacts([{ id, name: 'Alice', notify: 'Al' }]);
+    store.noteSyncAction({ type, id, at: 1 });
+    store.noteSyncAction({ type: 'mute', id, at: 1, removed: true });
+    expect(store.findContact(id)).toMatchObject({ name: 'Alice', isMyContact: true });
+
+    store.noteSyncAction({ type, id, at: 1, removed: true });
+    expect(store.findContact(id)).toMatchObject({ name: undefined, pushName: 'Al', isMyContact: false });
+    expect(store.listContacts()).toEqual([]);
+  });
+
   /**
    * Baileys documents `name` as the one YOU saved and `notify` as the pushname the contact set
    * themselves, so a contact carrying only `notify` is not in the addressbook. Reporting true for

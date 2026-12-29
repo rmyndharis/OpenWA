@@ -1132,7 +1132,7 @@
         ]
       },
       "patch": {
-        "description": "Merges the supplied keys into the session config; omitted keys are left unchanged and an explicit null clears a key back to its default. No restart is required or performed. `autoRejectCalls` is re-read on every incoming call and `linkPreview` on every `send-text` or `send-template`, so both apply immediately; the two reconnect settings are read once per start and therefore apply on the next start.",
+        "description": "Merges the supplied keys into the session config; omitted keys are left unchanged and an explicit null clears a key back to its default. No restart is required or performed. `autoRejectCalls` is re-read on every incoming call, `linkPreview` on every `send-text` or `send-template`, and `quietHours` and `minGapMs` on every send, so they apply immediately; the two reconnect settings are read once per start and therefore apply on the next start.",
         "operationId": "SessionController_updateConfig",
         "parameters": [
           {
@@ -2563,7 +2563,7 @@
     },
     "/api/sessions/{sessionId}/presence": {
       "put": {
-        "description": "Publishes whether this account appears online. WhatsApp routes notifications away from the phone while a linked device announces itself online, so a headless bot that never goes offline suppresses the phone's own alerts — set `available: false` to hand them back.\n\nA successful call is remembered for the life of the running engine and re-applied once each time that connection opens, including a Baileys transient reconnect: the socket announces itself on connect (`available` unless `BAILEYS_MARK_ONLINE_ON_CONNECT=false`), which would otherwise replace the caller's choice. The preference is dropped whenever the gateway replaces the engine: stop, restart, reconnect recovery, a watchdog recycle, or a takeover by another node. Re-issue it after `session.status` reports `ready` again. On Baileys, typing, recording and outbound sends do not publish global presence.\n\nOn Baileys the call fails with 409 when the account push name has not synced yet — the library would otherwise accept the request and send nothing. Supported on both engines.",
+        "description": "Publishes whether this account appears online. WhatsApp routes notifications away from the phone while a linked device announces itself online, so a headless bot that never goes offline suppresses the phone's own alerts — set `available: false` to hand them back.\n\nA successful call is remembered for the life of the running engine and re-applied once each time that connection opens, including a Baileys transient reconnect: the socket announces itself on connect (`available` unless `BAILEYS_MARK_ONLINE_ON_CONNECT=false`), which would otherwise replace the caller's choice, as would a change of the account's push name, after which it is re-applied too. The preference is dropped whenever the gateway replaces the engine: stop, restart, reconnect recovery, a watchdog recycle, or a takeover by another node. Re-issue it after `session.status` reports `ready` again. On Baileys, typing, recording and outbound sends do not publish global presence. Supported on both engines.",
         "operationId": "SessionController_setOnlinePresence",
         "parameters": [
           {
@@ -2638,7 +2638,7 @@
             }
           },
           "409": {
-            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval. On Baileys this route also answers `409` for a `ready` session whose account push name has not synced yet. Nothing was sent, and a retry succeeds only once the name has synced.",
+            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20105,7 +20105,7 @@
   },
   "info": {
     "title": "OpenWA API",
-    "description": "Open Source WhatsApp API Gateway - Free, Self-Hosted HTTP API\n\n**Gateway-wide responses.** Three statuses are returned by middleware before routing, so any operation can emit them:\n\n- `415 Unsupported Media Type` — the request body carries a `Content-Encoding` other than `identity`. The aggregate in-flight body cap counts wire bytes, so a compressed body would be admitted on its compressed size and then inflated past the memory it is meant to bound. Send the body uncompressed.\n- `413 Payload Too Large`: the declared `Content-Length` is more than the gateway could hold in flight for this caller even when idle, exceeds `Number.MAX_SAFE_INTEGER`, or is non-canonical/unparseable without `Transfer-Encoding`. The body is not read; retrying it unchanged cannot succeed.\n- `503 Service Unavailable` with `Retry-After` — the gateway already has too much request body data in flight (the body is not read; retry after the given delay), or, without `Retry-After`, shutdown teardown has begun: every route except `/api/health` and `/api/health/*` then answers it with `Connection: close`.\n\nEvery operation that takes an API key can also answer `429 Too Many Requests` (the per-IP rate-limit windows; with send pacing or quiet hours set, a send can also be refused with `code: SEND_PACING_LIMITED`, the refusing rule in `reason`, and `retryAfterSeconds`) and `500 Internal Server Error` (an unexpected failure, or `code: ENGINE_PAGE_ERROR` when WhatsApp Web threw inside the page during a whatsapp-web.js send or status post). Error bodies follow the `ErrorResponse` schema.",
+    "description": "Open Source WhatsApp API Gateway - Free, Self-Hosted HTTP API\n\n**Gateway-wide responses.** Three statuses are returned by middleware before routing, so any operation can emit them:\n\n- `415 Unsupported Media Type` — the request body carries a `Content-Encoding` other than `identity`. The aggregate in-flight body cap counts wire bytes, so a compressed body would be admitted on its compressed size and then inflated past the memory it is meant to bound. Send the body uncompressed.\n- `413 Payload Too Large`: the declared `Content-Length` is more than the gateway could hold in flight for this caller even when idle, exceeds `Number.MAX_SAFE_INTEGER`, or is non-canonical/unparseable without `Transfer-Encoding`. The body is not read; retrying it unchanged cannot succeed.\n- `503 Service Unavailable` with `Retry-After` — the gateway already has too much request body data in flight (the body is not read; retry after the given delay), or, without `Retry-After`, shutdown teardown has begun: every route except `/api/health` and `/api/health/*` then answers it with `Connection: close`.\n\nEvery operation that takes an API key can also answer `429 Too Many Requests` (the per-IP rate-limit windows; with send pacing, a minimum gap or quiet hours set, a send can also be refused with `code: SEND_PACING_LIMITED`, the refusing rule in `reason`, and `retryAfterSeconds`) and `500 Internal Server Error` (an unexpected failure, or `code: ENGINE_PAGE_ERROR` when WhatsApp Web threw inside the page during a whatsapp-web.js send or status post). Error bodies follow the `ErrorResponse` schema.",
     "version": "0.42.1",
     "contact": {
       "name": "OpenWA",
@@ -21050,7 +21050,7 @@
           },
           "config": {
             "type": "object",
-            "description": "Session configuration. Only five keys are read: autoRejectCalls (boolean, default false, Baileys engine only) rejects incoming calls as soon as they ring, and the call.received event is still emitted first; maxReconnectAttempts (0-20, default unlimited) caps consecutive reconnects (the count restarts once the session has stayed READY for 5 minutes); reconnectBaseDelay (1000-300000 ms, default 5000) sets the backoff base, both for the gateway's own reconnect only (on Baileys the engine retries a transient drop itself, with a fixed backoff and no cap); linkPreview (boolean, default unset) is the link preview of a send-text or send-template that sets neither linkPreview nor customLinkPreview; and quietHours (false, or { start, end, timeZone? } in whole hours 0-23 with start != end and an IANA zone) is the session's own quiet hours, overriding SEND_QUIET_HOURS. Anything else is stored but ignored, up to 16384 bytes for the whole object serialised as JSON (a larger one is refused with 400). All five can be changed later with PATCH /api/sessions/{sessionId}/config without a restart: autoRejectCalls applies from the next incoming call, linkPreview and quietHours from the next send, the two reconnect settings from the next session start.",
+            "description": "Session configuration. Only six keys are read: autoRejectCalls (boolean, default false, Baileys engine only) rejects incoming calls as soon as they ring, and the call.received event is still emitted first; maxReconnectAttempts (0-20, default unlimited) caps consecutive reconnects (the count restarts once the session has stayed READY for 5 minutes); reconnectBaseDelay (1000-300000 ms, default 5000) sets the backoff base, both for the gateway's own reconnect only (on Baileys the engine retries a transient drop itself, with a fixed backoff and no cap); linkPreview (boolean, default unset) is the link preview of a send-text or send-template that sets neither linkPreview nor customLinkPreview; quietHours (false, or { start, end, timeZone? } in whole hours 0-23 with start != end and an IANA zone) is the session's own quiet hours, overriding SEND_QUIET_HOURS; and minGapMs (0-3600000 ms, 0 or false for none) is the minimum gap between two sends of the session, overriding SEND_PACING_MIN_GAP_MS. Anything else is stored but ignored, up to 16384 bytes for the whole object serialised as JSON (a larger one is refused with 400). All six can be changed later with PATCH /api/sessions/{sessionId}/config without a restart: autoRejectCalls applies from the next incoming call, linkPreview, quietHours and minGapMs from the next send, the two reconnect settings from the next session start.",
             "example": {
               "autoRejectCalls": false,
               "maxReconnectAttempts": 5,
@@ -21265,6 +21265,12 @@
                 ]
               }
             ]
+          },
+          "minGapMs": {
+            "type": "integer",
+            "description": "This session's own minimum gap between two sends, in milliseconds: `0` for none, or `null` when it follows `SEND_PACING_MIN_GAP_MS`",
+            "example": 3000,
+            "nullable": true
           }
         },
         "required": [
@@ -21272,7 +21278,8 @@
           "maxReconnectAttempts",
           "reconnectBaseDelay",
           "linkPreview",
-          "quietHours"
+          "quietHours",
+          "minGapMs"
         ]
       },
       "UpdateSessionConfigDto": {
@@ -21320,6 +21327,14 @@
                 ]
               }
             ]
+          },
+          "minGapMs": {
+            "type": "integer",
+            "description": "Minimum gap between two sends of this session, in milliseconds. A send that follows the previous one sooner is refused at once with `429 SEND_PACING_LIMITED`, and `retryAfterSeconds` counts the rest of the gap; a bulk batch waits for it instead. `0` (or `false`) means no gap for this session even when `SEND_PACING_MIN_GAP_MS` sets one, and `null` goes back to `SEND_PACING_MIN_GAP_MS`. Takes effect from the next send, and the session is not restarted.",
+            "minimum": 0,
+            "maximum": 3600000,
+            "example": 3000,
+            "nullable": true
           }
         }
       },
@@ -23412,7 +23427,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "With `SEND_PACING_LIMITED`: the rule that refused the send, `daily_cap`, `cold_daily_cap`, `breaker_open` or `quiet_hours`. Later releases can add rules.",
+            "description": "With `SEND_PACING_LIMITED`: the rule that refused the send, `daily_cap`, `cold_daily_cap`, `breaker_open` or `quiet_hours`. Later releases can add rules. Never `min_gap`: a batch waits for the minimum gap.",
             "example": "daily_cap"
           },
           "retryAfterSeconds": {
@@ -28821,7 +28836,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "With SEND_PACING_LIMITED: the send pacing rule that refused the send, daily_cap, cold_daily_cap, breaker_open or quiet_hours. Later releases can add rules."
+            "description": "With SEND_PACING_LIMITED: the send pacing rule that refused the send, daily_cap, cold_daily_cap, breaker_open, quiet_hours or min_gap. Later releases can add rules."
           },
           "retryAfterSeconds": {
             "type": "integer",

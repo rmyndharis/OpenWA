@@ -250,9 +250,9 @@ export class SessionController {
     description:
       'Merges the supplied keys into the session config; omitted keys are left unchanged and an ' +
       'explicit null clears a key back to its default. No restart is required or performed. ' +
-      '`autoRejectCalls` is re-read on every incoming call and `linkPreview` on every `send-text` ' +
-      'or `send-template`, so both apply immediately; the two reconnect settings are read once ' +
-      'per start and therefore apply on the next start.',
+      '`autoRejectCalls` is re-read on every incoming call, `linkPreview` on every `send-text` ' +
+      'or `send-template`, and `quietHours` and `minGapMs` on every send, so they apply immediately; the two ' +
+      'reconnect settings are read once per start and therefore apply on the next start.',
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   // Stated whole: a body built from the schema would set every key of the session, quiet hours among them.
@@ -278,7 +278,7 @@ export class SessionController {
     await this.auditService.logInfo(AuditAction.SESSION_CONFIG_UPDATED, {
       sessionId: id,
       // The resulting state, not the request: a merge patch is meaningless in an audit trail without
-      // knowing what it merged into. Only the five recognised keys, never the raw column.
+      // knowing what it merged into. Only the six recognised keys, never the raw column.
       metadata: { ...config },
     });
     return config;
@@ -873,24 +873,17 @@ export class SessionController {
       'A successful call is remembered for the life of the running engine and re-applied once each ' +
       'time that connection opens, including a Baileys transient reconnect: the socket announces ' +
       'itself on connect (`available` unless `BAILEYS_MARK_ONLINE_ON_CONNECT=false`), which would ' +
-      "otherwise replace the caller's choice. The preference is dropped whenever the gateway replaces " +
+      "otherwise replace the caller's choice, as would a change of the account's push name, after which it is " +
+      're-applied too. The preference is dropped whenever the gateway replaces ' +
       'the engine: stop, restart, reconnect recovery, a watchdog recycle, or a takeover by another ' +
       'node. Re-issue it after `session.status` reports `ready` again. On Baileys, typing, recording ' +
-      'and outbound sends do not publish global presence.\n\n' +
-      'On Baileys the call fails with 409 when the account push name has not synced yet — the ' +
-      'library would otherwise accept the request and send nothing. Supported on both engines.',
+      'and outbound sends do not publish global presence. Supported on both engines.',
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiResponse({ status: 200, description: 'Presence published', type: SessionActionResponseDto })
   @ApiResponse({ status: 400, description: 'Session not started, or validation failed' })
   @ApiResponse({ status: 404, description: 'Session not found' })
-  @ApiResponse({
-    status: 409,
-    description:
-      ENGINE_NOT_READY_409 +
-      ' On Baileys this route also answers `409` for a `ready` session whose account push name has ' +
-      'not synced yet. Nothing was sent, and a retry succeeds only once the name has synced.',
-  })
+  @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   @ApiResponse({
     status: 503,
     description:

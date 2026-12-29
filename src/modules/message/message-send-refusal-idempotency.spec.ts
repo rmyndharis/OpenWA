@@ -41,7 +41,12 @@ describe('a keyed send refused before anything reaches WhatsApp', () => {
   let service: MessageSendService;
   let repository: Record<string, jest.Mock>;
   let release: jest.Mock;
-  let pacing: { assertSendAllowed: jest.Mock; recordSendFailure: jest.Mock; recordSendSuccess: jest.Mock };
+  let pacing: {
+    handOver: (sessionId: string, send: () => unknown) => unknown;
+    assertSendAllowed: jest.Mock;
+    recordSendFailure: jest.Mock;
+    recordSendSuccess: jest.Mock;
+  };
   let hooks: { execute: jest.Mock };
   let ds: DataSource;
   let interceptor: SendIdempotencyInterceptor;
@@ -133,6 +138,7 @@ describe('a keyed send refused before anything reaches WhatsApp', () => {
     } as unknown as IWhatsAppEngine);
     release = jest.fn();
     pacing = {
+      handOver: (_: string, send: () => unknown) => send(),
       assertSendAllowed: jest.fn().mockResolvedValue(release),
       recordSendFailure: jest.fn(),
       recordSendSuccess: jest.fn(),

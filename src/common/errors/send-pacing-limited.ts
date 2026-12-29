@@ -13,3 +13,10 @@ export function isPacingLimitedError(error: unknown): boolean {
   const body = error.getResponse();
   return typeof body === 'object' && body !== null && (body as { code?: string }).code === SEND_PACING_LIMITED;
 }
+
+/** Whether a pacing refusal came from the session's minimum gap, which a caller that can wait waits out. */
+export function isMinGapRefusal(error: unknown): boolean {
+  return (
+    isPacingLimitedError(error) && ((error as HttpException).getResponse() as { reason?: string }).reason === 'min_gap'
+  );
+}

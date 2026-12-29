@@ -41,10 +41,13 @@ describe('SDK compatibility note', () => {
     'sdk/java/README.md',
     'sdk/php/README.md',
     'docs/18-sdk-design.md',
-  ])('%s names the session linkPreview and quietHours keys and the gateway release each needs', path => {
+  ])('%s names the gateway release that linkPreview, quietHours, lastMessageFromMe and storeMedia need', path => {
     expect(requirementsParagraph(path)).toMatch(/`linkPreview` key of a session's config[^`]*OpenWA 0\.30\.3/);
     expect(requirementsParagraph(path)).toMatch(
       /`quietHours` key of a session's config and .{0,70} require OpenWA 0\.41\.3/,
+    );
+    expect(requirementsParagraph(path)).toMatch(
+      /lastMessageFromMe`.{0,300}`messages(?:\.|->)store_?Media`.{0,80} require OpenWA 0\.42\.1/i,
     );
   });
 

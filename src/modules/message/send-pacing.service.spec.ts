@@ -16,7 +16,7 @@ import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { SsrfBlockedError } from '../../common/security/ssrf-guard';
-import { computeSendPacingConfig, type SendPacingConfig } from './send-pacing.config';
+import { computeSendPacingConfig, minGapEnvError, parseMinGap, type SendPacingConfig } from './send-pacing.config';
 import { getSendPacingRefusals, resetSendPacingRefusals } from '../../common/metrics/send-pacing-metrics';
 import { notifySessionQuietHoursChanged } from '../../common/utils/quiet-hours';
 import { MessageDirection, type Message } from './entities/message.entity';
@@ -374,6 +374,309 @@ describe('SendPacingService', () => {
     });
   });
 
+  describe('the minimum gap', () => {
+    const START = 1_700_000_000_000;
+    const at = (ms: number) => jest.setSystemTime(START + ms);
+    beforeEach(() => jest.useFakeTimers({ now: START, doNotFake: ['nextTick', 'setImmediate'] }));
+    afterEach(() => jest.useRealTimers());
+
+    type Service = ReturnType<typeof build>['service'];
+    /** A send that passes and reaches the engine at once. */
+    const send = async (service: Service, sessionId = 's1', chatId?: string): Promise<void> => {
+      await service.assertSendAllowed(sessionId, chatId);
+      await service.handOver(sessionId, () => Promise.resolve());
+    };
+
+    it('refuses a send that follows another inside the gap, and says how long is left', async () => {
+      const { service, count, audit } = build({ enabled: false, minGapMs: 5_000 });
+      await send(service, 's1', 'a@c.us');
+
+      at(2_000);
+      const body = await expectPacingRefusal(service.assertSendAllowed('s1', 'b@c.us'));
+
+      expect(body.reason).toBe('min_gap');
+      expect(body.code).toBe(SEND_PACING_LIMITED);
+      expect(body.retryAfterSeconds).toBe(3);
+      expect(getSendPacingRefusals().get('min_gap')).toBe(1);
+      expect(auditCall(audit.logWarn)[1].metadata?.rule).toBe('min_gap');
+      // Fail-fast and its own opt-in: the caps stay off, so a refusal reads no row.
+      expect(count).not.toHaveBeenCalled();
+      // Another session has its own gap.
+      await send(service, 's2');
+
+      at(5_000);
+      await send(service, 's1', 'c@c.us');
+    });
+
+    it('does nothing when no gap is set', async () => {
+      const { service } = build({ enabled: false, minGapMs: null });
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+      expect(service.minGapWaitMs('s1')).toBe(0);
+    });
+
+    it('counts from the hand-over, and lets no other send past one on its way there', async () => {
+      const { service } = build({ enabled: false, minGapMs: 5_000 });
+      await service.assertSendAllowed('s1', 'a@c.us');
+
+      // The first send is in its typing pause, longer than the gap has been running.
+      at(4_900);
+      expect((await expectPacingRefusal(service.assertSendAllowed('s1', 'b@c.us'))).retryAfterSeconds).toBe(5);
+      await service.handOver('s1', () => Promise.resolve());
+
+      at(9_000);
+      expect((await expectPacingRefusal(service.assertSendAllowed('s1', 'b@c.us'))).retryAfterSeconds).toBe(1);
+      at(9_900);
+      await send(service, 's1', 'b@c.us');
+    });
+
+    it('stops waiting for a send that never reaches the engine', async () => {
+      const { service } = build({ enabled: false, minGapMs: 5_000 });
+      await service.assertSendAllowed('s1');
+      at(5 * 60_000 - 1);
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+      at(5 * 60_000);
+      await send(service);
+    });
+
+    it.each([false, true])('leaves the gap as it was when nothing goes out (caps on: %p)', async enabled => {
+      const { service } = build({ enabled, minGapMs: 5_000 });
+      const gaps = (service as unknown as { gaps: Map<string, unknown> }).gaps;
+
+      // Given up before the engine is asked: a plugin's veto, a body without media, a stopped session.
+      (await service.assertSendAllowed('s1', 'a@c.us', { whilePreparing: true }))?.();
+      expect(gaps.size).toBe(0);
+      await send(service, 's1', 'a@c.us');
+
+      // The gap of the send before still counts after another was given up or was not sent.
+      at(5_000);
+      (await service.assertSendAllowed('s1', 'a@c.us', { whilePreparing: true }))?.();
+      await service.assertSendAllowed('s1', 'a@c.us');
+      const refused = markNothingSent(new HttpException('no media', 400));
+      await expect(service.handOver('s1', () => Promise.reject(refused))).rejects.toBe(refused);
+      expect(service.minGapWaitMs('s1')).toBe(0);
+
+      // One that may have gone out counts.
+      await service.assertSendAllowed('s1', 'a@c.us');
+      await expect(service.handOver('s1', () => Promise.reject(new Error('timeout')))).rejects.toThrow('timeout');
+      expect(service.minGapWaitMs('s1')).toBe(5_000);
+    });
+
+    it('keeps the gap of a later send when an earlier one turns out not to be sent', async () => {
+      const { service } = build({ enabled: false, minGapMs: 5_000 });
+      await service.assertSendAllowed('s1');
+      let fail!: (error: Error) => void;
+      const slow = service.handOver('s1', () => new Promise<void>((_, reject) => (fail = reject)));
+      at(5_000);
+      await send(service);
+
+      fail(markNothingSent(new Error('upload refused')));
+      await expect(slow).rejects.toThrow('upload refused');
+      expect(service.minGapWaitMs('s1')).toBe(5_000);
+    });
+
+    it('is judged after the breaker and leaves the gap to the send no other rule refuses', async () => {
+      const { service } = build({ minGapMs: 5_000, breakerThreshold: 1, warmupSchedule: [1000] });
+      await send(service, 's1', 'a@c.us');
+      service.recordSendFailure('s1');
+      for (let i = 0; i < 3; i++) {
+        expect((await expectPacingRefusal(service.assertSendAllowed('s1', 'a@c.us'))).reason).toBe('breaker_open');
+      }
+
+      const capped = build({ minGapMs: 5_000, warmupSchedule: [10] }, 10);
+      for (let i = 0; i < 3; i++) {
+        expect((await expectPacingRefusal(capped.service.assertSendAllowed('s1', 'a@c.us'))).reason).toBe('daily_cap');
+      }
+    });
+
+    it('lets one of the sends that arrive together through while the caps are read', async () => {
+      const { service } = build({ minGapMs: 5_000, warmupSchedule: [1000] });
+      const results = await Promise.allSettled(
+        Array.from({ length: 5 }, () => service.assertSendAllowed('s1', 'a@c.us')),
+      );
+      expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    });
+
+    it('does not judge a send twice when its count crosses midnight UTC', async () => {
+      const { service, count } = build({ minGapMs: 5_000, warmupSchedule: [1000] });
+      count.mockImplementationOnce(() => {
+        jest.setSystemTime(Date.now() + 24 * 60 * 60_000);
+        return Promise.resolve(0);
+      });
+      await send(service, 's1', 'a@c.us');
+      expect(count).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([false, true])('neither holds up an edit nor counts it (caps on: %p)', async enabled => {
+      const { service } = build({ enabled, minGapMs: 5_000 });
+      await send(service, 's1', 'a@c.us');
+      at(1_000);
+      await expect(service.assertSendAllowed('s1', 'a@c.us', { hold: false })).resolves.toBeUndefined();
+      expect(service.minGapWaitMs('s1')).toBe(4_000);
+    });
+
+    const batchItem = async (service: Service) => {
+      await service.assertSendAllowed('s1');
+      await service.handOver('s1', () => Promise.resolve(), 'batch');
+    };
+
+    it('gives a send that was refused its turn between the items of a batch', async () => {
+      const { service } = build({ enabled: false, minGapMs: 5_000 });
+      await batchItem(service);
+      expect(service.batchWaitMs('s1')).toBe(5_000);
+
+      at(2_500);
+      expect((await expectPacingRefusal(service.assertSendAllowed('s1'))).retryAfterSeconds).toBe(3);
+      // The caller is back within three seconds and a little more, so the batch leaves it the turn.
+      at(5_000);
+      expect(service.batchWaitMs('s1')).toBe(2_000);
+      at(5_600);
+      await send(service);
+
+      // The next turn is the batch's, although another send was refused.
+      at(6_000);
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+      at(10_600);
+      expect(service.batchWaitMs('s1')).toBe(0);
+      await batchItem(service);
+
+      // One that does not come back holds the batch up no longer than that, and the gap that counts is the current one.
+      at(11_000);
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+      expect(service.batchWaitMs('s1')).toBe(6_600);
+      notifySessionQuietHoursChanged('s1', { minGapMs: 1_000 });
+      expect(service.batchWaitMs('s1')).toBe(2_600);
+      notifySessionQuietHoursChanged('s1', { minGapMs: 0 });
+      expect(service.batchWaitMs('s1')).toBe(0);
+    });
+
+    it('keeps a turn once for a refused send, however short the gap is', async () => {
+      const { service } = build({ enabled: false, minGapMs: 500 });
+      await batchItem(service);
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+      at(500);
+      await send(service);
+      at(1_000);
+      await batchItem(service);
+      // Nobody was refused since.
+      expect(service.batchWaitMs('s1')).toBe(500);
+    });
+
+    it('applies a gap that is set later to the send after the last one', async () => {
+      const { service } = build({ enabled: false, minGapMs: null });
+      await send(service);
+      at(1_000);
+      notifySessionQuietHoursChanged('s1', { minGapMs: 5_000 });
+      expect((await expectPacingRefusal(service.assertSendAllowed('s1'))).retryAfterSeconds).toBe(4);
+    });
+
+    it('counts an album as one send, which keeps the others out until its last photo', async () => {
+      const { service } = build({ enabled: false, minGapMs: 5_000 });
+      await service.assertSendAllowed('s1', 'a@c.us');
+      await service.assertSendAllowed('s1', 'a@c.us', { sameSend: true });
+      await service.assertSendAllowed('s1', 'a@c.us', { sameSend: true });
+      const tooLate = new HttpException('the third photo is no image', 400);
+      const album = service.handOver(
+        's1',
+        async () => {
+          for (const photo of [1, 2, 3]) {
+            // Four minutes each: longer than the gap, and all three longer than one send may stay on its way.
+            at(photo * 240_000 - 1);
+            await expectPacingRefusal(service.assertSendAllowed('s1', 'b@c.us'));
+            at(photo * 240_000);
+            service.noteAlbumPhoto('s1');
+          }
+          throw tooLate;
+        },
+        'album',
+      );
+      // Its header and photos went out, whatever the last failure proves.
+      await expect(album).rejects.toBe(tooLate);
+      expect(service.minGapWaitMs('s1')).toBe(5_000);
+      at(3 * 240_000 + 5_000);
+      await send(service);
+    });
+
+    it("follows the session's own gap, which 0 or false turns off", async () => {
+      const { service } = build({ enabled: false, minGapMs: 10_000 });
+      for (const none of [0, false]) {
+        notifySessionQuietHoursChanged('s1', { minGapMs: none });
+        await send(service);
+        await send(service);
+      }
+
+      notifySessionQuietHoursChanged('s1', { minGapMs: 2_000 });
+      expect(service.minGapWaitMs('s1')).toBe(2_000);
+
+      // Cleared, or a value written around the validator: the environment's again.
+      for (const config of [{}, { minGapMs: null }, { minGapMs: '2000' }, { minGapMs: 1.5 }, { minGapMs: -1 }]) {
+        notifySessionQuietHoursChanged('s1', config);
+        expect(service.minGapMs('s1')).toBe(10_000);
+      }
+    });
+
+    it('reads the stored gaps at boot and again, without undoing a change made while they are read', async () => {
+      const { service, sessionFind } = build({ enabled: false, minGapMs: null });
+      sessionFind.mockResolvedValueOnce([
+        { id: 's1', config: { minGapMs: 600_000 } },
+        { id: 's2', config: { minGapMs: 3_000 } },
+      ]);
+      await service.reloadQuietHoursIndex();
+      expect([service.minGapMs('s1'), service.minGapMs('s2')]).toEqual([600_000, 3_000]);
+
+      sessionFind.mockImplementationOnce(() => {
+        notifySessionQuietHoursChanged('s1', { minGapMs: 0 });
+        return Promise.resolve([
+          { id: 's1', config: { minGapMs: 600_000 } },
+          { id: 's2', config: {} },
+        ]);
+      });
+      await service.reloadQuietHoursIndex();
+      expect([service.minGapMs('s1'), service.minGapMs('s2')]).toEqual([0, 0]);
+    });
+
+    it('holds up no send when the clock steps back', async () => {
+      const { service } = build({ enabled: false, minGapMs: 3_000 });
+      await send(service);
+      at(-60 * 60_000);
+      await send(service);
+      expect(service.minGapWaitMs('s1')).toBe(3_000);
+
+      // Nor behind a send that never reached the engine.
+      at(-50 * 60_000);
+      await service.assertSendAllowed('s1');
+      at(-2 * 60 * 60_000);
+      await send(service);
+    });
+
+    it('forgets the gap of a session whose row is gone', async () => {
+      let forget!: (sessionId: string) => void;
+      const projector = { onForgetSession: (fn: (sessionId: string) => void) => (forget = fn) };
+      const { service } = build({ enabled: false, minGapMs: null }, 0, sessionAged(0), {}, projector);
+      notifySessionQuietHoursChanged('s1', { minGapMs: 5_000 });
+      await send(service);
+
+      forget('s1');
+      expect(service.minGapMs('s1')).toBe(0);
+      notifySessionQuietHoursChanged('s1', { minGapMs: 5_000 });
+      await send(service);
+    });
+
+    it('reads the environment gap, and refuses a value that is not a whole number of milliseconds', () => {
+      expect(computeSendPacingConfig({}).minGapMs).toBeNull();
+      expect(computeSendPacingConfig({ SEND_PACING_MIN_GAP_MS: ' 3000 ' }).minGapMs).toBe(3000);
+      for (const none of [undefined, '', 'off', 'OFF', '0']) {
+        expect(parseMinGap(none)).toBeNull();
+        expect(minGapEnvError(none)).toBeNull();
+      }
+      expect(minGapEnvError('3600000')).toBeNull();
+      for (const bad of ['soon', '3600001', '-1', '1.5', '3000-5000', 'false']) {
+        expect(minGapEnvError(bad)).toMatch(/SEND_PACING_MIN_GAP_MS/);
+        expect(parseMinGap(bad)).toBeNull();
+      }
+    });
+  });
+
   describe('the failure-streak breaker', () => {
     it('stays closed below the threshold', async () => {
       const { service } = build({ breakerThreshold: 3, warmupSchedule: [1000] });
@@ -524,7 +827,8 @@ describe('computeSendPacingConfig', () => {
 // wiring itself rather than the policy: each is a path that reaches WhatsApp, and a refactor that
 // stops calling the governor from any of them reopens a hole silently.
 describe('send paths consult the governor', () => {
-  const refusing = (): { assertSendAllowed: jest.Mock } => ({
+  const refusing = (): { batchWaitMs: () => number; assertSendAllowed: jest.Mock } => ({
+    batchWaitMs: () => 0,
     assertSendAllowed: jest.fn().mockRejectedValue(new HttpException({ code: SEND_PACING_LIMITED }, 429)),
   });
 

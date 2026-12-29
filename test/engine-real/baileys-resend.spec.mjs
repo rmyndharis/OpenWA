@@ -99,12 +99,11 @@ async function start(t, { from, roster = [], callbacks, ...metadata } = {}) {
   return { ...session, replaced, answers, messages, sentBy };
 }
 
-/** The message a stanza carries. */
+/** The message a stanza carries. The copy for the account's own phone, which comes first, has it one level down. */
 const carried = xml => {
   const enc = Buffer.from(/<enc [^>]*>\s*([0-9a-f]+)\s*</.exec(xml)[1], 'hex');
-  const decoded = lib.proto.Message.decode(enc.subarray(0, -enc.at(-1)));
-  // The upgraded library may put the account’s own companion envelope first in a fanout.
-  return decoded.deviceSentMessage?.message ?? decoded;
+  const message = lib.proto.Message.decode(enc.subarray(0, -enc.at(-1)));
+  return message.deviceSentMessage?.message ?? message;
 };
 
 const alone = (to, participant, edit) => [
@@ -142,10 +141,12 @@ test('a later member can get a resend after membership is verified; an incomplet
 
   const partial = await start(t, { roster: [`${ANN}@lid`], size: 40 });
   const { key: other } = await partial.sock.sendMessage(GROUP, { text: 'hello' });
-  // Baileys 7.3.1 independently verifies retry requesters. Preserve the stronger guard:
+  // Upstream delegates retry authorization to the callback. Preserve the stronger fork guard:
   // a partial list cannot prove that an unknown requester belongs to the group.
   assert.deepEqual(await partial.answers(retry(GROUP, `${BOB}@lid`, other.id)), []);
   assert.deepEqual(partial.replaced, []);
+  partial.sock.groupMetadata = async id => ({ id, participants: [{ id: `${ANN}@lid` }, { id: `${BOB}@lid` }], size: 40 });
+  partial.adapter.lifecycle.groupMetadata.invalidate(GROUP);
   partial.setCachedRoster([`${ANN}@lid`, `${BOB}@lid`]);
   assert.deepEqual(await partial.answers(retry(GROUP, `${BOB}@lid`, other.id)), alone(GROUP, `${BOB}@lid`));
 });

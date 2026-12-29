@@ -36,6 +36,7 @@ import { isMediaUrl } from '../../common/media/media-url';
 import { MessageStatus } from './entities/message.entity';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { MessageService, DEFAULT_TEMPLATE_RENDER_MAX_CHARS } from './message.service';
+import { isMinGapRefusal } from '../../common/errors/send-pacing-limited';
 import {
   SendPacingService,
   isPacingLimitedError,
@@ -143,6 +144,12 @@ function pacingRefusalDetail(body: unknown): Pick<BatchMessageError, 'reason' | 
     ...(typeof retryAfterSeconds === 'number' ? { retryAfterSeconds } : {}),
   };
 }
+
+/**
+ * How often a batch that waits for the session's minimum gap looks again. The wait can end early: the setting is
+ * changed, or the send it waits behind is given up.
+ */
+const GAP_RECHECK_MS = 1_000;
 
 /**
  * Per-process cap on concurrently-processing bulk batches. Each in-flight batch holds its full message
@@ -1068,11 +1075,13 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       // Pacing runs BEFORE the moderation gate, matching MessageService: a send policy forbids is not
       // offered to plugins at all. A refusal is a 429 that fails THIS item (honouring stopOnError),
       // not the batch — the allowance may free up, and a batch killed outright could not resume.
-      settleAdmission = await this.pacing.assertSendAllowed(
-        batch.sessionId,
-        chatId,
-        writtenAs ? { untilSettled: true, writtenAs } : { untilSettled: true },
-      );
+      const admission = await this.admitItem(batch.sessionId, chatId, writtenAs, state.abortSignal, lifetime);
+      if (!admission) {
+        if (this.shuttingDown) state.abortedByShutdown = true;
+        this.logger.log(`Batch ${batch.batchId} stopped at index ${i} while it waited for the minimum gap`);
+        return false;
+      }
+      settleAdmission = admission.settle;
 
       // Per-message moderation gate — the SAME message:sending hook single sends use, so a
       // compliance/moderation plugin sees bulk traffic too (bulk previously bypassed it entirely).
@@ -1147,9 +1156,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       // Resolved per item, not once per batch: a session restart or reconnect registers a fresh
       // adapter, and a batch still holding the retired one would fail every remaining item.
       lifetime.assertCurrent();
-      if (typeof this.ownership?.owns === 'function' && !this.ownership.owns(batch.sessionId)) {
-        throw new EngineNotReadyError();
-      }
+      this.assertOwned(batch.sessionId);
       const engine = this.engines.get(batch.sessionId);
       if (!engine) throw new EngineNotReadyError();
 
@@ -1164,7 +1171,11 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         ? this.hookManager?.beginEchoOriginSend?.(batch.sessionId)
         : undefined;
       try {
-        messageResult = await this.sendMessage(engine, chatId, msg.type, content, state.linkPreview);
+        messageResult = await this.pacing.handOver(
+          batch.sessionId,
+          () => this.sendMessage(engine, chatId, msg.type, content, state.linkPreview),
+          'batch',
+        );
         if (state.initiatedDuringMessageSent && messageResult.id) {
           this.hookManager?.markEchoOrigin?.(batch.sessionId, messageResult.id);
         }
@@ -1303,6 +1314,46 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       }
     }
     return true;
+  }
+
+  /** Refuse to go on once another node has taken the session over. */
+  private assertOwned(sessionId: string): void {
+    if (typeof this.ownership?.owns === 'function' && !this.ownership.owns(sessionId)) throw new EngineNotReadyError();
+  }
+
+  /**
+   * Pass one item by the pacing governor. A batch runs in the background, so it waits out the session's minimum gap,
+   * where a single send is refused: failing the item would lose its recipient. Undefined once the run was stopped
+   * while it waited.
+   */
+  private async admitItem(
+    sessionId: string,
+    chatId: string,
+    writtenAs: string | undefined,
+    abortSignal: AbortSignal,
+    lifetime: SessionWriteScope,
+  ): Promise<{ settle: SettleAdmission | undefined } | undefined> {
+    for (;;) {
+      const wait = this.pacing.batchWaitMs(sessionId);
+      if (wait > 0) {
+        try {
+          await sleep(Math.min(wait, GAP_RECHECK_MS), undefined, { signal: abortSignal });
+        } catch (error) {
+          if (abortSignal.aborted) return undefined;
+          throw error;
+        }
+        lifetime.assertCurrent();
+        this.assertOwned(sessionId);
+        continue;
+      }
+      try {
+        const opts = writtenAs ? { untilSettled: true, writtenAs } : { untilSettled: true };
+        return { settle: await this.pacing.assertSendAllowed(sessionId, chatId, opts) };
+      } catch (error) {
+        // Another send took the gap while the other rules were read.
+        if (!isMinGapRefusal(error)) throw error;
+      }
+    }
   }
 
   /**
@@ -1719,6 +1770,11 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       default:
         return Promise.reject(new Error(`Unsupported message type: ${type}`));
     }
+  }
+
+  /** The least time between two items: the batch's own delay, or the session's minimum gap when that is longer. */
+  itemInterval({ sessionId, options }: Pick<MessageBatch, 'sessionId' | 'options'>): number {
+    return Math.max(options?.delayBetweenMessages || 3000, this.pacing.minGapMs(sessionId));
   }
 
   private calculateDelay(options: { delayBetweenMessages: number; randomizeDelay: boolean }): number {

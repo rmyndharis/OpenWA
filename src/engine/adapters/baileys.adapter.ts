@@ -825,9 +825,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
     return this.unsupported('getChatsByLabel');
   }
 
-  // No vote-send helper exists in Baileys — only decryptPollVote for RECEIVING. Sending one needs a
-  // hand-built proto.Message.PollUpdateMessage with HMAC-SHA256 vote encryption keyed by the poll
-  // creation's messageSecret.
+  // Baileys sends a vote with sendMessage(jid, { pollVote }); the adapter does not call it yet.
   votePoll(_chatId: string, _pollMessageId: string, _options: string[]): Promise<void> {
     return this.unsupported('votePoll');
   }

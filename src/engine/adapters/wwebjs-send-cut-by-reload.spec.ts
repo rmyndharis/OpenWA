@@ -90,7 +90,11 @@ describe('a whatsapp-web.js send or status post that a page reload cuts mid-atte
         MessageSendService,
         {
           provide: SendPacingService,
-          useValue: { assertSendAllowed: jest.fn().mockResolvedValue(jest.fn()), ...pacing },
+          useValue: {
+            handOver: (_: string, send: () => unknown) => send(),
+            assertSendAllowed: jest.fn().mockResolvedValue(jest.fn()),
+            ...pacing,
+          },
         },
         { provide: getRepositoryToken(Message, 'data'), useValue: repository },
         { provide: SessionService, useValue: { findOne: jest.fn().mockResolvedValue({ id: 'sess-1' }) } },
@@ -106,6 +110,7 @@ describe('a whatsapp-web.js send or status post that a page reload cuts mid-atte
       {} as unknown as StatusStoreService,
       {} as unknown as StorageService,
       {
+        handOver: (_: string, send: () => unknown) => send(),
         assertSendAllowed: jest.fn().mockResolvedValue(undefined),
         ...pacing,
       } as unknown as SendPacingService,

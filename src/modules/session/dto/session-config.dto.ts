@@ -1,4 +1,5 @@
 import { ApiExtraModels, ApiProperty, ApiPropertyOptional, getSchemaPath } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import {
   IsBoolean,
   IsInt,
@@ -10,8 +11,14 @@ import {
   type ValidationArguments,
   type ValidatorConstraintInterface,
 } from 'class-validator';
-import { ToStrictBoolean, ToStrictNumber } from '../../../common/utils/strict-boolean';
+import {
+  ToStrictBoolean,
+  ToStrictNumber,
+  coerceStrictBoolean,
+  coerceStrictNumber,
+} from '../../../common/utils/strict-boolean';
 import { sessionQuietHoursError } from '../../../common/utils/quiet-hours';
+import { MAX_GAP_MS } from '../../message/send-pacing.config';
 
 /** A session's own quiet-hours window. Only the schema: the value is validated by SessionQuietHoursConstraint. */
 export class QuietHoursSettingDto {
@@ -159,13 +166,34 @@ export class UpdateSessionConfigDto {
   @IsOptional()
   @Validate(SessionQuietHoursConstraint)
   quietHours?: QuietHoursSettingDto | false | null;
+
+  @ApiPropertyOptional({
+    description:
+      'Minimum gap between two sends of this session, in milliseconds. A send that follows the previous one ' +
+      'sooner is refused at once with `429 SEND_PACING_LIMITED`, and `retryAfterSeconds` counts the rest of the ' +
+      'gap; a bulk batch waits for it instead. `0` (or `false`) means no gap for this session even when ' +
+      '`SEND_PACING_MIN_GAP_MS` sets one, and `null` goes back to `SEND_PACING_MIN_GAP_MS`. Takes effect from the ' +
+      'next send, and the session is not restarted.',
+    minimum: 0,
+    maximum: MAX_GAP_MS,
+    example: 3000,
+    nullable: true,
+    type: 'integer',
+  })
+  // `false` turns the setting off, as it does on the other keys; it is stored and reported as 0.
+  @Transform(params => (coerceStrictBoolean(params) === false ? 0 : coerceStrictNumber(params)))
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(MAX_GAP_MS)
+  minGapMs?: number | null;
 }
 
 /**
  * The effective configuration, not the stored blob. `config` is deliberately stripped from
  * SessionResponseDto because it is an opaque column an operator may have put anything into
  * (alongside the credential-bearing proxyUrl) — echoing it back would leak that. Reporting only
- * the five recognised keys keeps that guarantee while still letting a caller confirm what landed.
+ * the six recognised keys keeps that guarantee while still letting a caller confirm what landed.
  *
  * Values are resolved through resolveReconnectConfig, so what is reported is what the engine will
  * actually do, including for legacy rows whose stored values fall outside the accepted range.
@@ -208,4 +236,14 @@ export class SessionConfigResponseDto {
     ...QUIET_HOURS_SCHEMA,
   })
   quietHours!: QuietHoursSettingDto | false | null;
+
+  @ApiProperty({
+    description:
+      "This session's own minimum gap between two sends, in milliseconds: `0` for none, or `null` when it follows " +
+      '`SEND_PACING_MIN_GAP_MS`',
+    example: 3000,
+    nullable: true,
+    type: 'integer',
+  })
+  minGapMs!: number | null;
 }

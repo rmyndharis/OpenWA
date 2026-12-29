@@ -381,6 +381,15 @@ describe('every key the dashboard writes is commented out in .env.example', () =
   });
 });
 
+describe.each(['docker-compose.yml', 'docker-compose.dev.yml'])('%s forwards', file => {
+  it('every send pacing setting', () => {
+    const compose = fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
+    const settings = BLANK_SHADOWED_ENV_KEYS.filter(key => /^SEND_(PACING|QUIET)_/.test(key));
+    expect(settings).toContain('SEND_PACING_MIN_GAP_MS');
+    expect(settings.filter(key => !compose.includes(`- ${key}=\${${key}:-}`))).toEqual([]);
+  });
+});
+
 /**
  * The inbound-media knobs must reach the container.
  *

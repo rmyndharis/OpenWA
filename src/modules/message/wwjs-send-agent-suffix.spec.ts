@@ -95,6 +95,7 @@ describe('a whatsapp-web.js send to a phone id written with the .0 agent suffix'
     } as unknown as IWhatsAppEngine);
     const hooks = new HookManager();
     const pacing = {
+      handOver: (_: string, send: () => unknown) => send(),
       assertSendAllowed: () => Promise.resolve(() => undefined),
       recordSendSuccess: () => undefined,
       recordSendFailure: () => undefined,

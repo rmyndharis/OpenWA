@@ -954,18 +954,9 @@ export class BaileysMessaging {
    * addresses the whole account rather than a chat (`<presence>`, not a per-chat `<chatstate>`).
    * Not best-effort, unlike sendChatState: the caller asked for a specific visibility, so a
    * failure surfaces instead of leaving the account silently online (#871).
-   *
-   * Baileys resolves this call without sending anything when `creds.me.name` is unset (it logs
-   * "no name present, ignoring presence update request" and returns). Reading the live credentials
-   * keeps PUT /presence from reporting success for an update that never left.
    */
   async setOnlinePresence(available: boolean): Promise<void> {
     this.host.ensureReady();
-    if (!this.sock().authState?.creds?.me?.name) {
-      throw new EngineNotReadyError(
-        'The account push name is not available yet, so this presence update would be ignored. Retry once the session has synced its profile name.',
-      );
-    }
     await this.sock().sendPresenceUpdate(available ? 'available' : 'unavailable');
   }
 

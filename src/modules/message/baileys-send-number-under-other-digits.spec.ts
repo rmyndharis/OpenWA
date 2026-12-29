@@ -306,6 +306,7 @@ const build = async ({ lidKnown, named = lidKnown }: { lidKnown: boolean; named?
   const hooks = new HookManager();
   const announced = jest.spyOn(hooks, 'execute');
   const pacing = {
+    handOver: (_: string, send: () => unknown) => send(),
     assertSendAllowed: () => Promise.resolve(() => undefined),
     recordSendSuccess: () => undefined,
     recordSendFailure: () => undefined,

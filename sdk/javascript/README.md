@@ -1,6 +1,6 @@
 # @rmyndharis/openwa
 
-This document describes `main`. `messages.storeMedia` is an unreleased addition after SDK 0.21.0 and requires the corresponding server changes after OpenWA 0.42.0. The `quietHours` key of a session's config and `.reason` on API errors require OpenWA 0.41.3 or later. The `Idempotency-Key` header on status posts (`status.sendText`, `status.sendImage`, `status.sendVideo`, `status.sendVoice`) and group creation (`groups.create`) requires OpenWA 0.40.0 or later. The optional `relink` option on `sessions.start` requires OpenWA 0.39.0 or later. The `chat.update` webhook event name requires OpenWA 0.37.0 or later. `messages.sendAlbum` requires OpenWA 0.34.0 or later. The `deniedPermissions` field of the `auth()` response requires OpenWA 0.33.0 or later. The idempotency key parameter on `messages.clickButton` requires OpenWA 0.32.0 or later, and `SessionStatsOverview.memoryUsage` is optional starting in OpenWA 0.32.0. The `phone` field of a chat summary requires OpenWA 0.31.0 or later. The `linkPreview` key of a session's config requires OpenWA 0.30.3 or later. `messages.receipts` requires OpenWA 0.28.0 or later. `contacts.lid` requires OpenWA 0.27.1 or later. `groups.setMemberLabel`, the `match` key of the search query, and the `thumbnailUrl` and `thumbnailBase64` fields of `customLinkPreview` require OpenWA 0.27.0 or later. Send idempotency, webhook failure redrive, message-window filters, poll choices, last-message types, and the `event.response` webhook event name require OpenWA 0.25.0 or later. The `message.receipt` and `poll.vote` webhook event names require OpenWA 0.26.0 or later.
+This document describes `main`. The `minGapMs` key of a session's config is an unreleased addition after SDK 0.22.0 and requires the corresponding server changes after OpenWA 0.42.1. The `lastMessageFromMe` field of a chat summary, the `isAiGenerated` field of a message in the chat history, the `outcomeUnknown` field of a failed batch result and `messages.storeMedia` require OpenWA 0.42.1 or later. The `quietHours` key of a session's config and `.reason` on API errors require OpenWA 0.41.3 or later. The `Idempotency-Key` header on status posts (`status.sendText`, `status.sendImage`, `status.sendVideo`, `status.sendVoice`) and group creation (`groups.create`) requires OpenWA 0.40.0 or later. The optional `relink` option on `sessions.start` requires OpenWA 0.39.0 or later. The `chat.update` webhook event name requires OpenWA 0.37.0 or later. `messages.sendAlbum` requires OpenWA 0.34.0 or later. The `deniedPermissions` field of the `auth()` response requires OpenWA 0.33.0 or later. The idempotency key parameter on `messages.clickButton` requires OpenWA 0.32.0 or later, and `SessionStatsOverview.memoryUsage` is optional starting in OpenWA 0.32.0. The `phone` field of a chat summary requires OpenWA 0.31.0 or later. The `linkPreview` key of a session's config requires OpenWA 0.30.3 or later. `messages.receipts` requires OpenWA 0.28.0 or later. `contacts.lid` requires OpenWA 0.27.1 or later. `groups.setMemberLabel`, the `match` key of the search query, and the `thumbnailUrl` and `thumbnailBase64` fields of `customLinkPreview` require OpenWA 0.27.0 or later. Send idempotency, webhook failure redrive, message-window filters, poll choices, last-message types, and the `event.response` webhook event name require OpenWA 0.25.0 or later. The `message.receipt` and `poll.vote` webhook event names require OpenWA 0.26.0 or later.
 
 Official JavaScript/TypeScript SDK for [OpenWA](https://github.com/rmyndharis/OpenWA), the open-source WhatsApp API Gateway. OpenWA is an independent project, not affiliated with or endorsed by WhatsApp or Meta.
 
@@ -75,9 +75,10 @@ so that `retryAfterSeconds * 1000` is always a valid `setTimeout` delay. A 429 w
 `.retryAfterSeconds`, which then comes from the body: a few seconds when only
 sends still in flight caused it, the rest of the failure breaker's cooldown
 (`SEND_PACING_BREAKER_COOLDOWN_MS`, 15 minutes by default) after a run of send
-failures, the end of the window during quiet hours, otherwise up to the next UTC day.
-`.reason` names the rule that refused (`daily_cap`, `cold_daily_cap`, `breaker_open` or
-`quiet_hours`). Every API error also exposes the
+failures, the end of the window during quiet hours, the rest of the minimum gap after the session's
+last send, otherwise up to the next UTC day.
+`.reason` names the rule that refused (`daily_cap`, `cold_daily_cap`, `breaker_open`,
+`quiet_hours` or `min_gap`). Every API error also exposes the
 response `.headers`. A 503 does not always prove a write was never carried out:
 when WhatsApp timed out, the change may still have been applied, so re-read the
 state before repeating it. A throttle on a send or a single write was turned
@@ -154,7 +155,7 @@ Cutting a release:
 1. Bump `version` in `package.json` and land it on `main`.
 2. If this release targets a new gateway version, push the server tag `vX.Y.Z`
    alone first and wait for `release.yml` (`verify-published`) to pass. Then tag
-   the commit `js-sdk-v<version>` (e.g. `js-sdk-v0.21.0`) and push that tag in
+   the commit `js-sdk-v<version>` (e.g. `js-sdk-v0.22.0`) and push that tag in
    its own `git push origin js-sdk-v<version>` command.
    The SDK has its own version line; the monorepo's `v*` tags are the app
    version and never trigger an SDK publish.

@@ -1,4 +1,5 @@
 import { quietHoursEnvError } from '../common/utils/quiet-hours';
+import { minGapEnvError } from '../modules/message/send-pacing.config';
 import { isIP } from 'net';
 import { resolve } from 'path';
 import { normalizeS3KeyPrefix } from '../common/storage/s3-key-prefix';
@@ -891,6 +892,10 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     config.SEND_QUIET_HOURS_TZ as string | undefined,
   );
   if (quietHoursError) errors.push(quietHoursError);
+
+  // A malformed SEND_PACING_MIN_GAP_MS would otherwise read as "no gap" and send as fast as callers ask.
+  const minGapError = minGapEnvError(config.SEND_PACING_MIN_GAP_MS as string | undefined);
+  if (minGapError) errors.push(minGapError);
 
   // MEDIA_DOWNLOAD_ENABLED is the one boolean whose read site NORMALISES before comparing
   // (`inbound-media-cap.ts` trims and lowercases, then treats 'false'/'0'/'no' as off), so the strict
