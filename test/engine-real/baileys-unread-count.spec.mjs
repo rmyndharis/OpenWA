@@ -330,10 +330,16 @@ test('a chat cleared on the phone has nothing from before that to read, and keep
   assert.equal(isMarked(session, CHAT), true);
 });
 
-// The buffer of the library releases what it holds on its own too, between any two of these.
-for (const split of [false, true]) {
-  const how = split ? ', each released on its own' : '';
-  test(`a message sent in the last second of a deletion is unread, and one the deletion names is not${how}`, async t => {
+// The buffer of the library can release what it holds ('-') between any two of these.
+for (const steps of [
+  'deletion M2 M3',
+  'deletion - M2 M3',
+  'deletion M2 - M3',
+  'M2 deletion M3',
+  'M2 deletion - M3',
+  'M2 - deletion - M3',
+]) {
+  test(`a message of the last second of a deletion goes with it, named or not: ${steps}`, async t => {
     const session = await startSocketSession(t);
     const at = Number(now()) - 60;
     const receive = async (id, seconds) => {
@@ -346,25 +352,27 @@ for (const split of [false, true]) {
     };
     await receive('M1', 0);
     await lists(session, CHAT, 1);
-    session.sock.ev.buffer();
     const messages = [{ key: { remoteJid: PEER, fromMe: false, id: 'M0' }, timestamp: at + 5 }];
-    act(
-      session,
-      ['deleteChat', PEER, '1'],
-      { deleteChatAction: { messageRange: { lastMessageTimestamp: at + 5, messages } } },
-      -40,
-    );
-    await receive('M2', 5);
-    if (split) {
-      session.sock.ev.flush();
-      await lists(session, CHAT, 1);
+    const deleteChatAction = { messageRange: { lastMessageTimestamp: at + 5, messages } };
+    let left = 2;
+    session.sock.ev.buffer();
+    for (const step of steps.split(' ')) {
+      if (step === 'deletion') {
+        act(session, ['deleteChat', PEER, '1'], { deleteChatAction }, -40);
+        left = undefined;
+      } else if (step === 'M2') await receive('M2', 5);
+      else if (step === 'M3') await receive('M3', 6);
+      else {
+        session.sock.ev.flush();
+        await lists(session, CHAT, left);
+        session.sock.ev.buffer();
+      }
     }
-    await receive('M3', 6);
     session.sock.ev.flush();
-    await lists(session, CHAT, 2);
+    await lists(session, CHAT, 1);
     await receive('M0', 5);
     await receive('M4', 7);
-    await lists(session, CHAT, 3);
+    await lists(session, CHAT, 2);
   });
 }
 

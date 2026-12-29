@@ -426,23 +426,19 @@ describe('Baileys chat deletions weighed against the messages the table stores',
         expect(store.listChats()).toEqual([]);
       });
 
-      // Made ten minutes later. No message of that second is newer than it, but WhatsApp names those of them it covers.
-      it.each([
-        ['re-creates the chat, whenever the deletion was made, when it names messages but not that one', ['SENT1'], 1],
-        ['does not re-create the chat when a deletion made a second or more after it names no message', [], 0],
-        ['does not re-create the chat when the deletion names it', ['SENT1', 'SAMESECOND'], 0],
-      ])('%s', async (_what, named, count) => {
+      it('does not re-create the chat when the deletion was made a second or more after it', async () => {
         let answer: (rows: StoredChatPreview[]) => void = () => undefined;
-        const rows = named.length ? [sent('SENT1', 5000)] : [];
+        const rows = [sent('SENT1', 5000)];
         const store = linked(rows, () => new Promise<StoredChatPreview[]>(resolve => (answer = resolve)));
-        await synced(store, deletion({}, named), unpin);
+        // Made ten minutes later: no message of that second is newer than it, whatever order it came in.
+        await synced(store, deletion({}, ['SENT1']), unpin);
 
         store.recordMessage(sameSecond, 'text', store.nextMessageOrder());
         answer(rows);
         await settle();
 
-        expect(store.listChats().map(chat => chat.id)).toEqual(count ? [LISTED] : []);
-        expect(!!fake.get(SID, PHONE)?.deletedAt).toBe(!count);
+        expect(fake.get(SID, PHONE)).toMatchObject({ deletedAt: (BOUND_SEC + 5000) * 1000 });
+        expect(store.listChats()).toEqual([]);
       });
     });
 

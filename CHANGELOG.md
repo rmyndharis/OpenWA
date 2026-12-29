@@ -62,8 +62,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lid, and a history chunk no longer takes a mark away.
 - Baileys: a chat deleted on the phone no longer stays listed when a message the deletion covers, a pin or a timer change
   reaches the gateway after it in one batch, as after a reconnect.
-- Baileys: a message sent in the same second as the last one of a deleted chat lists the chat again when it arrives after
-  the deletion, as on the phone. The chat stayed away until its next message.
 - Baileys: a contact deleted from the address book on the phone leaves `GET /api/sessions/:sessionId/contacts` at once.
   It was listed as saved until the gateway started again.
 - Baileys: a vote is reported as `poll.vote` also when the gateway knew the voter or the author of the poll by number or

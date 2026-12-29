@@ -247,10 +247,9 @@ class LruMap<K, V> {
 /**
  * How a chat deletion is dated: `at` (epoch ms) is the time a message must pass to be newer than it. A message stamped
  * with the whole second of `at` is told apart by the order it was observed in (see
- * {@link BaileysSessionStore.nextMessageOrder}), a later one being newer, which `ordered` allows: it does not for a
- * deletion that named no message and came a second or more after the newest it covered, as none of that second is newer.
- * `covered` holds the ids of the messages the deletion named, which it covered whatever time their sender's clock
- * stamped them.
+ * {@link BaileysSessionStore.nextMessageOrder}), a later one being newer, which `ordered` allows: it does not once the
+ * deletion came a second or more after the newest message it covered, as no message of that second is newer. `covered`
+ * holds the ids of the messages the deletion named, which it covered whatever time their sender's clock stamped them.
  */
 interface DeletionDating {
   at: number;
@@ -496,7 +495,8 @@ interface Position {
  * `marked` is where a mark set by hand stands among the messages, if the chat has one: the count of the chat takes its
  * place in the listing for as long as one of those that came after it is unread. `madeAt` is the time of the action that
  * set it (epoch ms), if that is known, which a deletion is held against. `deleted` is the end of the range of a
- * deletion that did not remove the chat, or of a clear, and the messages it named: what it covered is gone.
+ * deletion or a clear, and the messages it named: what it covered is gone, also from a chat a later message re-created.
+ * Its last second is covered as a whole, unless the deletion is `ordered` ({@link DeletionDating}).
  */
 interface Tally {
   unread: Map<string, Position>;
@@ -504,7 +504,7 @@ interface Tally {
   keptTo: number;
   chunkTo?: number;
   marked?: Position & { madeAt?: number };
-  deleted?: { to: number; named?: ReadonlySet<string> };
+  deleted?: { to: number; named?: ReadonlySet<string>; ordered?: boolean };
 }
 
 /**
@@ -551,9 +551,9 @@ const isCovered = ({ unread, kept, keptTo, marked }: Tally): boolean =>
   ((kept > 0 && isAfter({ at: keptTo, order: 0 }, marked)) ||
     [...unread.values()].some(position => isAfter(position, marked)));
 
-/** Whether a message went with a deletion. One of its last second did when the deletion names it, or none. */
-const isGone = ({ to, named }: NonNullable<Tally['deleted']>, messageId: string, at: number): boolean =>
-  at < to || (at === to && !named) || !!named?.has(messageId);
+/** Whether a message went with a deletion or a clear. */
+const isGone = ({ to, named, ordered }: NonNullable<Tally['deleted']>, messageId: string, at: number): boolean =>
+  at < to || (at === to && !ordered) || !!named?.has(messageId);
 
 /** What a record shows of a tally: the count, or -1 for a mark that nothing unread came after. */
 const countOf = (tally: Tally): Pick<StoredChat, 'unreadCount' | 'markCovered'> => {
@@ -1403,6 +1403,16 @@ export class BaileysSessionStore {
       this.lastInbound.delete(key);
       this.noteUnread(key);
     }
+    // None of what a dated deletion took is unread either once a message has re-created the chat, however late it comes.
+    for (const id of ids) {
+      const date = dated.get(id);
+      if (!date) continue;
+      const deleted = { to: Math.floor(date.bound / 1000), named: date.covered, ordered: date.ordered };
+      for (const key of this.ownTwins(id, lidIndex)) {
+        if ((this.tallies.get(key)?.deleted?.to ?? 0) > deleted.to) continue;
+        this.tallies.set(key, { unread: new Map(), kept: 0, keptTo: 0, deleted });
+      }
+    }
     // The messages the table stores of these chats are weighed once they are read ({@link weighStored}), against what is
     // left of them in memory now.
     if (!stored) this.weighStored(dated, quiet, lidIndex);
@@ -1587,11 +1597,10 @@ export class BaileysSessionStore {
       );
       const bound = last ? last * 1000 : at;
       if (bound === undefined) return;
+      // No message of the newest covered second is newer than a deletion made a second or more after it.
+      const ordered = !(last && at !== undefined && Math.floor(at / 1000) > last);
       const named = (range?.messages ?? []).flatMap(message => message?.key?.id ?? []);
       const covered = named.length ? new Set(named) : undefined;
-      // No message of the newest covered second is newer than a deletion made a second or more after it. WhatsApp names
-      // the ones of that second it covers, so another that comes later is none of them, whenever the deletion was made.
-      const ordered = !!covered || !(last && at !== undefined && Math.floor(at / 1000) > last);
       const dates = action.initial ? this.syncedDeletions : this.liveDeletions;
       dates.set(id, laterDate(dates.get(id), { bound, at, ordered, covered }));
       return;
@@ -2109,7 +2118,7 @@ export class BaileysSessionStore {
    */
   private readDeleted(id: string, date: ChatDeletionDate, lidIndex?: Map<string, string[]>): void {
     const named = date.covered?.size ? date.covered : undefined;
-    this.dropUnread(id, { to: Math.floor(date.bound / 1000), named }, lidIndex);
+    this.dropUnread(id, { to: Math.floor(date.bound / 1000), named, ordered: date.ordered && !!named }, lidIndex);
     for (const key of new Set(this.ownTwins(id, lidIndex))) {
       this.recount(key, tally => {
         const markedAt = tally.marked && (tally.marked.madeAt ?? tally.marked.at * 1000);
