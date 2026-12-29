@@ -2417,6 +2417,18 @@ describe('BulkMessageService.processBatch', () => {
       expect(end.progress).toMatchObject({ sent: 0, failed: 0, pending: 0, cancelled: 2 });
     });
 
+    it('sends nothing more when the shutdown comes while it reads its row', async () => {
+      const batch = makeBatch(2);
+      repo.findOne.mockResolvedValueOnce(batch).mockImplementationOnce(() => {
+        void service.onModuleDestroy();
+        return Promise.resolve(batch);
+      });
+      pacing.batchWaitMs.mockReturnValueOnce(1).mockReturnValue(0);
+      await runProcessBatch();
+      expect(pacing.assertSendAllowed).not.toHaveBeenCalled();
+      expect(engine.sendTextMessage).not.toHaveBeenCalled();
+    });
+
     it('goes on when its row cannot be read while it waits', async () => {
       repo.findOne.mockResolvedValueOnce(makeBatch(1)).mockRejectedValueOnce(new Error('database is locked'));
       pacing.batchWaitMs.mockReturnValueOnce(1);
