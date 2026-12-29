@@ -1085,9 +1085,9 @@ export class MessageController {
   @ApiResponse({
     status: 400,
     description:
-      'Session not active, the target message is not a poll, or `POLL_OPTION_NOT_FOUND`: none of the ' +
-      'option texts match the poll (the body lists `validOptions`). On Baileys, also when the options are more than ' +
-      'the poll lets a voter select. Nothing is sent, so the current vote stays.',
+      'Session not active, the target message is not a poll, the poll has ended (in a chat or a group), or ' +
+      '`POLL_OPTION_NOT_FOUND`: none of the option texts match the poll (the body lists `validOptions`). On Baileys, ' +
+      'also when the options are more than the poll lets a voter select. Nothing is sent, so the current vote stays.',
   })
   @ApiResponse({ status: 404, description: MESSAGE_NOT_FOUND_404 })
   @ApiResponse({

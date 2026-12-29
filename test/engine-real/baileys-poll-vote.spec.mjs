@@ -19,7 +19,6 @@ const ANN_CHAT = '6281111111111@c.us';
 const GROUP = '120363000000000000@g.us';
 const LIST = '1700000000@broadcast';
 const SECRET = Buffer.alloc(32, 0x42);
-const IMAGE_HASHES = ['ab'.repeat(32), 'cd'.repeat(32)];
 
 const byText = text => createHash('sha256').update(text).digest('hex');
 /** A poll as it is delivered, with the secret its votes are encrypted with. */
@@ -80,6 +79,9 @@ async function readByAnn(to, { xml, id }, secret = SECRET) {
     getParent: async () => ({ messageSecret: secret }),
   });
   assert.equal(read.ok, true, `${read.reason}: ${read.error}`);
+  // The library tries every pair of ids. WhatsApp's own apps read a vote for two ids of one kind.
+  const kinds = Object.values(read.usedJids).map(jid => jid.split('@')[1]);
+  assert.equal(new Set(kinds).size, 1, `encrypted for ${kinds}`);
   const options = read.message.selectedOptions.map(hash => Buffer.from(hash).toString('hex'));
   return { options, poll: read.targetKey };
 }
@@ -120,7 +122,7 @@ for (const [whose, chat, key, byAnn] of polls) {
       assert.deepEqual(told, { pollMessageId: 'POLL', voterId: '6280000000000@c.us', pollName: 'Lunch?' });
       assert.deepEqual(selectedOptions.sort(), options.toSorted());
       assert.equal(timestamp, Math.floor(timestampMs / 1000));
-      assert.ok([chat, ANN.lid].includes(chatId), chatId);
+      assert.equal(chatId, to);
       assert.deepEqual(more, []);
     });
   }
@@ -150,15 +152,14 @@ test('the secret of a poll in a disappearing chat, and that of one in a wrapper 
   }
 });
 
-// The library says so of a vote (Types/Message.d.ts); no image poll of a live account was seen.
-test('a vote on a poll with pictures names the option by the hash the poll gives it, and is told by text', async t => {
+test('a vote on a poll with pictures names the option by its text, as on any other', async t => {
   const session = await start(t);
-  const options = ['Rice', 'Soup'].map((optionName, i) => ({ optionName, optionHash: IMAGE_HASHES[i] }));
+  const options = ['Rice', 'Soup'].map((optionName, i) => ({ optionName, optionHash: `${i}a`.repeat(32) }));
   session.seed({ remoteJid: ANN.lid }, pollOf({ pollContentType: 'IMAGE', options }));
 
   const stanza = await session.vote(ANN.lid, ['Soup']);
 
-  assert.deepEqual((await readByAnn(ANN.lid, stanza)).options, [IMAGE_HASHES[1]]);
+  assert.deepEqual((await readByAnn(ANN.lid, stanza)).options, [byText('Soup')]);
   assert.deepEqual(session.votes[0].selectedOptions, ['Soup']);
 });
 

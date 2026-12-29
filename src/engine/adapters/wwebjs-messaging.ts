@@ -57,6 +57,7 @@ import {
   hasFile,
   isMarkOfOwnAgent,
   mapContactFields,
+  assertPollOpen,
   pollOptionNotFoundError,
   wwebjsBody,
 } from './message-mapper';
@@ -2356,7 +2357,11 @@ export class WwebjsMessaging {
         // differently-cased text is reported instead of erasing the account's vote. An explicit `[]`
         // is still a deliberate clear. A message with no pollOptions is not a poll; vote() below
         // rejects it with its own error.
-        const pollOptions = (message as unknown as { pollOptions?: Array<{ name?: unknown }> }).pollOptions;
+        const { pollOptions, _data } = message as unknown as {
+          pollOptions?: Array<{ name?: unknown }>;
+          _data?: { pollEndTime?: unknown };
+        };
+        if (!isChannelJid(chatId)) assertPollOpen(pollMessageId, _data?.pollEndTime);
         if (options.length > 0 && Array.isArray(pollOptions)) {
           const names = pollOptions.map(o => o?.name).filter((n): n is string => typeof n === 'string');
           if (!options.some(option => names.includes(option))) throw pollOptionNotFoundError(pollMessageId, names);

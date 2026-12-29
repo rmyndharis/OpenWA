@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as qrcode from 'qrcode';
 import * as messagingModule from './baileys-messaging';
 import { BaileysSessionStore } from './baileys-session-store';
-import { createHash, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import { DataSource } from 'typeorm';
 import { EngineRegistry } from '../engine-registry.service';
 import { LidMapping } from '../identity/lid-mapping.entity';
@@ -6606,14 +6606,13 @@ describe('BaileysAdapter store-backed ops', () => {
           messageContextInfo: { messageSecret },
         },
       });
-    const hashOf = (text: string) => createHash('sha256').update(text).digest();
     const vote = async (options: string[], chatId = CHAT) => (await ready()).votePoll(chatId, 'P1', options);
 
     it.each([
       ['the options chosen', ['Sushi', 'Pizza'], ['Pizza', 'Sushi']],
       ['no option, which takes the vote back', [], []],
       ['the texts the poll offers, without one it does not', ['Pizza', 'Burger'], ['Pizza']],
-    ])('sends %s by their hashes, with the secret of the stored poll', async (_what, options, sent) => {
+    ])('sends %s by their texts, with the secret of the stored poll', async (_what, options, sent) => {
       pollStored();
 
       await vote(options);
@@ -6623,7 +6622,7 @@ describe('BaileysAdapter store-backed ops', () => {
         {
           pollVote: {
             key: { ...stored.key, id: 'P1' },
-            selectedOptions: sent.map(hashOf),
+            selectedOptions: sent,
             messageSecret: secret,
           },
         },
@@ -6682,21 +6681,55 @@ describe('BaileysAdapter store-backed ops', () => {
       expect(fakeSock.sendMessage).toHaveBeenCalledTimes(1);
     });
 
-    it.each([
-      ['a poll with pictures by the hash the poll gives it, where that is one', 2, Buffer.alloc(32, 0xab)],
-      ['any other poll by its text', 1, hashOf('Pizza')],
-    ])('names an option of %s', async (_poll, pollContentType, pizza) => {
+    // The hashes such a poll carries are its author's to choose, and WhatsApp's own apps go by the text for it too.
+    it('names an option of a poll with pictures by its text', async () => {
       const options = [
         { optionName: 'Pizza', optionHash: 'ab'.repeat(32) },
-        { optionName: 'Sushi', optionHash: 'none' },
+        { optionName: 'Sushi', optionHash: 'cd'.repeat(32) },
       ];
-      pollStored({ pollContentType, options });
+      pollStored({ pollContentType: 2, options });
 
-      await vote(['Pizza', 'Sushi']);
+      await vote(['Pizza']);
 
       expect(fakeSock.sendMessage).toHaveBeenCalledWith(
         CHAT,
-        { pollVote: expect.objectContaining({ selectedOptions: [pizza, hashOf('Sushi')] }) as unknown },
+        { pollVote: expect.objectContaining({ selectedOptions: ['Pizza'] }) as unknown },
+        changeOption(),
+      );
+    });
+
+    it('refuses a vote on a poll that has ended, and one that takes a vote back there', async () => {
+      pollStored({ endTime: String(Date.now() - 1_000) });
+      for (const options of [['Pizza'], []]) {
+        const error = await vote(options).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(BadRequestException);
+        expect((error as Error).message).toBe('Poll P1 has ended');
+      }
+      expect(fakeSock.sendMessage).not.toHaveBeenCalled();
+
+      for (const endTime of [String(Date.now() + 60_000), '0', null]) {
+        pollStored({ endTime });
+        await vote(['Pizza']);
+      }
+      expect(fakeSock.sendMessage).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not take a text for an option without one', async () => {
+      pollStored({ options: [{ optionName: 'Pizza' }, { optionName: '' }] });
+
+      await expect(vote([''])).rejects.toBeInstanceOf(BadRequestException);
+      expect(fakeSock.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('names the author of a poll beside its group', async () => {
+      const key = { remoteJid: '120363000000000001@g.us', participant: '111@lid', participantAlt: CHAT };
+      pollStored({}, key);
+
+      await vote(['Pizza'], '120363000000000001@g.us');
+
+      expect(fakeSock.sendMessage).toHaveBeenCalledWith(
+        '120363000000000001@g.us',
+        { pollVote: expect.objectContaining({ key: { ...stored.key, id: 'P1', ...key } }) as unknown },
         changeOption(),
       );
     });
@@ -6708,7 +6741,7 @@ describe('BaileysAdapter store-backed ops', () => {
 
       expect(fakeSock.sendMessage).toHaveBeenCalledWith(
         CHAT,
-        { pollVote: expect.objectContaining({ selectedOptions: [hashOf('Pizza')] }) as unknown },
+        { pollVote: expect.objectContaining({ selectedOptions: ['Pizza'] }) as unknown },
         changeOption(),
       );
     });
@@ -6735,7 +6768,7 @@ describe('BaileysAdapter store-backed ops', () => {
         '111@lid',
         {
           pollVote: expect.objectContaining({
-            key: { ...stored.key, id: 'P1', ...key, remoteJid: '111@lid' },
+            key: { ...stored.key, id: 'P1', ...key, remoteJid: '111@lid', participant: undefined },
           }) as unknown,
         },
         changeOption(),

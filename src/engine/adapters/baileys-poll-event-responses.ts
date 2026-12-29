@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { WAMessage, WAMessageKey } from '@whiskeysockets/baileys';
 import type { EventResponseEvent, PollVoteEvent } from '../interfaces/whatsapp-engine.interface';
@@ -6,8 +7,6 @@ import {
   keyParticipant,
   mapBaileysEventResponseType,
   normalizeBaileysContent,
-  pollOptionHashes,
-  type BaileysPollOption,
 } from './baileys-message-mapper';
 import { boundPollOptions, boundPollText } from './message-mapper';
 import { toUnixSeconds, type BaileysTimestamp } from './baileys-history';
@@ -133,9 +132,10 @@ export class BaileysPollEventResponses {
   }
 
   /**
-   * Report a poll vote. The library exports `decryptPollVote` and no longer reads a vote itself, so the
-   * adapter does, with the secret of the stored poll creation message, and names each selected option by
-   * its SHA-256 hash. A vote it cannot read is skipped; the caller drops the message either way.
+   * Report a poll vote. The adapter reads it itself with the library's `decryptPollVote` and the secret of
+   * the stored poll creation message, and names each selected option by the SHA-256 of its text, as
+   * WhatsApp's own apps do for every kind of poll. A vote it cannot read is skipped; the caller drops the
+   * message either way.
    */
   async processPollVote(
     b: typeof BaileysLib,
@@ -196,15 +196,20 @@ export class BaileysPollEventResponses {
         return;
       }
 
-      const read = (pollKey: WAMessageKey): BaileysLib.proto.Message.IPollVoteMessage | undefined =>
+      const read = (
+        pollKey: WAMessageKey,
+        voteKey: WAMessageKey,
+      ): BaileysLib.proto.Message.IPollVoteMessage | undefined =>
         this.decryptPollVoteWithCandidates(
           b,
           { encPayload, encIv },
           { pollMsgId: targetId, pollEncKey: secret },
           pollKey,
-          msg.key,
+          voteKey,
         );
-      const decrypted = read(original.key) ?? read(await this.withAuthorTwin(original.key));
+      const decrypted =
+        read(original.key, msg.key) ??
+        read(await this.withSenderTwin(original.key), await this.withSenderTwin(msg.key));
       if (generation !== this.guard.getStoredWriteGeneration()) return;
       if (!decrypted) {
         this.host.logger.debug('A poll vote did not authenticate against its poll', {
@@ -466,16 +471,16 @@ export class BaileysPollEventResponses {
   }
 
   /**
-   * The key of a poll with the other id the library knows its author by. A vote is encrypted for the one the voter's
-   * device goes by, and the session can know the other alone: the library does not tell of every pair it learns.
+   * The key of a poll or of a vote with the other id the library knows its sender by. A vote is encrypted for the ids the
+   * voter's device goes by, and the session can know the others alone: the library does not tell of every pair it learns.
    */
-  private async withAuthorTwin(key: WAMessageKey): Promise<WAMessageKey> {
-    const author = keyParticipant(key) ?? key.remoteJid ?? '';
+  private async withSenderTwin(key: WAMessageKey): Promise<WAMessageKey> {
+    const sender = keyParticipant(key) ?? key.remoteJid ?? '';
     const mapping = this.host.getSocketOrNull()?.signalRepository?.lidMapping;
     const twin =
-      (await (parseWaId(author).kind === 'lid'
-        ? mapping?.getPNForLID(author)
-        : mapping?.getLIDForPN(author, { useUSync: false }))) ?? undefined;
+      (await (parseWaId(sender).kind === 'lid'
+        ? mapping?.getPNForLID(sender)
+        : mapping?.getLIDForPN(sender, { useUSync: false }))) ?? undefined;
     return { ...key, participantAlt: twin, remoteJidAlt: twin };
   }
 
@@ -502,13 +507,14 @@ export class BaileysPollEventResponses {
   }
 
   private resolvePollVoteOptions(
-    rawOptions: readonly BaileysPollOption[],
+    rawOptions: readonly string[],
     selectedHashes: Uint8Array[] | null | undefined,
   ): string[] | undefined {
     if (!selectedHashes?.length) return [];
     const byHash = new Map<string, string>();
     for (const option of rawOptions) {
-      for (const hash of pollOptionHashes(option)) if (!byHash.has(hash)) byHash.set(hash, option.name);
+      const digest = createHash('sha256').update(option).digest('hex');
+      if (!byHash.has(digest)) byHash.set(digest, option);
     }
     const resolved: string[] = [];
     const seen = new Set<string>();

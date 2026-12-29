@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It answered `409` until then.
 - Baileys: `group.update` is also sent when WhatsApp suspends a group or releases it, and when reports to its admins are
   switched on or off, with empty `changes`.
+- whatsapp-web.js: a vote in a chat or a group on a poll that has ended answers `400`. WhatsApp Web sends no such vote.
 - Baileys: `unreadCount` of a chat is the number of messages received since the chat was last read or cleared, here or on
   the phone. It was that of the last batch, `1` as a rule, and a read on the phone left it.
 
@@ -50,8 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reaches the gateway after it in one batch, as after a reconnect.
 - Baileys: a contact deleted from the address book on the phone leaves `GET /api/sessions/:sessionId/contacts` at once.
   It was listed as saved until the gateway started again.
-- Baileys: a vote on a poll with pictures, and one on a poll whose author the gateway knew by number or by lid alone,
-  is reported as `poll.vote`. It was dropped.
+- Baileys: a vote is reported as `poll.vote` also when the gateway knew the voter or the author of the poll by number or
+  by lid alone. It was dropped when the voter's phone had encrypted it for the other id.
 - Baileys: an account that asked to appear offline stays so when its push name changes, the first sync of the name after
   a link included. It appeared online until the connection opened again.
 

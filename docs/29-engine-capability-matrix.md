@@ -1381,10 +1381,10 @@ adapter boundary — none silently stubs.
   account forwarded to a business that has switched its agent off since can come back with `isAiGenerated: true`, though
   its live `message.sent` had no flag. The mark of another company's automation (`biz_bot="3"`, `biz_3p`) is not passed
   on: WhatsApp shows no label on such a message.
-- **Inbound poll votes (`poll.vote`).** Baileys no longer reads a vote itself, so the adapter does,
+- **Inbound poll votes (`poll.vote`).** The Baileys adapter reads a vote itself,
   with the library's `decryptPollVote` and the secret of the poll creation message in the session's
   message store (`BAILEYS_MESSAGE_STORE_LIMIT`), and names the selected options by the hashes the
-  vote carries: the SHA-256 of the text, or in a poll with pictures the hash the poll gives the option.
+  vote carries: the SHA-256 of the text, in every kind of poll.
   The account's own vote, from its phone or through `votePoll`, is reported like any other. A vote is
   not reported when its poll is no longer in the store, when it does not authenticate against that poll,
   when it names an option the poll does not have, or when it arrives in another chat than its poll
@@ -1402,9 +1402,8 @@ adapter boundary — none silently stubs.
   `501`; one received from the broadcast list of a contact is voted on in the chat with that contact. More options than
   the poll lets a voter select answer `400`, where the library would send them all. The options are those the poll was
   posted with: one a member added later, or an edit of the poll brought, is not known to the gateway, so a vote for it
-  answers `400` too. Neither the library nor the adapter checks whether a poll has ended: the vote goes out, and what
-  the apps of the other participants make of it is not established. In a poll with pictures the vote names the option by
-  the hash the poll gives it, as the library's types say; that was not seen on a live account.
+  answers `400` too. On both engines a vote in a chat or a group on a poll that has ended answers `400`: WhatsApp Web
+  sends none, and the Baileys library would.
 - **`muteChat` addressing.** whatsapp-web.js resolves the chat before writing and answers `400` for a
   chatId it cannot resolve. Baileys keys the app-state patch to the id the session holds the chat under
   (the LID of a LID-migrated contact) and answers `200` for a chat it has never seen. A phone-number

@@ -46,14 +46,13 @@ import {
   mapBaileysMessageType,
   mapBaileysStatus,
   normalizeBaileysContent,
-  pollOptionHashes,
   UNOPENED_WRAPPERS,
   resolveBaileysButtonClick,
   setBaileysText,
   storedKeyInChatPersisted,
   withoutFastRatchetDistribution,
 } from './baileys-message-mapper';
-import { pollOptionNotFoundError } from './message-mapper';
+import { assertPollOpen, pollOptionNotFoundError } from './message-mapper';
 import { messageSecretOf } from './baileys-secret-payload';
 import { LINK_PREVIEW_THUMBNAIL_MAX_BYTES, loadRemoteMediaBuffer } from '../../common/media/load-remote-media';
 import { filenameFromUrl } from '../../common/media/media-url';
@@ -1411,13 +1410,11 @@ export class BaileysMessaging {
     if (!poll || messageSecret?.length !== 32) {
       throw new BadRequestException(`Message ${pollMessageId} is not a poll that can be voted on`);
     }
-    // By hash, as the vote names them, so two options of one text are one choice.
-    const chosen = new Set(poll.options.filter(({ name }) => options.includes(name)).map(o => pollOptionHashes(o)[0]));
+    assertPollOpen(pollMessageId, poll.endsAt);
+    // A vote names its options by their texts, so two of one text are one choice.
+    const chosen = new Set(poll.options.filter(option => option && options.includes(option)));
     // Sent, the empty selection would take the vote back, as an empty list asks for.
-    if (options.length > 0 && chosen.size === 0) {
-      const offered = poll.options.map(({ name }) => name);
-      throw pollOptionNotFoundError(pollMessageId, offered);
-    }
+    if (options.length > 0 && chosen.size === 0) throw pollOptionNotFoundError(pollMessageId, poll.options);
     // The library would send them all.
     if (poll.selectableCount > 0 && chosen.size > poll.selectableCount) {
       throw new BadRequestException(
@@ -1431,9 +1428,9 @@ export class BaileysMessaging {
         pollVote: {
           // The key has to name the chat the vote goes to. The stored one can name the broadcast list the poll came
           // from, or the account itself (remoteJidAlt) beside a contact who goes by another id here: the library
-          // refuses such a vote, or encrypts it so that nobody can read it.
-          key: { ...target.key, remoteJid: jid },
-          selectedOptions: [...chosen].map(hash => Buffer.from(hash, 'hex')),
+          // refuses such a vote, or encrypts it so that nobody can read it. Only a group names the author beside it.
+          key: { ...target.key, remoteJid: jid, participant: kind === 'group' ? target.key.participant : undefined },
+          selectedOptions: [...chosen],
           messageSecret,
         },
       },

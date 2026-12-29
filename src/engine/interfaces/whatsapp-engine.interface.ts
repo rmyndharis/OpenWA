@@ -1583,8 +1583,9 @@ export interface MessageOperationsCapability {
    * duplicates, and the name is the only handle available.
    *
    * A text the poll does not offer is left out, and a request that matches none is refused: the empty
-   * selection it comes to would clear the vote. Baileys votes in one-to-one chats and groups only, and
-   * refuses more options than the poll lets a voter select.
+   * selection it comes to would clear the vote. So is a vote in a chat or a group on a poll that has ended.
+   * Baileys votes in one-to-one chats and groups only, and refuses more options than the poll lets a voter
+   * select.
    */
   votePoll(chatId: string, pollMessageId: string, options: string[]): Promise<void>;
 
