@@ -857,9 +857,35 @@ describe('BaileysSessionStore', () => {
   });
 
   describe('toNeutralChat contact-name resolution (#369)', () => {
-    it('keeps the chat title when Baileys supplies one (it wins over the contact)', () => {
+    it('lists the saved contact name over the profile name on the chat record (#2498)', () => {
+      store.upsertChats([{ id: '628111@s.whatsapp.net', name: 'alice' }]);
+      store.upsertContacts([{ id: '628111@s.whatsapp.net', name: 'Alice Example (Office)', notify: 'alice' }]);
+      expect(store.listChats()[0].name).toBe('Alice Example (Office)');
+    });
+
+    it('lists the saved name behind the phone over a @lid chat record profile name (#2498)', () => {
+      store.addLidMappings([{ lid: '111@lid', pn: '628999@s.whatsapp.net' }]);
+      store.upsertChats([{ id: '111@lid', name: 'carol' }]);
+      store.upsertContacts([{ id: '628999@s.whatsapp.net', name: 'Carol Example', notify: 'carol' }]);
+      expect(store.listChats()[0]).toMatchObject({ name: 'Carol Example', phone: '628999' });
+    });
+
+    it('lists a saved name held under the lid twin of a phone-keyed chat (#2498)', () => {
+      store.addLidMappings([{ lid: '111@lid', pn: '628999@s.whatsapp.net' }]);
+      store.upsertChats([{ id: '628999@s.whatsapp.net', name: 'carol' }]);
+      store.upsertContacts([{ id: '111@lid', name: 'Carol Example', notify: 'carol' }]);
+      expect(store.listChats()[0].name).toBe('Carol Example');
+    });
+
+    it('keeps a group title rather than a contact record name', () => {
+      store.upsertChats([{ id: '120363111@g.us', name: 'Team' }]);
+      store.upsertContacts([{ id: '120363111@g.us', name: 'Saved Name' }]);
+      expect(store.listChats()[0].name).toBe('Team');
+    });
+
+    it('keeps the chat record name when the contact has no saved name', () => {
       store.upsertChats([{ id: '628111@s.whatsapp.net', name: 'Chat Title' }]);
-      store.upsertContacts([{ id: '628111@s.whatsapp.net', name: 'Saved Name' }]);
+      store.upsertContacts([{ id: '628111@s.whatsapp.net', notify: 'alice' }]);
       expect(store.listChats()[0].name).toBe('Chat Title');
     });
 

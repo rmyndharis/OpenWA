@@ -3865,13 +3865,45 @@ export class BaileysSessionStore {
     return viaPhone ?? '';
   }
 
-  /** The chat title to list: a real name, else the contact's, else nothing for a privacy id. */
+  /**
+   * The chat title to list. For a person, the saved address-book name wins over the chat record's
+   * name: Baileys can carry the person's profile/push name there, while WhatsApp titles the chat by
+   * the saved name. A group or channel keeps its own title. Without a saved name, a real chat-record
+   * name stands, else the contact's, else nothing for a privacy id.
+   */
   private chatDisplayName(id: string, records: Array<{ name?: string | null }>, phone?: string): string {
+    const saved = this.savedContactName(id, phone);
+    if (saved) return saved;
     for (const record of records) {
       const name = this.realName(id, record.name);
       if (name) return name;
     }
     return this.resolveContactName(id, phone);
+  }
+
+  /** The saved address-book name of a 1:1 chat, under either spelling of its id or its known twin. */
+  private savedContactName(id: string, phone?: string): string | undefined {
+    const parsed = parseWaId(id);
+    if (parsed.kind !== 'user' && parsed.kind !== 'lid') return undefined;
+    const keys = new Set([id, this.toEngineJid(id)]);
+    if (parsed.kind === 'user') {
+      keys.add(`${parsed.userPart}@c.us`);
+      keys.add(`${parsed.userPart}@s.whatsapp.net`);
+      const lids = this.lidsOfPhone.get(parsed.userPart);
+      // A phone mapped to several lids has had several holders; only an unambiguous twin can name this chat.
+      if (lids?.size === 1) keys.add(`${userPart([...lids][0])}@lid`);
+    } else {
+      keys.add(`${parsed.userPart}@lid`);
+      if (phone) {
+        keys.add(`${phone}@c.us`);
+        keys.add(`${phone}@s.whatsapp.net`);
+      }
+    }
+    for (const key of keys) {
+      const name = this.realName(id, this.contacts.get(key)?.name);
+      if (name) return name;
+    }
+    return undefined;
   }
 
   /** `name` trimmed, or undefined when it is blank or only the privacy id itself: neither is a name. */
