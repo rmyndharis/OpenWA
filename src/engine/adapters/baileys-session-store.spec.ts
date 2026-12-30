@@ -1020,11 +1020,34 @@ describe('BaileysSessionStore', () => {
         expect(names()['333@lid']).toBe('Bob Example');
       });
 
-      it('names a chat whose number is known for display only', () => {
-        store.addLidMappings([{ lid: '222@lid', pn: NUMBER }], false);
-        store.upsertChats([{ id: '222@lid', name: 'bob' }]);
+      it('names a chat whose number is known for display only, and takes the old name off it', () => {
+        store.addLidMappings(
+          [
+            { lid: '222@lid', pn: NUMBER },
+            { lid: '444@lid', pn: '628444@s.whatsapp.net' },
+          ],
+          false,
+        );
+        store.upsertChats([
+          { id: '222@lid', name: 'Bob' },
+          { id: '444@lid', name: 'Bob' },
+        ]);
+        store.upsertContacts([{ id: NUMBER, name: 'Bob' }]);
         store.upsertContacts([{ id: NUMBER, name: 'Bob Example' }]);
-        expect(store.listChats()[0]).toMatchObject({ name: 'Bob Example', phone: '628999' });
+        expect(names()).toEqual({ '222@lid': 'Bob Example', '444@lid': 'Bob' });
+        store.noteSyncAction({ type: 'contact', id: NUMBER, removed: true });
+        expect(names()).toEqual({ '222@lid': '', '444@lid': 'Bob' });
+      });
+
+      it('names a chat by the contact of its number before one saved under its privacy id', () => {
+        linked(['alice', 'bob', 'bob']);
+        store.upsertContacts([
+          { id: '222@lid', name: 'Bob (old)' },
+          { id: NUMBER, name: 'Bob Example' },
+        ]);
+        expect(names()['222@lid']).toBe('Bob Example');
+        store.noteSyncAction({ type: 'contact', id: NUMBER, removed: true });
+        expect(names()['222@lid']).toBe('Bob (old)');
       });
 
       it('leaves a person that moved to another number there when the contact of the old one is saved again', () => {
@@ -1162,6 +1185,17 @@ describe('BaileysSessionStore', () => {
         s.upsertChats([{ id: '628999@s.whatsapp.net', name: 'bob' }]);
         s.upsertContacts([{ id: '111@lid', name: 'Alice Example' }]);
         expect(s.listChats()[0].name).toBe(listed);
+      });
+
+      it('lists the contact of the number the row lists when the shared table holds another one for it', () => {
+        const s = new BaileysSessionStore(lidTable({ '111': '628777' }));
+        s.addLidMappings([{ lid: '111@lid', pn: '628999@s.whatsapp.net' }], false);
+        s.upsertChats([{ id: '111@lid' }]);
+        s.upsertContacts([
+          { id: '628777@s.whatsapp.net', name: 'Dave' },
+          { id: '628999@s.whatsapp.net', name: 'Carol' },
+        ]);
+        expect(s.listChats()[0]).toMatchObject({ name: 'Carol', phone: '628999' });
       });
 
       it('takes a pair learned under two spellings of one privacy id as one holder', () => {
