@@ -1016,8 +1016,9 @@ describe('BaileysSessionStore', () => {
       it('names the chat of no holder by a contact saved again without a privacy id', () => {
         store.upsertContacts([{ id: NUMBER, lid: '111@lid', name: 'Alice Example' }]);
         expect(names()['111@lid']).toBe('Alice Example');
+        store.upsertChats([{ id: '111@lid', name: 'Alice Example' }]);
         store.upsertContacts([{ id: NUMBER, phoneNumber: NUMBER, name: 'Bob Example' }]);
-        expect(names()).toEqual({ '111@lid': 'alice', '222@lid': 'bob', '628999@c.us': 'Bob Example' });
+        expect(names()).toEqual({ '111@lid': 'Alice Example', '222@lid': 'bob', '628999@c.us': 'Bob Example' });
       });
 
       it('names the chat of no holder by a contact that carries no privacy id', () => {

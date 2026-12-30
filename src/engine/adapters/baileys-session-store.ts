@@ -419,8 +419,8 @@ const CHAT_ACTIONS: ReadonlySet<string> = new Set(Object.keys(CHAT_ACTION_WRITES
 
 /**
  * A contact as this store holds it. `title` is what a history sync titled the contact's chat by, the saved name for most
- * and the profile name for others: it is read when the record holds no other name. `savedLid` is the lid the saved name
- * came with, which says whose name it is when the number has had several holders.
+ * and the profile name for others: it stands in for the push name while none is known. `savedLid` is the lid the saved
+ * name came with, which says whose name it is when the number has had several holders.
  */
 type StoredContact = BaileysContact & { title?: string; savedLid?: string };
 
