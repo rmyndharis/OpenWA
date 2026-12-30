@@ -22,7 +22,7 @@ export function boundPollOptions(options: string[]): string[] {
   return options.slice(0, POLL_MAX_OPTIONS).map(boundPollText);
 }
 
-/** Refuse a vote on a poll that has ended (`endsAt`, epoch ms). WhatsApp's own apps send none in a chat or a group. */
+/** Refuse a vote on a poll that has ended (`endsAt`, epoch ms). WhatsApp Web sends none in a chat or a group. */
 export function assertPollOpen(pollMessageId: string, endsAt: unknown): void {
   const end = Number(endsAt);
   if (end > 0 && end <= Date.now()) throw new BadRequestException(`Poll ${pollMessageId} has ended`);

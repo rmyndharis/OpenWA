@@ -20106,7 +20106,7 @@
   "info": {
     "title": "OpenWA API",
     "description": "Open Source WhatsApp API Gateway - Free, Self-Hosted HTTP API\n\n**Gateway-wide responses.** Three statuses are returned by middleware before routing, so any operation can emit them:\n\n- `415 Unsupported Media Type` — the request body carries a `Content-Encoding` other than `identity`. The aggregate in-flight body cap counts wire bytes, so a compressed body would be admitted on its compressed size and then inflated past the memory it is meant to bound. Send the body uncompressed.\n- `413 Payload Too Large`: the declared `Content-Length` is more than the gateway could hold in flight for this caller even when idle, exceeds `Number.MAX_SAFE_INTEGER`, or is non-canonical/unparseable without `Transfer-Encoding`. The body is not read; retrying it unchanged cannot succeed.\n- `503 Service Unavailable` with `Retry-After` — the gateway already has too much request body data in flight (the body is not read; retry after the given delay), or, without `Retry-After`, shutdown teardown has begun: every route except `/api/health` and `/api/health/*` then answers it with `Connection: close`.\n\nEvery operation that takes an API key can also answer `429 Too Many Requests` (the per-IP rate-limit windows; with send pacing, a minimum gap, an hourly cap or quiet hours set, a send can also be refused with `code: SEND_PACING_LIMITED`, the refusing rule in `reason`, and `retryAfterSeconds`) and `500 Internal Server Error` (an unexpected failure, or `code: ENGINE_PAGE_ERROR` when WhatsApp Web threw inside the page during a whatsapp-web.js send or status post). Error bodies follow the `ErrorResponse` schema.",
-    "version": "0.42.1",
+    "version": "0.43.1",
     "contact": {
       "name": "OpenWA",
       "url": "https://github.com/rmyndharis/OpenWA",
@@ -21500,7 +21500,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The chat's name, an empty string for a Baileys chat held under a privacy id (@lid) that has no saved, verified or push name, which a client titles by `phone`.",
+            "description": "The chat's name. It can be an empty string for a Baileys chat held under a privacy id (@lid), which a client titles by `phone`.",
             "example": "Alice"
           },
           "phone": {
@@ -24447,7 +24447,7 @@
           },
           "randomizeDelay": {
             "type": "boolean",
-            "description": "Add random 0-2s to delay",
+            "description": "Add random 0-2s to the delay, or to the wait for the session's minimum gap or hourly cap when that is longer.",
             "default": true
           },
           "stopOnError": {
@@ -24845,6 +24845,16 @@
             "type": "boolean",
             "description": "Whether a bundled PostgreSQL container OpenWA created is running, whether or not this service uses it, beside this instance's built-in flag (the environment's first). False for one Docker Compose created, or with the flag not set; absent when Docker is unreachable, where nothing can be seen or stopped.",
             "example": false
+          },
+          "sizeBytes": {
+            "type": "number",
+            "description": "Size on disk of the data database in bytes: on SQLite the file and its write-ahead log, on PostgreSQL what `pg_database_size` answers. Absent when it could not be read.",
+            "example": 1288490189
+          },
+          "reclaimableBytes": {
+            "type": "number",
+            "description": "SQLite only: the part of `sizeBytes` that is free space inside a file OpenWA 0.43.0 or older made. New rows use it, but only a compaction gives it back to the disk (`SQLITE_COMPACT_ON_START=true`). Absent up to 64 MiB, and for a file that gives its free space back by itself.",
+            "example": 681574400
           }
         },
         "required": [

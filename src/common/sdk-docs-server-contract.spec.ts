@@ -41,15 +41,21 @@ describe('SDK compatibility note', () => {
     'sdk/java/README.md',
     'sdk/php/README.md',
     'docs/18-sdk-design.md',
-  ])('%s names the gateway release that linkPreview, quietHours, lastMessageFromMe and storeMedia need', path => {
-    expect(requirementsParagraph(path)).toMatch(/`linkPreview` key of a session's config[^`]*OpenWA 0\.30\.3/);
-    expect(requirementsParagraph(path)).toMatch(
-      /`quietHours` key of a session's config and .{0,70} require OpenWA 0\.41\.3/,
-    );
-    expect(requirementsParagraph(path)).toMatch(
-      /lastMessageFromMe`.{0,300}`messages(?:\.|->)store_?Media`.{0,80} require OpenWA 0\.42\.1/i,
-    );
-  });
+  ])(
+    '%s names the gateway release that linkPreview, quietHours, minGapMs, maxPerHour, lastMessageFromMe and storeMedia need',
+    path => {
+      expect(requirementsParagraph(path)).toMatch(/`linkPreview` key of a session's config[^`]*OpenWA 0\.30\.3/);
+      expect(requirementsParagraph(path)).toMatch(
+        /`quietHours` key of a session's config and .{0,70} require OpenWA 0\.41\.3/,
+      );
+      expect(requirementsParagraph(path)).toMatch(
+        /`minGapMs` and `maxPerHour` keys of a session's config require OpenWA 0\.43\.0/,
+      );
+      expect(requirementsParagraph(path)).toMatch(
+        /lastMessageFromMe`.{0,300}`messages(?:\.|->)store_?Media`.{0,80} require OpenWA 0\.42\.1/i,
+      );
+    },
+  );
 
   // The PHP note names its methods as `resource->method`, and calling a name the client lacks is an Error.
   it('sdk/php/README.md names only methods its resources define', () => {

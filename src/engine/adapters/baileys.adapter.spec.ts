@@ -6723,7 +6723,7 @@ describe('BaileysAdapter store-backed ops', () => {
       expect(fakeSock.sendMessage).toHaveBeenCalledTimes(1);
     });
 
-    // The hashes such a poll carries are its author's to choose, and WhatsApp's own apps go by the text for it too.
+    // The hashes such a poll carries are its author's to choose, and WhatsApp Web goes by the text for it too.
     it('names an option of a poll with pictures by its text', async () => {
       const options = [
         { optionName: 'Pizza', optionHash: 'ab'.repeat(32) },
@@ -9644,6 +9644,67 @@ describe('BaileysAdapter contact + chat reads', () => {
       pushName: 'Bob',
       isMyContact: false,
     });
+  });
+
+  it('keeps contact history disabled without dropping chat and LID synchronization', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      BAILEYS_SYNC_HISTORY: 'true',
+      BAILEYS_SYNC_CONTACTS: 'false',
+    });
+    const adapter = await ready();
+    const upsert = jest.spyOn(BaileysSessionStore.prototype, 'upsertContacts');
+    try {
+      fakeSock.fire('messaging-history.set', {
+        contacts: [{ id: '628222@s.whatsapp.net', name: 'Private title', notify: 'Push name' }],
+        chats: [{ id: '628222@s.whatsapp.net', name: 'Chat title' }],
+        messages: [],
+        lidPnMappings: [{ lid: '111@lid', pn: '628999@s.whatsapp.net' }],
+      });
+      expect(upsert).not.toHaveBeenCalled();
+      expect(await adapter.getContacts()).toHaveLength(0);
+      expect(await adapter.resolveContactPhone('111@lid')).toBe('628999');
+      expect((await adapter.getChats())[0].name).toBe('Chat title');
+    } finally {
+      upsert.mockRestore();
+      env.restore();
+    }
+  });
+
+  it('titles a chat by the saved contact, not by what the history sync titled it, until the contact is deleted (#2498)', async () => {
+    const id = '628222@s.whatsapp.net';
+    const adapter = await ready();
+    const listed = async () => (await adapter.getChats())[0].name;
+    // The library folds a saved name that arrives with the history into the history's own contact record.
+    fakeSock.fire('messaging-history.set', {
+      contacts: [{ id, name: 'Bob Example' }],
+      chats: [{ id, name: 'bob' }],
+      messages: [],
+    });
+    expect(await listed()).toBe('bob');
+    fakeSock.fire('contacts.upsert', [{ id, name: 'Bob Example', phoneNumber: id }]);
+    expect(await listed()).toBe('Bob Example');
+    fakeSock.fire('openwa.sync-action', { type: 'contact', id, removed: true });
+    expect(await listed()).toBe('bob');
+    expect((await adapter.getContactById('628222@c.us'))?.pushName).toBeUndefined();
+  });
+
+  it('keeps the push name of a contact when a later part of the history sync brings the title of its chat', async () => {
+    const id = '628222@s.whatsapp.net';
+    const adapter = await ready();
+    const pushName = async () => (await adapter.getContactById('628222@c.us'))?.pushName;
+    const chunk = { contacts: [{ id, name: 'Bob Example' }], chats: [], messages: [] };
+    fakeSock.fire('messaging-history.set', chunk);
+    expect(await pushName()).toBe('Bob Example');
+    // A push name entry with no name in it, as the library decodes one: neither takes the title nor the push name away.
+    for (const notify of [null, '']) {
+      fakeSock.fire('messaging-history.set', { contacts: [{ id, notify }], chats: [], messages: [] });
+      expect(await pushName()).toBe('Bob Example');
+    }
+    fakeSock.fire('contacts.update', [{ id, notify: 'bob' }]);
+    fakeSock.fire('messaging-history.set', chunk);
+    fakeSock.fire('messaging-history.set', { contacts: [{ id, notify: null }], chats: [], messages: [] });
+    expect(await pushName()).toBe('bob');
   });
 
   it.each(['add', 'remove'])('does not %s a label if the connection changes after address preparation', async mode => {

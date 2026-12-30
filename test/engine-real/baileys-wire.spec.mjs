@@ -352,6 +352,8 @@ test('a scheduled message that a later part of the history holds again is not ta
     cancelled({ from: '6280000000000@s.whatsapp.net', recipient: PEER, id: 'C-O1' }, own.record.key, revealKeyId),
   );
   await session.settled(() => waiting(session) === 0, 'the kept copies to go');
+  // The copy can be gone before the message is announced.
+  await session.settled(() => session.received.length > 0, 'the scheduled message');
 
   bringHistory(
     session,
@@ -440,6 +442,25 @@ test('a group call is reported as a call and not as a message too', async t => {
     [['CALL1', true]],
   );
   assert.deepEqual(seen(session), [['PLAIN', 'text', 'hello']]);
+});
+
+test('a group WhatsApp suspends or releases, and reports to its admins switched on or off, tell of an update', async t => {
+  const told = [];
+  const session = await startSocketSession(t, undefined, { onGroupEvent: event => told.push(event) });
+  const from = '120363000000000000@g.us';
+  const tags = ['suspended', 'unsuspended', 'allow_admin_reports', 'not_allow_admin_reports'];
+  for (const tag of tags) {
+    session.inject({
+      tag: 'notification',
+      attrs: { id: tag, type: 'w:gp2', from, participant: PEER, t: String(now()) },
+      content: [{ tag, attrs: {} }],
+    });
+  }
+  await session.settled(() => told.length >= tags.length, 'the updates');
+  assert.deepEqual(
+    told.map(({ kind, groupId, changes }) => [kind, groupId, changes]),
+    tags.map(() => ['update', from, {}]),
+  );
 });
 
 const DAY = 86_400;

@@ -1639,7 +1639,10 @@ describe('BulkMessageService.processBatch', () => {
 
     await runProcessBatch();
 
-    expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1', expect.any(String), { untilSettled: true });
+    expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1', expect.any(String), {
+      untilSettled: true,
+      waits: true,
+    });
     expect(settledDuringSend).toBe(0);
     expect(release.mock.calls).toEqual([[true]]);
   });
@@ -1659,6 +1662,7 @@ describe('BulkMessageService.processBatch', () => {
 
     expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1', '628111@s.whatsapp.net', {
       untilSettled: true,
+      waits: true,
       writtenAs: '628111:12@S.WHATSAPP.NET',
     });
     const [event, payload] = hookManager.execute.mock.calls[0] as [string, { input: { chatId: string } }];
@@ -2373,7 +2377,8 @@ describe('BulkMessageService.processBatch', () => {
         expect(engine.sendTextMessage).toHaveBeenCalledTimes(2);
         expect(batch.progress).toMatchObject({ sent: 2, failed: 0 });
         // Through the governor, so the gap counts from each item's hand-over.
-        expect(pacing.handOver.mock.calls).toEqual(Array(2).fill(['s1', expect.any(Function), 'batch']));
+        const pause = { batchId: 'b1', jitterMs: 0 };
+        expect(pacing.handOver.mock.calls).toEqual(Array(2).fill(['s1', expect.any(Function), 'batch', pause]));
       },
     );
 
@@ -2398,6 +2403,72 @@ describe('BulkMessageService.processBatch', () => {
       expect(engine.sendTextMessage).not.toHaveBeenCalled();
       expect(pacing.assertSendAllowed).not.toHaveBeenCalled();
       expect(batch.progress.failed).toBe(0);
+    });
+
+    // A cancel made on another node is in the row alone, and the turn can be an hour away.
+    it.each([
+      ['its turn comes', () => pacing.batchWaitMs.mockReturnValueOnce(1).mockReturnValue(0)],
+      ['its turn is far away', () => pacing.batchWaitMs.mockReturnValue(1)],
+    ])('sends nothing more after a cancel elsewhere while it waited, and ends though %s', async (_label, wait) => {
+      repo.findOne.mockResolvedValueOnce(makeBatch(2)).mockResolvedValue({ status: BatchStatus.CANCELLED });
+      wait();
+
+      await runProcessBatch();
+
+      expect(pacing.assertSendAllowed).not.toHaveBeenCalled();
+      expect(engine.sendTextMessage).not.toHaveBeenCalled();
+      const [, end] = (repo.update.mock.calls as Array<[unknown, Partial<MessageBatch>]>).at(-1)!;
+      expect(end).toMatchObject({ status: BatchStatus.CANCELLED, completedAt: expect.any(Date) as unknown });
+      expect(end.progress).toMatchObject({ sent: 0, failed: 0, pending: 0, cancelled: 2 });
+    });
+
+    it.each([
+      ['a cancel', () => service.cancelBatch('s1', 'bx')],
+      ['the shutdown', () => void service.onModuleDestroy()],
+    ])('sends nothing more after %s that came while it read its row', async (_label, stop) => {
+      const batch = makeBatch(2);
+      repo.findOne
+        .mockResolvedValueOnce(batch)
+        .mockImplementationOnce(async () => {
+          await stop();
+          return { status: BatchStatus.PROCESSING };
+        })
+        // The stop reads the row as well, and signals the run only after that.
+        .mockImplementationOnce(() => new Promise(resolve => setImmediate(() => resolve(batch))))
+        .mockResolvedValue(batch);
+      pacing.batchWaitMs.mockReturnValueOnce(1).mockReturnValue(0);
+
+      await runProcessBatch();
+
+      expect(pacing.assertSendAllowed).not.toHaveBeenCalled();
+      expect(engine.sendTextMessage).not.toHaveBeenCalled();
+      expect(batch.progress.failed).toBe(0);
+    });
+
+    it('goes on when its row cannot be read while it waits', async () => {
+      repo.findOne.mockResolvedValueOnce(makeBatch(1)).mockRejectedValueOnce(new Error('database is locked'));
+      pacing.batchWaitMs.mockReturnValueOnce(1);
+      await runProcessBatch();
+      expect(engine.sendTextMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['the random part of its pause', true, 20],
+      ['no random part when the delay is not randomized', false, 0],
+    ])('hands every item over with %s, for the wait after it', async (_label, randomizeDelay, jitterMs) => {
+      const random = jest.spyOn(Math, 'random').mockReturnValue(0.01);
+      const batch = makeBatch(2);
+      batch.options = { delayBetweenMessages: 0, randomizeDelay, stopOnError: false };
+      repo.findOne.mockResolvedValue(batch);
+      try {
+        await runProcessBatch();
+      } finally {
+        random.mockRestore();
+      }
+      const pause = { batchId: 'b1', jitterMs };
+      expect(pacing.handOver.mock.calls).toEqual(Array(2).fill(['s1', expect.any(Function), 'batch', pause]));
+      expect(pacing.batchWaitMs.mock.calls).toEqual(Array(2).fill(['s1', 'b1']));
+      expect(engine.sendTextMessage).toHaveBeenCalledTimes(2);
     });
 
     it('looks again while it waits, so a gap that is lifted meanwhile holds it up no longer', async () => {

@@ -30,6 +30,7 @@ import { HookManager } from '../../core/hooks';
 import { EventsGateway } from '../events/events.gateway';
 import { StatusStoreService } from '../status-store/status-store.service';
 import { SessionLidResolver } from '../session/session-lid-resolver.service';
+import { SessionOwnershipService } from '../session/session-ownership.service';
 import { LoggerService } from '../../common/services/logger.service';
 import { stopRecovery } from '../../../test/helpers/recovery-queue';
 import { waitUntil } from '../../../test/helpers/wait-until';
@@ -78,7 +79,13 @@ describe('What the database refused, across a restart', () => {
     engine = true,
     plugins,
     queue,
-  }: { engine?: boolean; plugins?: Promise<void>; queue?: Record<string, unknown> } = {}) => {
+    ownership,
+  }: {
+    engine?: boolean;
+    plugins?: Promise<void>;
+    queue?: Record<string, unknown>;
+    ownership?: SessionOwnershipService;
+  } = {}) => {
     const journal = new RecoveryJournal(join(dir, 'recovery-journal.jsonl'));
     const hookManager = new HookManager();
     const outbox = new WebhookOutboxService(ds.getRepository(WebhookOutboxEvent), journal);
@@ -128,7 +135,7 @@ describe('What the database refused, across a restart', () => {
       undefined,
       undefined,
       undefined,
-      undefined,
+      ownership,
       messageStore,
       chatStates,
     );
@@ -810,6 +817,35 @@ describe('What the database refused, across a restart', () => {
     await recover();
 
     expect(await ds.getRepository(ChatState).findOneBy({ sessionId, chatId: CHAT })).toMatchObject({ pinned: true });
+  });
+
+  it('writes no unread count of a session it lost, before it knows of that and after, whoever holds it by then', async () => {
+    const ownership = new SessionOwnershipService(ds.getRepository(Session));
+    await crash();
+    outage = 'off';
+    node = boot({ ownership });
+    const written = async (unreadCount: number, last?: boolean) => {
+      node.chatStates.rememberUnread(sessionId, CHAT, unreadCount);
+      await node.chatStates.flushUnread(sessionId, last);
+      return (await ds.getRepository(ChatState).findOneBy({ sessionId, chatId: CHAT }))?.unreadCount;
+    };
+    expect(await ownership.claim(sessionId)).toBe(true);
+    expect(await written(2)).toBe(2);
+
+    // Taken over, by a node that runs or that is gone too, and let go of again.
+    for (const [nodeId, leaseMs] of [
+      ['another-node', 60_000] as const,
+      ['another-node', -60_000] as const,
+      [null, 0] as const,
+    ]) {
+      const row = { nodeId, leaseExpiresAt: new Date(Date.now() + leaseMs) };
+      await ds.getRepository(Session).update(sessionId, row);
+      expect([ownership.owns(sessionId), await written(3)]).toEqual([true, 2]);
+    }
+    await ownership.renew();
+    expect([ownership.owns(sessionId), await written(4, true)]).toEqual([false, 2]);
+    expect(await ownership.claim(sessionId)).toBe(true);
+    expect(await written(1)).toBe(1);
   });
 
   it('stores history messages refused before a crash once the database answers', async () => {

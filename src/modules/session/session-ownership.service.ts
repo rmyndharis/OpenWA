@@ -1120,6 +1120,19 @@ export class SessionOwnershipService {
   }
 
   /**
+   * Whether the row of a session names another node or none: this node's claim on it is gone, whether {@link renew} has
+   * noticed that yet or not, and whether the node that took it over still runs.
+   */
+  isClaimGone(sessionId: string): Promise<boolean> {
+    return this.sessions.exists({
+      where: [
+        { id: sessionId, nodeId: IsNull() },
+        { id: sessionId, nodeId: Not(this.nodeId) },
+      ],
+    });
+  }
+
+  /**
    * Look up a session's current live owner, evaluating lease liveness against the PostgreSQL DB
    * clock when running on Postgres (and the process clock on SQLite). Returns null when the row
    * is missing, unowned, or its lease has expired.

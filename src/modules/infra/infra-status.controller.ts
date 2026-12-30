@@ -29,6 +29,7 @@ import { readGeneratedEnv } from './generated-env';
 import { effectiveBuiltInFlag } from './saved-builtin-mode';
 import { isEnvPinned } from '../../config/env-precedence';
 import { DEFAULT_PUPPETEER_ARGS } from '../../config/configuration';
+import { databaseSize, type DatabaseSize } from './database-space.service';
 import { checkForUpdate, type UpdateCheck } from './update-check';
 
 interface InfraStatus {
@@ -37,7 +38,13 @@ interface InfraStatus {
   // saved flag, the environment's first, when Docker is unavailable. (#488)
   // `running` is whether a bundled container OpenWA created is up, whether or not the service uses it; false for
   // one Docker Compose created, and absent when Docker is unavailable, since nothing can be seen or stopped then.
-  database: { connected: boolean; type: string; host: string; builtIn: boolean; running?: boolean };
+  database: {
+    connected: boolean;
+    type: string;
+    host: string;
+    builtIn: boolean;
+    running?: boolean;
+  } & Partial<DatabaseSize>;
   redis: { enabled: boolean; connected: boolean; host: string; port: number; builtIn: boolean; running?: boolean };
   queue: {
     enabled: boolean;
@@ -147,17 +154,29 @@ export class InfraStatusController {
    */
   private async probeDbConnected(ds: DataSource): Promise<boolean> {
     if (!ds.isInitialized) return false;
-    let timer: NodeJS.Timeout | undefined;
     try {
-      await Promise.race([
-        selectOne(ds),
-        new Promise((_resolve, reject) => {
-          timer = setTimeout(() => reject(new Error('db probe timeout')), InfraStatusController.DB_PROBE_TIMEOUT_MS);
-        }),
-      ]);
+      await this.withinProbeTimeout(selectOne(ds));
       return true;
     } catch {
       return false;
+    }
+  }
+
+  /** The size of the data database, or nothing: a figure that cannot be read must not fail the status read. */
+  private async dataDatabaseSize(): Promise<DatabaseSize | undefined> {
+    if (!this.dataDataSource.isInitialized) return undefined;
+    return this.withinProbeTimeout(databaseSize(this.dataDataSource)).catch(() => undefined);
+  }
+
+  private async withinProbeTimeout<T>(read: Promise<T>): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        read,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('db probe timeout')), InfraStatusController.DB_PROBE_TIMEOUT_MS);
+        }),
+      ]);
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -171,9 +190,10 @@ export class InfraStatusController {
   async getStatus(): Promise<InfraStatus> {
     // Active DB liveness probe (SELECT 1) on both connections in parallel — not just isInitialized,
     // which stays true after a Postgres backend dies until an explicit .destroy() (see probeDbConnected).
-    const [mainDbConnected, dataDbConnected] = await Promise.all([
+    const [mainDbConnected, dataDbConnected, dataDbSize] = await Promise.all([
       this.probeDbConnected(this.mainDataSource),
       this.probeDbConnected(this.dataDataSource),
+      this.dataDatabaseSize(),
     ]);
     const dbConnected = mainDbConnected && dataDbConnected;
     const dbType = this.configService.get<string>('dataDatabase.type', 'sqlite');
@@ -274,6 +294,7 @@ export class InfraStatusController {
         host: dbHost,
         builtIn: dbBuiltIn,
         ...(running ? { running: running.database === 'openwa' && savedBuiltin.database } : {}),
+        ...dataDbSize,
       },
       redis: {
         enabled: redisEnabled,

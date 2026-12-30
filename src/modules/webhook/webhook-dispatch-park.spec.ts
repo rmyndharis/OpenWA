@@ -73,6 +73,7 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
       clearSession: jest.Mock;
       hideUpTo: jest.Mock;
       onRefusedWrite: jest.Mock;
+      askClaimGone: jest.Mock;
       replayWrite: jest.Mock;
       forgetSession: jest.Mock;
     };
@@ -164,6 +165,7 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
         clearSession: jest.fn().mockResolvedValue(undefined),
         hideUpTo: jest.fn(),
         onRefusedWrite: jest.fn(),
+        askClaimGone: jest.fn(),
         replayWrite: jest.fn().mockResolvedValue(undefined),
         forgetSession: jest.fn(),
       },

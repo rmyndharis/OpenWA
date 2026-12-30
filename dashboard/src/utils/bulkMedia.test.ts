@@ -75,9 +75,13 @@ test('the per-file budget shrinks with the recipient count', () => {
   assert.equal(inlineMediaBudgetBytes(0), inlineMediaBudgetBytes(1));
 });
 
-test('formats sizes in KB below a megabyte and MB above', () => {
+test('formats sizes in KB below a megabyte, MB below a gigabyte and GB above', () => {
+  assert.equal(formatFileSize(0), '0 KB');
   assert.equal(formatFileSize(512), '1 KB');
   assert.equal(formatFileSize(1536 * 1024), '1.5 MB');
+  assert.equal(formatFileSize(1023 * 1024 * 1024), '1023 MB');
+  assert.equal(formatFileSize(1024 * 1024 * 1024), '1 GB');
+  assert.equal(formatFileSize(1536 * 1024 * 1024), '1.5 GB');
 });
 
 test('a picked file is sent inline and wins over a URL', () => {
