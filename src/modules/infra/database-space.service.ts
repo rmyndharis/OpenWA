@@ -31,12 +31,12 @@ const TURN_MS = 10;
 const PAUSE_MIN_MS = 5;
 
 /**
- * How much of the write-ahead log a run leaves uncopied: less than the 1000 pages from which on a commit copies the log
- * itself, on the event loop.
+ * How long a run lets the write-ahead log get: less than the 1000 pages from which on every commit copies the log itself,
+ * on the event loop.
  */
-const UNCOPIED_PAGES = 750;
+const LOG_PAGES = 750;
 
-/** How long to wait before a checkpoint is made again that a reader kept from copying the whole log. */
+/** How long to wait before the log is looked at again that a reader, or a commit made during the copy, keeps in use. */
 const HELD_PAUSE_MS = 2_000;
 
 type Handle = ReturnType<typeof sharedConnection>;
@@ -45,10 +45,22 @@ const read = (db: Handle, name: string): number => Number(db.pragma(name, { simp
 
 const freeBytes = (db: Handle): number => read(db, 'freelist_count') * read(db, 'page_size');
 
-/** The pages of the write-ahead log that are not copied back yet, whoever wrote them; none without a log. */
-const uncopiedPages = (db: Handle): number => {
-  const [{ log, checkpointed }] = db.pragma('wal_checkpoint(NOOP)') as Array<{ log: number; checkpointed: number }>;
-  return log - checkpointed;
+interface LogState {
+  busy: number;
+  log: number;
+  checkpointed: number;
+}
+
+const checkpoint = (db: Handle, mode: 'NOOP' | 'RESTART'): LogState =>
+  (db.pragma(`wal_checkpoint(${mode})`) as LogState[])[0];
+
+/**
+ * The pages in the write-ahead log, or none when the next commit starts it over: all of it is copied back, and no reader
+ * needs it any more, which RESTART finds out.
+ */
+const logPages = (db: Handle): number => {
+  const { log, checkpointed } = checkpoint(db, 'NOOP');
+  return log === checkpointed && checkpoint(db, 'RESTART').busy === 0 ? 0 : log;
 };
 
 /**
@@ -119,15 +131,19 @@ export async function giveBackFreeSpace(
   const wal = db.pragma('journal_mode', { simple: true }) === 'wal';
   const statement = `PRAGMA incremental_vacuum(${wal ? STATEMENT_PAGES.wal : STATEMENT_PAGES.journal})`;
   let listCached = !wal;
+  let copied = false;
   while (await ready()) {
-    if (uncopiedPages(db) >= UNCOPIED_PAGES) {
-      if (await checkpointOffThread(db.name)) continue;
-      // While a reader needs the log it cannot start over, and every page moved would only make it longer. A search is
-      // over soon, an export can take an hour.
-      await pause(HELD_PAUSE_MS, undefined, { ref: false });
-      listCached = false;
+    if ((withoutWaiting(db, () => logPages(db)) ?? 0) >= LOG_PAGES) {
+      if (copied) {
+        // The log is still in use, and every page moved would only make it longer. A search is over soon, an export can
+        // take an hour, and a busy gateway has its next commit copy what little is left.
+        await pause(HELD_PAUSE_MS, undefined, { ref: false });
+        listCached = false;
+      } else await checkpointOffThread(db.name);
+      copied = !copied;
       continue;
     }
+    copied = false;
     if (!listCached) {
       await checkFreeList(dataSource);
       listCached = true;
@@ -137,12 +153,10 @@ export async function giveBackFreeSpace(
     let given = 0;
     const unlocked = withoutWaiting(db, () => {
       const before = freeBytes(db);
-      let left = before;
-      while (left > 0 && performance.now() - started < TURN_MS && uncopiedPages(db) < UNCOPIED_PAGES) {
+      do {
         db.exec(statement);
-        left = freeBytes(db);
-        given = before - left;
-      }
+        given = before - freeBytes(db);
+      } while (given < before && performance.now() - started < TURN_MS && logPages(db) < LOG_PAGES);
       return true;
     });
     bytes += given;
@@ -151,7 +165,7 @@ export async function giveBackFreeSpace(
     await pause(Math.max(PAUSE_MIN_MS, performance.now() - started));
   }
   // The file ends where the log says only once that is copied back too.
-  if (!stopped()) await checkpointOffThread(db.name);
+  if (wal && !stopped()) await checkpointOffThread(db.name);
   return { bytes, locked };
 }
 

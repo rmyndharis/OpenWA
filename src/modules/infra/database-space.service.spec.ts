@@ -206,12 +206,15 @@ describe('free space of a SQLite database', () => {
   ] as const)('does not hold the event loop for %s in another process', async (_who, mode, lock, locked) => {
     const { ds } = await withFreeSpace(80, 'this release', mode);
     const log = jest.spyOn(LoggerService.prototype, 'log').mockImplementation(() => undefined);
+    const checkpoint = jest.spyOn(sqliteCheckpoint, 'checkpointOffThread');
     pragma(ds, 'busy_timeout = 20000');
     const other = another(ds);
     try {
       other.exec(lock);
       const started = performance.now();
       expect(await giveBackFreeSpace(ds, running)).toEqual({ bytes: 0, locked });
+      // Without a log there is none to copy, and the worker would wait for the lock.
+      if (mode === 'DELETE') expect(checkpoint).not.toHaveBeenCalled();
       await new DatabaseSpaceService(ds, ds).run();
       expect(performance.now() - started).toBeLessThan(10_000);
       expect(log.mock.calls.map(([message]) => String(message))).toEqual(
@@ -344,6 +347,57 @@ describe('free space of a SQLite database', () => {
     } finally {
       reader.close();
     }
+  });
+
+  it.each([
+    ['a commit of the gateway comes during the copy', false],
+    ['a reader still needs a log that is copied already', true],
+  ])('writes nothing while the log cannot start over, as when %s', async (_why, reads) => {
+    const { ds } = await withFreeSpace(80, 'this release', 'WAL', 10);
+    const reader = another(ds);
+    const db = sharedConnection(ds);
+    const exec = db.exec.bind(db);
+    let longest = 0;
+    const statements = jest.spyOn(db, 'exec').mockImplementation((sql: string) => {
+      exec(sql);
+      longest = Math.max(longest, logPages(ds));
+      return db;
+    });
+    const copy = sqliteCheckpoint.checkpointOffThread;
+    const checkpoint = jest.spyOn(sqliteCheckpoint, 'checkpointOffThread').mockImplementationOnce(async path => {
+      // It keeps the commit from starting the log over, as the copy itself does until it is done.
+      reader.exec('BEGIN; SELECT COUNT(*) FROM media');
+      const whole = await copy(path);
+      if (!reads) {
+        await ds.query('UPDATE media SET data = zeroblob(10) WHERE id = 81');
+        reader.exec('COMMIT');
+      }
+      return whole;
+    });
+    try {
+      const giving = giveBackFreeSpace(ds, running);
+      while (checkpoint.mock.calls.length === 0) await pause(20);
+      expect(await checkpoint.mock.results[0].value).toBe(true);
+      const { length: made } = statements.mock.calls;
+      await pause(500);
+      expect(statements).toHaveBeenCalledTimes(made);
+      if (reads) reader.exec('COMMIT');
+      expect((await giving).bytes).toBeGreaterThan(79 * MIB);
+      expect(longest).toBeLessThan(1000);
+    } finally {
+      reader.close();
+    }
+  });
+
+  it('gives something back in every turn, also where the time of one is up before its first statement', async () => {
+    const { ds } = await withFreeSpace(80);
+    const now = performance.now.bind(performance);
+    // As on a computer with too much to do: a minute goes by between two lines.
+    jest
+      .spyOn(performance, 'now')
+      .mockImplementationOnce(now)
+      .mockImplementationOnce(() => now() + 60_000);
+    expect((await giveBackFreeSpace(ds, running)).bytes).toBeGreaterThan(79 * MIB);
   });
 
   it('copies back what it wrote also when another process ends it', async () => {
