@@ -417,6 +417,13 @@ const CHAT_ACTION_WRITES: Readonly<Record<string, OwnChatWriteField>> = {
 };
 const CHAT_ACTIONS: ReadonlySet<string> = new Set(Object.keys(CHAT_ACTION_WRITES));
 
+/**
+ * A contact as this store holds it. `title` is what a history sync titled the contact's chat by, the saved name for most
+ * and the profile name for others: it stands in for the push name while none is known. `savedLid` is the lid the saved
+ * name came with, which says whose name it is when the number has had several holders.
+ */
+type StoredContact = BaileysContact & { title?: string; savedLid?: string };
+
 /** A projected contact with the raw store key it came from, so twins can be folded deterministically. */
 interface ContactTwin {
   contact: Contact;
@@ -593,7 +600,7 @@ const DELETED_STATE: ReportedState = {
 export type StoredChatReader = (chatIds: string[]) => Promise<StoredChatPreview[]>;
 
 export class BaileysSessionStore {
-  private readonly contacts: LruMap<string, BaileysContact>;
+  private readonly contacts: LruMap<string, StoredContact>;
   private readonly chats: LruMap<string, StoredChat>;
   private readonly lastMessages: LruMap<string, LastMessage>;
   /**
@@ -749,7 +756,7 @@ export class BaileysSessionStore {
     this.reportedStates = new LruMap(maxEntries);
   }
 
-  upsertContacts(records: Partial<BaileysContact>[] = []): void {
+  upsertContacts(records: Partial<StoredContact>[] = []): void {
     for (const r of records) {
       // History-sync / app-state rows sometimes key the person as `lid` and leave `id` empty.
       const id = r.id ?? r.lid;
@@ -762,32 +769,50 @@ export class BaileysSessionStore {
       if (kind === 'group' || kind === 'newsletter' || kind === 'broadcast' || kind === 'status') {
         continue;
       }
-      const existing = this.contacts.get(id) ?? { id };
-      const merged: BaileysContact = { id: existing.id };
+      const existing: StoredContact = this.contacts.get(id) ?? { id };
+      const merged: StoredContact = { id: existing.id };
       this.assignDefined(merged, existing);
       this.assignDefined(merged, { ...r, id });
       // A history chunk titles a privacy-id chat by the id's own digits when it has no name: that is no name, so it is
-      // stored as none and replaces none the contact already holds, whichever of the three fields it came in.
-      for (const field of ['name', 'verifiedName', 'notify'] as const) {
+      // stored as none and replaces none the contact already holds, whichever of the four fields it came in.
+      for (const field of ['name', 'verifiedName', 'notify', 'title'] as const) {
         const incoming = r[field];
         if (!incoming || !this.isLidIdentityLabel(id, incoming)) continue;
         const held = existing[field];
         if (held === undefined) delete merged[field];
         else merged[field] = held;
       }
+      // None when this gateway saved the contact, as it sends no lid: the one held can be an earlier holder's.
+      if (r.name) merged.savedLid = r.lid;
       this.contacts.set(id, merged);
       // Capture a lid->phone pair from the merged record (lid + phone can arrive in separate updates).
       // `phoneNumber` is the authoritative PN field; fall back to `id` itself only when it's already
       // in the phone dialect (a lid-only contact's `id` is `<lid>@lid`, which is not a usable phone).
       // A record keyed by its lid carries the lid side in `id` and usually has no `lid` field.
-      // A name-only update carries no new pair and must not write an older merged phone over the shared table.
+      // A name-only update carries no new pair and must not write an older merged phone over the shared table, nor must
+      // the `phoneNumber` of a phone-keyed record, which only repeats the id.
       const phone = merged.phoneNumber ?? (merged.id.endsWith('@s.whatsapp.net') ? merged.id : undefined);
       const lid = merged.lid ?? (parseWaId(merged.id).kind === 'lid' ? merged.id : undefined);
-      if (lid && phone && (r.lid !== undefined || r.phoneNumber !== undefined)) {
+      if (lid && phone && (r.lid !== undefined || (r.phoneNumber !== undefined && kind !== 'user'))) {
         const reported = r.phoneNumber !== undefined || kind === 'user';
         this.mapLid(lid, phone, reported);
         this.persistLidMapping(lid, phone, reported);
       }
+      if (existing.name && r.name && merged.name !== existing.name) this.dropTitles(id, merged.savedLid, existing.name);
+    }
+  }
+
+  /**
+   * The saved name `was` of a contact was changed or deleted: the titles that repeat it, which a history sync left on
+   * the contact and its chat, go with it. Any other title is not known to be a saved name, and stays.
+   */
+  private dropTitles(id: string, lid: string | undefined, was: string): void {
+    const repeats = (title?: string | null) => title?.trim() === was.trim();
+    for (const key of [id, lid ?? id].flatMap(twin => this.ownTwins(twin))) {
+      const contact = this.contacts.get(key);
+      if (contact && repeats(contact.title)) this.contacts.set(key, { ...contact, title: undefined });
+      const chat = this.chats.get(key);
+      if (chat && repeats(chat.name)) this.chats.set(key, { ...chat, name: undefined });
     }
   }
 
@@ -890,8 +915,8 @@ export class BaileysSessionStore {
    * writes it for a contact it holds no name of. A contact deleted on the phone is told by the action that was taken
    * back ({@link noteSyncAction}).
    */
-  private assignDefined(target: BaileysContact, source: Partial<BaileysContact>): void {
-    for (const key of Object.keys(source) as (keyof BaileysContact)[]) {
+  private assignDefined(target: StoredContact, source: Partial<StoredContact>): void {
+    for (const key of Object.keys(source) as (keyof StoredContact)[]) {
       const value = source[key];
       if (value !== undefined) {
         (target as unknown as Record<string, unknown>)[key] = value;
@@ -1579,7 +1604,9 @@ export class BaileysSessionStore {
     if (!id || !type) return;
     if (action.removed) {
       const contact = type === 'contact' || type === 'lid_contact' ? this.contacts.get(id) : undefined;
-      if (contact?.name) this.contacts.set(id, { ...contact, name: undefined });
+      if (!contact?.name) return;
+      this.contacts.set(id, { ...contact, name: undefined });
+      this.dropTitles(id, contact.savedLid, contact.name);
       return;
     }
     const at = typeof action.at === 'number' && action.at > 0 ? action.at : undefined;
@@ -2662,10 +2689,12 @@ export class BaileysSessionStore {
 
   /**
    * Whether the phone (digits) is mapped to more than one lid, by this session's mappings or the persisted table, as
-   * {@link phoneOfManyLids} finds it: a reassigned number, whose holders' chats are each their own.
+   * {@link phoneOfManyLids} finds it: a reassigned number, whose holders' chats are each their own. `own` (digits) counts
+   * as one of them, for a lid whose pair with the phone is not among those, as one known for display only.
    */
-  mapsManyLids(phone: string): boolean {
+  mapsManyLids(phone: string, own?: string): boolean {
     const lids = new Set([...(this.lidsOfPhone.get(phone) ?? [])].map(lid => userPart(lid)));
+    if (own) lids.add(own);
     for (const lid of this.lidStore?.lidsForPhone(phone) ?? []) lids.add(lid);
     return lids.size > 1;
   }
@@ -3021,7 +3050,7 @@ export class BaileysSessionStore {
     // One person can occupy two entries, one keyed by `@lid` and one by the phone dialect, and only
     // one of them carries the saved name. Prefer the named one: the nameless twin answers
     // `isMyContact: false` and no display name for somebody the account has saved.
-    let unnamed: BaileysContact | undefined;
+    let unnamed: StoredContact | undefined;
     for (const key of keys) {
       const direct = this.contacts.get(key);
       if (!direct) continue;
@@ -3444,7 +3473,7 @@ export class BaileysSessionStore {
     return jid.toLowerCase();
   }
 
-  private toNeutralContact(c: BaileysContact): Contact {
+  private toNeutralContact(c: StoredContact): Contact {
     // The id keeps a lid as a lid (`toNeutralJid` resolves nothing). The number is the record's own
     // `phoneNumber`, else the phone `resolvePhone` knows for the lid, so a lid-keyed entry
     // the account has saved still carries its number. An unresolved lid answers '', the honest
@@ -3454,7 +3483,7 @@ export class BaileysSessionStore {
     return {
       id,
       name: c.name ?? c.verifiedName,
-      pushName: c.notify,
+      pushName: c.notify ?? c.title,
       number,
       // Baileys distinguishes the two names: `name` is documented as the one YOU saved on your
       // WhatsApp, `notify` as the pushname the contact set themselves. Reporting true for everyone
@@ -3522,7 +3551,7 @@ export class BaileysSessionStore {
       id,
       // A title that is only the privacy id's own digits is not a name. The phone, when known, is
       // `phone` so the client can format it the way WhatsApp does, instead of listing the @lid.
-      name: this.chatDisplayName(rawId, [c, ...others], phone),
+      name: this.chatDisplayName(rawId, [c, ...others], [rawId, id, ...stateKeys], phone),
       ...(phone ? { phone } : {}),
       isGroup: rawId.endsWith('@g.us'),
       kind: chatKind(id),
@@ -3865,13 +3894,47 @@ export class BaileysSessionStore {
     return viaPhone ?? '';
   }
 
-  /** The chat title to list: a real name, else the contact's, else nothing for a privacy id. */
-  private chatDisplayName(id: string, records: Array<{ name?: string | null }>, phone?: string): string {
+  /**
+   * The chat title to list. For a person, the saved address-book name wins over the chat record's
+   * name, as WhatsApp titles the chat: the record holds the title it had when the device was linked, which can be the
+   * profile name, and no contact saved or renamed since changes it. A group or channel keeps its own title. Without a
+   * saved name, a real chat-record name stands, else the contact's, else nothing for a privacy id. `keys` are the
+   * spellings of the chat's id ({@link stateKeys}).
+   */
+  private chatDisplayName(
+    id: string,
+    records: Array<{ name?: string | null }>,
+    keys: string[],
+    phone?: string,
+  ): string {
+    const saved = this.savedContactName(id, keys, phone);
+    if (saved) return saved;
     for (const record of records) {
       const name = this.realName(id, record.name);
       if (name) return name;
     }
     return this.resolveContactName(id, phone);
+  }
+
+  /** The saved address-book name of a 1:1 chat, under any of the spellings `keys` of its id or behind the `phone` a privacy id lists. */
+  private savedContactName(id: string, keys: string[], phone?: string): string | undefined {
+    for (const key of [...keys, ...(phone ? [`${phone}@s.whatsapp.net`, `${phone}@c.us`] : [])]) {
+      const name = this.realName(id, this.contactOf(key, id)?.name);
+      if (name) return name;
+    }
+    return undefined;
+  }
+
+  /**
+   * The contact filed under `key`, unless it is not known to be the one of the privacy-id chat `id`. The contact of a
+   * number is the holder's whose lid its name was saved with, and when that is unknown, no one's once the number has had
+   * several holders ({@link mapsManyLids}): a wrong name on a chat is worse than a profile name or a number.
+   */
+  private contactOf(key: string, id: string): StoredContact | undefined {
+    const contact = this.contacts.get(key);
+    if (!contact || !isPhoneKeyed(key) || parseWaId(id).kind !== 'lid') return contact;
+    const holder = contact.savedLid ?? (this.mapsManyLids(userPart(key), userPart(id)) ? '' : id);
+    return userPart(holder) === userPart(id) ? contact : undefined;
   }
 
   /** `name` trimmed, or undefined when it is blank or only the privacy id itself: neither is a name. */
@@ -3888,10 +3951,12 @@ export class BaileysSessionStore {
     return trimmed === parsed.userPart || trimmed === `${parsed.userPart}@lid`;
   }
 
-  /** The first of the saved, verified and push names of the contact filed under `key` that names chat `id`. */
+  /** The first of the saved, verified and push names and the title of the contact filed under `key` that names chat `id`. */
   private contactDisplayName(key: string, id: string): string | undefined {
-    const c = this.contacts.get(key);
-    return c ? [c.name, c.verifiedName, c.notify].map(name => this.realName(id, name)).find(Boolean) : undefined;
+    const c = this.contactOf(key, id);
+    return c
+      ? [c.name, c.verifiedName, c.notify, c.title].map(name => this.realName(id, name)).find(Boolean)
+      : undefined;
   }
 
   private toUnixSeconds(ts: BaileysTimestamp): number {

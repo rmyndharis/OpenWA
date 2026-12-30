@@ -9604,6 +9604,42 @@ describe('BaileysAdapter contact + chat reads', () => {
     });
   });
 
+  it('titles a chat by the saved contact, not by what the history sync titled it, until the contact is deleted (#2498)', async () => {
+    const id = '628222@s.whatsapp.net';
+    const adapter = await ready();
+    const listed = async () => (await adapter.getChats())[0].name;
+    // The library folds a saved name that arrives with the history into the history's own contact record.
+    fakeSock.fire('messaging-history.set', {
+      contacts: [{ id, name: 'Bob Example' }],
+      chats: [{ id, name: 'bob' }],
+      messages: [],
+    });
+    expect(await listed()).toBe('bob');
+    fakeSock.fire('contacts.upsert', [{ id, name: 'Bob Example', phoneNumber: id }]);
+    expect(await listed()).toBe('Bob Example');
+    fakeSock.fire('openwa.sync-action', { type: 'contact', id, removed: true });
+    expect(await listed()).toBe('bob');
+    expect((await adapter.getContactById('628222@c.us'))?.pushName).toBeUndefined();
+  });
+
+  it('keeps the push name of a contact when a later part of the history sync brings the title of its chat', async () => {
+    const id = '628222@s.whatsapp.net';
+    const adapter = await ready();
+    const pushName = async () => (await adapter.getContactById('628222@c.us'))?.pushName;
+    const chunk = { contacts: [{ id, name: 'Bob Example' }], chats: [], messages: [] };
+    fakeSock.fire('messaging-history.set', chunk);
+    expect(await pushName()).toBe('Bob Example');
+    // A push name entry with no name in it, as the library decodes one: neither takes the title nor the push name away.
+    for (const notify of [null, '']) {
+      fakeSock.fire('messaging-history.set', { contacts: [{ id, notify }], chats: [], messages: [] });
+      expect(await pushName()).toBe('Bob Example');
+    }
+    fakeSock.fire('contacts.update', [{ id, notify: 'bob' }]);
+    fakeSock.fire('messaging-history.set', chunk);
+    fakeSock.fire('messaging-history.set', { contacts: [{ id, notify: null }], chats: [], messages: [] });
+    expect(await pushName()).toBe('bob');
+  });
+
   it.each(['add', 'remove'])('does not %s a label if the connection changes after address preparation', async mode => {
     const adapter = await ready();
     const original = fakeSock;

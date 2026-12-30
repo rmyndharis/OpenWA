@@ -1106,12 +1106,14 @@ export class BaileysLifecycle {
           }
           // History sync copies conversation.displayName into `name`, which is a chat title, not the
           // address-book saved name (that arrives via contacts.upsert from app-state contactAction).
-          // Fold the title into notify so chat-name fallback still works, and leave `name` unset so
+          // Keep it as the title so chat-name fallback still works, and leave `name` unset so
           // GET /contacts stays the agenda rather than every 1:1 the account has ever opened.
+          // A push name entry with nothing in it says nothing of the contact's.
           this.host.upsertContacts(
             (history.contacts ?? []).map(c => ({
               ...c,
-              notify: c.notify ?? c.name,
+              title: c.name,
+              notify: c.notify || undefined,
               name: undefined,
             })),
           );
