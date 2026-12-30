@@ -127,6 +127,23 @@ describe('BaileysSessionStore', () => {
     expect(store.findContact('628111@s.whatsapp.net')).toMatchObject({ name: 'Alice', pushName: 'Al' });
   });
 
+  it('reports the title of a history chunk as the push name only until the contact gives one itself', () => {
+    const id = '628111@s.whatsapp.net';
+    store.upsertContacts([{ id, title: 'Alice Example' }]);
+    expect(store.findContact(id)).toMatchObject({ name: undefined, pushName: 'Alice Example', isMyContact: false });
+    store.upsertContacts([{ id, notify: 'Al' }]);
+    store.upsertContacts([{ id, title: 'Alice Example' }]); // a later chunk
+    expect(store.findContact(id)).toMatchObject({ name: undefined, pushName: 'Al' });
+  });
+
+  it('keeps the privacy id of a contact saved again without one', () => {
+    store.upsertContacts([{ id: '628111@s.whatsapp.net', lid: '111@lid', name: 'Alice' }]);
+    store.upsertContacts([
+      { id: '628111@s.whatsapp.net', phoneNumber: '628111@s.whatsapp.net', name: 'Alice Example' },
+    ]);
+    expect(store.findContact('111@lid')).toMatchObject({ name: 'Alice Example', number: '628111' });
+  });
+
   it('prefers the named twin when one person occupies both a lid and a phone entry', () => {
     // History sync and app state can key the same person twice. Only one entry carries the saved
     // name, and answering with the other reported a saved contact as unknown.
@@ -899,17 +916,48 @@ describe('BaileysSessionStore', () => {
       expect(store.listChats()[0].name).toBe('Alice Example (Office)');
     });
 
-    it.each([
-      ['the number', '628999@s.whatsapp.net', '628999@s.whatsapp.net'],
-      ['a privacy id', '111@lid', '628999@s.whatsapp.net'],
-      ['a privacy id the contact is saved under', '111@lid', '111@lid'],
-    ])('drops the name of a deleted contact from its chat, held under %s (#2498)', (_what, chat, contact) => {
-      store.addLidMappings([{ lid: '111@lid', pn: '628999@s.whatsapp.net' }]);
-      store.upsertChats([{ id: chat, name: 'Carol Example' }]);
-      store.upsertContacts([{ id: contact, name: 'Carol Example', notify: 'carol' }]);
-      expect(store.listChats()[0].name).toBe('Carol Example');
-      store.noteSyncAction({ type: contact.endsWith('@lid') ? 'lid_contact' : 'contact', id: contact, removed: true });
-      expect(store.listChats()[0].name).toBe('carol');
+    describe.each([
+      ['the number', '628999@s.whatsapp.net', '628999@s.whatsapp.net', '628999'],
+      ['a privacy id', '111@lid', '628999@s.whatsapp.net', ''],
+      ['a privacy id the contact is saved under', '111@lid', '111@lid', ''],
+    ])('a chat held under %s, once its contact is deleted (#2498)', (_what, chat, contact, unnamed) => {
+      const listed = () => store.listChats()[0].name;
+      const deleted = () =>
+        store.noteSyncAction({
+          type: contact.endsWith('@lid') ? 'lid_contact' : 'contact',
+          id: contact,
+          removed: true,
+        });
+      // What the link leaves: the title on the chat and on the contact of that id, then the address book.
+      const linked = (title: string) => {
+        store.addLidMappings([{ lid: '111@lid', pn: '628999@s.whatsapp.net' }]);
+        store.upsertChats([{ id: chat, name: title }]);
+        store.upsertContacts([{ id: chat, title: 'Carol Example' }]);
+        store.upsertContacts([{ id: contact, name: 'Carol Example' }]);
+        expect(listed()).toBe('Carol Example');
+      };
+
+      it('takes the push name when the title was the saved name, else none', () => {
+        linked('Carol Example');
+        deleted();
+        expect(listed()).toBe(unnamed);
+        store.upsertContacts([{ id: chat, notify: 'carol' }]);
+        expect(listed()).toBe('carol');
+      });
+
+      it('goes back to a title that was not the saved name', () => {
+        linked('carol');
+        deleted();
+        expect(listed()).toBe('carol');
+      });
+
+      it('does not go back to the name the contact had before it was renamed', () => {
+        linked('Carol Example');
+        store.upsertContacts([{ id: contact, name: 'Carol Renamed' }]);
+        expect(listed()).toBe('Carol Renamed');
+        deleted();
+        expect(listed()).toBe(unnamed);
+      });
     });
 
     it('lists the saved name of a contact whichever spelling it is filed under (#2498)', () => {
@@ -926,6 +974,7 @@ describe('BaileysSessionStore', () => {
       expect(listed('111@lid', [{ id: '628999@s.whatsapp.net', lid: '111@lid', name }])).toBe(name);
       expect(listed('111@lid', [{ id: '628999@c.us', name }])).toBe(name);
       expect(listed('111@lid', [{ id: '111@lid', name }])).toBe(name);
+      expect(listed('111:5@lid', [{ id: '628999@s.whatsapp.net', lid: '111@lid', name }])).toBe(name);
       // A chat with a hidden number has a privacy id of its own, beside the one of the account.
       expect(listed('111@lid', [{ id: '111@lid', lid: '333@lid', name }])).toBe(name);
     });
@@ -943,19 +992,54 @@ describe('BaileysSessionStore', () => {
           { id: '222@lid', name: 'bob' },
           { id: NUMBER, name: 'bob' },
         ]);
-        store.upsertContacts([{ id: '222@lid', notify: 'Bobby' }]);
       });
 
-      it('names the chat of the holder whose privacy id the contact carries, and drops the name once it is deleted', () => {
+      it('names the chat of the holder whose privacy id the contact carries, until the contact is deleted', () => {
         store.upsertContacts([{ id: NUMBER, lid: '222@lid', name: 'Bob Example' }]);
+        store.upsertContacts([{ id: NUMBER, notify: 'bobby' }]);
         expect(names()).toEqual({ '111@lid': 'alice', '222@lid': 'Bob Example', '628999@c.us': 'Bob Example' });
         store.noteSyncAction({ type: 'contact', id: NUMBER, removed: true });
-        expect(names()).toEqual({ '111@lid': 'alice', '222@lid': 'Bobby', '628999@c.us': '628999' });
+        expect(names()).toEqual({ '111@lid': 'alice', '222@lid': 'bob', '628999@c.us': 'bob' });
+      });
+
+      it('takes the title of a deleted contact off the chats of its holder, and off no other', () => {
+        store.upsertChats([
+          { id: '111@lid', name: 'Bob Example' },
+          { id: '222@lid', name: 'Bob Example' },
+          { id: NUMBER, name: 'Bob Example' },
+        ]);
+        store.upsertContacts([{ id: NUMBER, lid: '222@lid', name: 'Bob Example' }]);
+        store.noteSyncAction({ type: 'contact', id: NUMBER, removed: true });
+        expect(names()).toEqual({ '111@lid': 'Bob Example', '222@lid': '', '628999@c.us': '628999' });
+      });
+
+      it('names the chat of no holder by a contact saved again without a privacy id', () => {
+        store.upsertContacts([{ id: NUMBER, lid: '111@lid', name: 'Alice Example' }]);
+        expect(names()['111@lid']).toBe('Alice Example');
+        store.upsertContacts([{ id: NUMBER, phoneNumber: NUMBER, name: 'Bob Example' }]);
+        expect(names()).toEqual({ '111@lid': 'alice', '222@lid': 'bob', '628999@c.us': 'Bob Example' });
       });
 
       it('names the chat of no holder by a contact that carries no privacy id', () => {
         store.upsertContacts([{ id: NUMBER, name: 'Bob Example' }]);
         expect(names()).toEqual({ '111@lid': 'alice', '222@lid': 'bob', '628999@c.us': 'Bob Example' });
+      });
+
+      it('names no chat of a holder known for display only by the contact of another', () => {
+        const s = new BaileysSessionStore();
+        s.addLidMappings([{ lid: '111@lid', pn: NUMBER }]);
+        s.addLidMappings([{ lid: '222@lid', pn: NUMBER }], false);
+        s.upsertChats([{ id: '222@lid', name: 'bob' }]);
+        s.upsertContacts([{ id: NUMBER, name: 'Alice Example' }]);
+        expect(s.listChats()[0]).toMatchObject({ name: 'bob', phone: '628999' });
+      });
+
+      it('leaves a holder that moved to another number there when the contact of the old one is saved again', () => {
+        const s = new BaileysSessionStore();
+        s.upsertContacts([{ id: NUMBER, lid: '111@lid', phoneNumber: NUMBER, name: 'Alice Example' }]);
+        s.addLidMappings([{ lid: '111@lid', pn: '628777@s.whatsapp.net' }]);
+        s.upsertContacts([{ id: NUMBER, phoneNumber: NUMBER, name: 'Bob Example' }]);
+        expect(s.resolvePhone('111@lid')).toBe('628777');
       });
 
       it('does not name the chat of the number by the contact of one holder', () => {
@@ -989,8 +1073,10 @@ describe('BaileysSessionStore', () => {
       expect(store.listChats()[0].phone).toBeUndefined();
     });
 
-    it('uses pushName (notify) when no saved/verified name exists', () => {
+    it('uses pushName (notify) when no saved/verified name exists, else the title a history chunk gave the contact', () => {
       store.upsertChats([{ id: '628222@s.whatsapp.net' }]);
+      store.upsertContacts([{ id: '628222@s.whatsapp.net', title: 'Dave Example' }]);
+      expect(store.listChats()[0].name).toBe('Dave Example');
       store.upsertContacts([{ id: '628222@s.whatsapp.net', notify: 'Dave' }]);
       expect(store.listChats()[0].name).toBe('Dave');
     });
@@ -1201,13 +1287,14 @@ describe('BaileysSessionStore', () => {
         expect(store.listChats()[0].name).toBe(listed);
       });
 
-      // A history chunk folds the chat's title into the push name, and a chat with no name is titled by the digits: a
-      // contact read and a status poster report those as no name, as the chat list does.
+      // The push name of a contact read falls back to the title a history chunk gave its chat, and a chat with no name is
+      // titled by the digits: a contact read and a status poster report those as no name, as the chat list does.
       it.each([
         ['push name', { notify: '111' }],
         ['push name', { notify: ' 111@lid ' }],
         ['saved name', { name: '111@lid' }],
         ['verified name', { verifiedName: '111' }],
+        ['title', { title: '111' }],
       ])('stores no %s that is only the privacy id, as %j', (_what, record) => {
         store.upsertContacts([{ id: '111@lid', ...record }]);
         const contact = store.findContact('111@lid');
