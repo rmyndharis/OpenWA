@@ -352,6 +352,8 @@ test('a scheduled message that a later part of the history holds again is not ta
     cancelled({ from: '6280000000000@s.whatsapp.net', recipient: PEER, id: 'C-O1' }, own.record.key, revealKeyId),
   );
   await session.settled(() => waiting(session) === 0, 'the kept copies to go');
+  // The copy can be gone before the message is announced.
+  await session.settled(() => session.received.length > 0, 'the scheduled message');
 
   bringHistory(
     session,
