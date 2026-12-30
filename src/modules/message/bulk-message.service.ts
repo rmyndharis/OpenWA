@@ -153,6 +153,9 @@ const GAP_RECHECK_MS = 1_000;
 /** After how many of those looks it reads its row again. A cancel made on another node is in the row alone. */
 const ROW_RECHECK_LOOKS = 30;
 
+/** The most `randomizeDelay` adds to the time between two items. */
+const MAX_JITTER_MS = 2_000;
+
 /**
  * Per-process cap on concurrently-processing bulk batches. Each in-flight batch holds its full message
  * set (with base64 media) in memory and is dispatched fire-and-forget, so without a ceiling a burst of
@@ -1070,6 +1073,8 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     let settleAdmission: SettleAdmission | undefined;
     let engineAsked = false;
     let outcomeUnknown = false;
+    // The random part of the pause after this item, which a longer wait after it takes on (batchWaitMs).
+    const jitterMs = batch.options.randomizeDelay ? Math.round(Math.random() * MAX_JITTER_MS) : 0;
     try {
       // Apply template variables
       content = this.applyVariables(msg.content, msg.variables);
@@ -1177,6 +1182,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
           batch.sessionId,
           () => this.sendMessage(engine, chatId, msg.type, content, state.linkPreview),
           'batch',
+          { batchId: batch.id, jitterMs },
         );
         if (state.initiatedDuringMessageSent && messageResult.id) {
           this.hookManager?.markEchoOrigin?.(batch.sessionId, messageResult.id);
@@ -1305,7 +1311,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
 
     // Delay before next message (except for last)
     if (i < batch.messages.length - 1 && this.processingBatches.get(batch.id)) {
-      const delay = this.calculateDelay(batch.options);
+      const delay = batch.options.delayBetweenMessages + jitterMs;
       try {
         await sleep(delay, undefined, { signal: state.abortSignal });
       } catch (error) {
@@ -1340,7 +1346,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     const { sessionId } = batch;
     let looks = 0;
     for (;;) {
-      const wait = this.pacing.batchWaitMs(sessionId);
+      const wait = this.pacing.batchWaitMs(sessionId, batch.id);
       if (looks >= (wait > 0 ? ROW_RECHECK_LOOKS : 1)) {
         if ((await this.leftProcessing(batch)) || abortSignal.aborted || this.shuttingDown) return undefined;
         looks = 0;
@@ -1358,7 +1364,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         continue;
       }
       try {
-        const opts = writtenAs ? { untilSettled: true, writtenAs } : { untilSettled: true };
+        const opts = { untilSettled: true, waits: true, ...(writtenAs ? { writtenAs } : {}) };
         return { settle: await this.pacing.assertSendAllowed(sessionId, chatId, opts) };
       } catch (error) {
         // Another send took the turn while the other rules were read.
@@ -1797,13 +1803,5 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
   /** How long the batch takes at least, with its own delay and what the session's minimum gap and hourly cap add. */
   leastDurationMs({ sessionId, options, messages }: Pick<MessageBatch, 'sessionId' | 'options' | 'messages'>): number {
     return this.pacing.batchDurationMs(sessionId, messages.length, options?.delayBetweenMessages || 3000);
-  }
-
-  private calculateDelay(options: { delayBetweenMessages: number; randomizeDelay: boolean }): number {
-    let delay = options.delayBetweenMessages;
-    if (options.randomizeDelay) {
-      delay += Math.random() * 2000; // Add 0-2 seconds random
-    }
-    return delay;
   }
 }

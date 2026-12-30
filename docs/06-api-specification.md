@@ -2037,7 +2037,9 @@ allowance may free up, and a batch killed outright could not be resumed. The min
 item: the batch waits for them, however long, so its items go out at the longer of the batch's delay and the gap, and a
 batch larger than the cap runs for hours. All that time it is one of the node's `BULK_MAX_CONCURRENT_BATCHES`, an item
 whose turn comes in quiet hours fails, a stop of the session fails the items that are left one after the other, and a
-restart fails the batch, like any other that is running. After an item of the
+restart fails the batch, like any other that is running. `randomizeDelay` adds its random 0 to 2 s to the longest of
+these waits: to the gap and the cap only after an item of a batch, and half of it for another batch that waits, so that
+two batches take turns. After an item of the
 batch, one send that was refused for either goes before the next item when it comes back within its `retryAfterSeconds`,
 so a long batch does not keep the session's replies out; several that wait take turns with the batch. A batch can use the
 whole hourly cap up in minutes though, and a turn is then up to an hour away: a minimum gap beside the cap spreads the
