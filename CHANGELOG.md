@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.1] - 2026-12-30
+
 ### Added
 
 - SQLite: the space of deleted messages goes back to the disk while the gateway runs, once more than 64 MiB of a
@@ -20,14 +22,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Baileys: the chat list titles a one-to-one chat by the name saved in the address book when there is one, as WhatsApp
-  does. It showed the title the chat had when the device was linked, which is the profile name for some saved contacts,
-  and kept it when the contact was saved, renamed or deleted later
+  does. It showed the title the chat had when the device was linked, also after the contact was saved, renamed or
+  deleted, and the profile name of a saved contact whose chat is held under a privacy id
   ([#2498](https://github.com/rmyndharis/OpenWA/issues/2498)). Thanks @teguhwin8.
 - Baileys: a later part of the history sync no longer replaces the `pushName` of a contact with the title of its chat,
   which is often the saved name.
 - SQLite: a start that builds an index over several million messages no longer fails with `SQLITE_FULL` under the shipped
   compose file, which caps `/tmp` at 512 MB. SQLite's temporary files go to the folder of the database, unless
   `SQLITE_TMPDIR` or `TMPDIR` is set.
+- Bulk: `randomizeDelay` also varies the time between two items when the batch waits for the session's minimum gap or
+  hourly cap. The longer wait swallowed the random part, and the items went out evenly spaced
+  ([#2492](https://github.com/rmyndharis/OpenWA/issues/2492)). Thanks @7odaifa-ab.
+- Bulk: on PostgreSQL, two batches of a session that wait for the minimum gap or the hourly cap no longer wait two
+  seconds longer at each turn.
+- whatsapp-web.js: a session that shows a QR, or is still initializing, reconnects when WhatsApp Web reloads its page
+  and whatsapp-web.js cannot re-inject into it. It kept the QR of the old page until the next reload or a restart.
+  Thanks @Asadulelah.
+
+### Dependencies
+
+- Update `@grpc/grpc-js`, which `dockerode` brings along, to 1.14.7
+  ([GHSA-f596-whhp-79r4](https://github.com/advisories/GHSA-f596-whhp-79r4)). OpenWA runs no gRPC server, the part the
+  advisory is about.
 
 ## [0.43.0] - 2026-12-29
 
