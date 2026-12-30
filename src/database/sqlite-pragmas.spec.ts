@@ -1,9 +1,9 @@
-import { chmodSync, existsSync, mkdtempSync, rmSync, statSync } from 'fs';
+import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { DataSource } from 'typeorm';
 import { LoggerService } from '../common/services/logger.service';
-import { createSqlitePrepareDatabase, resolveSqliteJournalMode } from './sqlite-pragmas';
+import { createSqlitePrepareDatabase, resolveSqliteJournalMode, type BetterSqlite3Like } from './sqlite-pragmas';
 
 const modeOf = (filePath: string): number => statSync(filePath).mode & 0o777;
 
@@ -96,7 +96,7 @@ describe('createSqlitePrepareDatabase', () => {
     const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
     try {
       const pragma = jest.fn((source: string) => (source === 'journal_mode = WAL' ? 'delete' : undefined));
-      createSqlitePrepareDatabase(dbPath, 'WAL')({ pragma });
+      createSqlitePrepareDatabase(dbPath, 'WAL')({ pragma, exec: jest.fn() });
 
       const walWarnings = warn.mock.calls.filter(([message]) => String(message).includes('WAL'));
       expect(walWarnings).toHaveLength(1);
@@ -107,7 +107,7 @@ describe('createSqlitePrepareDatabase', () => {
 
       warn.mockClear();
       const inWal = jest.fn(() => 'wal');
-      createSqlitePrepareDatabase(dbPath, 'WAL')({ pragma: inWal });
+      createSqlitePrepareDatabase(dbPath, 'WAL')({ pragma: inWal, exec: jest.fn() });
       expect(warn).not.toHaveBeenCalled();
       expect(inWal).toHaveBeenCalledWith('synchronous = NORMAL');
     } finally {
@@ -115,10 +115,68 @@ describe('createSqlitePrepareDatabase', () => {
     }
   });
 
+  const autoVacuumOf = async (journalMode: 'WAL' | 'DELETE'): Promise<number> => {
+    const ds = await new DataSource({
+      type: 'better-sqlite3',
+      database: dbPath,
+      prepareDatabase: createSqlitePrepareDatabase(dbPath, journalMode),
+    }).initialize();
+    try {
+      await ds.query('CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY)');
+      const [{ auto_vacuum: mode }] = await ds.query<Array<{ auto_vacuum: number }>>('PRAGMA auto_vacuum');
+      return mode;
+    } finally {
+      await ds.destroy();
+    }
+  };
+
+  it.each(['WAL', 'DELETE'] as const)('puts a new file in incremental auto-vacuum (%s)', async journalMode => {
+    expect(await autoVacuumOf(journalMode)).toBe(2);
+  });
+
+  it.each([
+    ['none', 0],
+    ['full', 1],
+  ])('keeps the auto-vacuum mode of a file that exists already (%s)', async (mode, expected) => {
+    const earlier = await new DataSource({
+      type: 'better-sqlite3',
+      database: dbPath,
+      prepareDatabase: (db: BetterSqlite3Like) => void db.pragma(`auto_vacuum = ${mode}`),
+    }).initialize();
+    await earlier.query('CREATE TABLE items (id INTEGER PRIMARY KEY)');
+    await earlier.destroy();
+    expect(await autoVacuumOf('WAL')).toBe(expected);
+  });
+
+  it.each([
+    ['the folder of the database', {}, (): string => realpathSync(dir)],
+    ['what the operator set there', { SQLITE_TMPDIR: '/somewhere/else' }, (): string => '/somewhere/else'],
+    ['nothing where TMPDIR is set, which SQLite reads next', { TMPDIR: '/somewhere/else' }, (): undefined => undefined],
+  ])('leaves in SQLITE_TMPDIR %s', (_what, configured, expected) => {
+    const original = { SQLITE_TMPDIR: process.env.SQLITE_TMPDIR, TMPDIR: process.env.TMPDIR };
+    const main = join(tmpdir(), 'main.sqlite');
+    try {
+      delete process.env.SQLITE_TMPDIR;
+      delete process.env.TMPDIR;
+      Object.assign(process.env, configured);
+      writeFileSync(dbPath, '');
+      const db = { pragma: jest.fn(() => 'wal'), exec: jest.fn() };
+      createSqlitePrepareDatabase(main, 'WAL')(db);
+      // The other database may lie on another disk.
+      createSqlitePrepareDatabase(dbPath, 'WAL')(db);
+      expect(process.env.SQLITE_TMPDIR).toBe(expected());
+    } finally {
+      for (const [name, value] of Object.entries(original)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
   it('skips :memory: databases without invoking pragmas or filesystem chmod', () => {
     const pragma = jest.fn();
     const prepare = createSqlitePrepareDatabase(':memory:', 'WAL');
-    prepare({ pragma });
+    prepare({ pragma, exec: jest.fn() });
     expect(pragma).not.toHaveBeenCalled();
   });
 });
@@ -167,7 +225,7 @@ describe('the write-ahead log of a file database', () => {
 
   it('is held to 64 MiB once it starts over', () => {
     const pragma = jest.fn();
-    createSqlitePrepareDatabase(join(dir, 'test.sqlite'), 'WAL')({ pragma });
+    createSqlitePrepareDatabase(join(dir, 'test.sqlite'), 'WAL')({ pragma, exec: jest.fn() });
     expect(pragma).toHaveBeenCalledWith('journal_size_limit = 67108864');
   });
 

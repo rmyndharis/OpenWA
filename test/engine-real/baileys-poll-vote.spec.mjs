@@ -79,7 +79,7 @@ async function readByAnn(to, { xml, id }, secret = SECRET) {
     getParent: async () => ({ messageSecret: secret }),
   });
   assert.equal(read.ok, true, `${read.reason}: ${read.error}`);
-  // The library tries every pair of ids. WhatsApp's own apps read a vote for two ids of one kind.
+  // The library tries every pair of ids. WhatsApp Web reads a vote for two ids of one kind.
   const kinds = Object.values(read.usedJids).map(jid => jid.split('@')[1]);
   assert.equal(new Set(kinds).size, 1, `encrypted for ${kinds}`);
   const options = read.message.selectedOptions.map(hash => Buffer.from(hash).toString('hex'));

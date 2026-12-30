@@ -3778,6 +3778,20 @@ describe('BaileysEvents poll votes', () => {
       expect(onPollVote).toHaveBeenCalledWith(expect.objectContaining({ selectedOptions: ['B'] }));
     });
 
+    // As once the author has moved to another number.
+    it('reads a vote for the ids the poll names its author by when the library knows the voter alone', async () => {
+      const pn = jest.fn((jid: string) => Promise.resolve(jid === voterPhone ? voterLid : null));
+      const signalRepository = { lidMapping: { ...lidMapping, getLIDForPN: pn } };
+      const socket = () => ({ user, signalRepository }) as unknown as WASocket;
+      const { events, onPollVote } = setup({ getSocketOrNull: socket }, makePoll(['A', 'B'], { key: author }));
+
+      const vote = makeVoteEnvelope(byLid, ['B'], { key: { participant: voterPhone } });
+      events.handleMessagesUpsert({ type: 'append', messages: [vote] });
+      await flush();
+
+      expect(onPollVote).toHaveBeenCalledWith(expect.objectContaining({ selectedOptions: ['B'] }));
+    });
+
     it('asks the library without having it ask WhatsApp, and keeps the vote a teardown cuts there', async () => {
       const keepUnreadInbound = jest.fn();
       const { events, onPollVote } = setup({ getSocketOrNull, keepUnreadInbound }, makePoll(['A', 'B']));

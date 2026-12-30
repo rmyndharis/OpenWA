@@ -36,6 +36,7 @@ export const queryKeys = {
   apiKeys: ['apiKeys'] as const,
   logs: (params: { severity?: string; page: number; limit: number }) => ['logs', params] as const,
   infraStatus: ['infra', 'status'] as const,
+  storageFileCount: ['infra', 'storage', 'files'] as const,
   plugins: ['plugins'] as const,
   pluginInstances: (pluginId: string) => ['plugins', pluginId, 'instances'] as const,
   engines: ['engines'] as const,
@@ -351,6 +352,18 @@ export function useInfraStatusQuery() {
     queryKey: queryKeys.infraStatus,
     queryFn: infraApi.getStatus,
     staleTime: 30_000,
+  });
+}
+
+// A failed read is stale at once: by default every return to the window would walk all the stored files again.
+export function useStorageFileCountQuery(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.storageFileCount,
+    queryFn: infraApi.getStorageFileCount,
+    staleTime: 5 * 60_000,
+    retry: false,
+    refetchOnWindowFocus: query => query.state.status !== 'error',
+    enabled,
   });
 }
 

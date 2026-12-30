@@ -444,8 +444,8 @@ LOG_FORMAT=json
 # - MESSAGE_RETENTION_DAYS defaults to 0 (keep forever) and CHAT_MEDIA_ARCHIVE_TTL_DAYS defaults
 #   to 0 (keep archive files forever); OpenWA logs a boot warning when retention is 0 and
 #   MEDIA_DOWNLOAD_ENABLED is not false.
-# - SQLite does not run automatic VACUUM after retention pruning (stop OpenWA and run VACUUM manually
-#   to shrink openwa.sqlite on disk).
+# - A SQLite file gives the space of deleted rows back to the disk while OpenWA runs. One created by
+#   OpenWA 0.43.0 or older does so once it was compacted (SQLITE_COMPACT_ON_START=true, then restart).
 # On S3 every key sits under the S3_KEY_PREFIX root (default media/, so media/chat-media/...).
 # While S3 has not been reachable since boot, or its credentials are missing, files go to
 # STORAGE_LOCAL_PATH instead.
@@ -1128,7 +1128,8 @@ runs from the previous uncached render (renders are cached for 5 s), so with sev
 shared between them, and scrapes that arrive while a render is running share that render. `openwa_unhandled_rejections_total{kind="page_context_lost"}` counts the expected
 Puppeteer rejections a page navigation or an engine teardown leaves without an owner; alert on
 `kind="other"`. A whatsapp-web.js session reports a failed re-inject into its reloaded page itself, as a
-`page_reinject_failed` warning naming the session, so that one is not counted here. A re-inject that
+`page_reinject_failed` warning naming the session, so that one is not counted here; a session that is not
+linked yet (`qr_ready` or `initializing`) then disconnects and reconnects. A re-inject that
 loads its helpers but then fails to attach the event listeners raises neither signal and emits no
 `ready`. The patched client resets its `eventsAttached` marker whenever a page without the helpers
 starts attaching, so the liveness probe does not take the helpers alone as a recovered reload: the

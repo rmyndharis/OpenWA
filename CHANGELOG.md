@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Baileys: the chat list no longer shows a name a contact was renamed from or deleted with when the number behind the
+  chat is learned later, or when a later part of the history sync brings that name again.
+- Baileys: a chat held under a privacy id is no longer listed by the masked phone number WhatsApp sends for it once the
+  number is known, and that masked number is no longer reported as the `pushName` of the contact.
+
+## [0.43.1] - 2026-12-30
+
+### Added
+
+- SQLite: the space of deleted messages goes back to the disk while the gateway runs, once more than 64 MiB of a
+  database file is free. A file created by 0.43.0 or older only reuses it, until `SQLITE_COMPACT_ON_START=true` compacts
+  it once at the next start ([#2489](https://github.com/rmyndharis/OpenWA/issues/2489)). Thanks @teguhwin8 for the
+  request.
+- `GET /api/infra/status` reports the size of the data database (`database.sizeBytes`) and how much of it a compaction
+  would give back (`database.reclaimableBytes`). Dashboard > Infrastructure shows both, and the size of the locally
+  stored media ([#2489](https://github.com/rmyndharis/OpenWA/issues/2489)). Thanks @teguhwin8 for the request.
+
+### Fixed
+
+- Baileys: the chat list titles a one-to-one chat by the name saved in the address book when there is one, as WhatsApp
+  does. It showed the title the chat had when the device was linked, also after the contact was saved, renamed or
+  deleted, and the profile name of a saved contact whose chat is held under a privacy id
+  ([#2498](https://github.com/rmyndharis/OpenWA/issues/2498)). Thanks @teguhwin8.
+- Baileys: a later part of the history sync no longer replaces the `pushName` of a contact with the title of its chat,
+  which is often the saved name.
+- SQLite: a start that builds an index over several million messages no longer fails with `SQLITE_FULL` under the shipped
+  compose file, which caps `/tmp` at 512 MB. SQLite's temporary files go to the folder of the database, unless
+  `SQLITE_TMPDIR` or `TMPDIR` is set.
+- Bulk: `randomizeDelay` also varies the time between two items when the batch waits for the session's minimum gap or
+  hourly cap. The longer wait swallowed the random part, and the items went out evenly spaced
+  ([#2492](https://github.com/rmyndharis/OpenWA/issues/2492)). Thanks @7odaifa-ab.
+- Bulk: on PostgreSQL, two batches of a session that wait for the minimum gap or the hourly cap no longer wait two
+  seconds longer at each turn.
+- whatsapp-web.js: a session that shows a QR, or is still initializing, reconnects when WhatsApp Web reloads its page
+  and whatsapp-web.js cannot re-inject into it. It kept the QR of the old page until the next reload or a restart.
+  Thanks @Asadulelah.
+
+### Dependencies
+
+- Update `@grpc/grpc-js`, which `dockerode` brings along, to 1.14.7
+  ([GHSA-f596-whhp-79r4](https://github.com/advisories/GHSA-f596-whhp-79r4)). OpenWA runs no gRPC server, the part the
+  advisory is about.
+
+## [0.43.0] - 2026-12-29
+
+### Upgrade notes (behavior changes)
+
+- Baileys: `unreadCount` of a chat counts every message received since the chat was last read, where earlier versions
+  gave the count of the last batch, mostly `1`. A client that adds up the values it sees has to take the last one. The
+  first start after the upgrade still lists every chat as read.
+- Baileys: after a restart, `GET /api/sessions/:sessionId/chats` also lists a chat that has something unread but no
+  message the gateway still stores, with `timestamp` `0` and no `lastMessage`.
+- The data database gets the column `chat_states.unreadCount`. Before a rollback to 0.42.1, revert that migration with
+  the image of 0.43.0, as `docs/14-migration-guide.md` describes. Without that, the counts kept until then come back with
+  the next upgrade.
+
 ### Added
 
 - Send pacing: an opt-in minimum gap between two sends of a session, set by `SEND_PACING_MIN_GAP_MS` or the session's
@@ -31,12 +89,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: a vote in a chat or a group on a poll that has ended answers `400`. WhatsApp Web sends no such vote.
 - Baileys: `unreadCount` of a chat is the number of messages received since the chat was last read or cleared, here or on
   the phone. It was that of the last batch, `1` as a rule, and a read on the phone left it.
+- Java SDK: the generated records `OpenApiSchemas.UpdateSessionConfigDto` and `SessionConfigResponseDto` take two more
+  constructor arguments, `minGapMs` and `maxPerHour`. `SessionConfig` and `UpdateSessionConfigRequest` keep theirs.
 
 ### Fixed
 
 - Baileys: the chat list keeps the unread count of a chat, and an unread mark set by hand, when the gateway restarts or
   another node takes the session over. Every chat was listed as read until its next message
-  ([#2345](https://github.com/rmyndharis/OpenWA/discussions/2345)).
+  ([#2345](https://github.com/rmyndharis/OpenWA/discussions/2345)). Thanks @marcosilve95 for the report.
 - Baileys: a message the phone hands over for one that reached the gateway without its content, as the first one from an
   ad does, counts as unread.
 - Baileys: `POST /api/sessions/:sessionId/chats/read` undoes an unread mark set by hand on a chat that has received no

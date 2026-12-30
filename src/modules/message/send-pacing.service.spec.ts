@@ -539,9 +539,9 @@ describe('SendPacingService', () => {
       expect(service.minGapWaitMs('s1')).toBe(4_000);
     });
 
-    const batchItem = async (service: Service) => {
+    const batchItem = async (service: Service, pause?: { batchId: string; jitterMs: number }) => {
       await service.assertSendAllowed('s1');
-      await service.handOver('s1', () => Promise.resolve(), 'batch');
+      await service.handOver('s1', () => Promise.resolve(), 'batch', pause);
     };
 
     it('gives a send that was refused its turn between the items of a batch', async () => {
@@ -572,6 +572,45 @@ describe('SendPacingService', () => {
       expect(service.batchWaitMs('s1')).toBe(2_600);
       notifySessionQuietHoursChanged('s1', { minGapMs: 0 });
       expect(service.batchWaitMs('s1')).toBe(0);
+    });
+
+    it('lengthens the gap by the random part of the pause after an item of a batch, and after no other send', async () => {
+      const { service } = build({ enabled: false, minGapMs: 5_000 });
+      await batchItem(service, { batchId: 'b1', jitterMs: 1_200 });
+      expect(service.batchWaitMs('s1', 'b1')).toBe(6_200);
+      // Beside the turn left to a refused send, which must not eat into it.
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+      expect(service.batchWaitMs('s1', 'b1')).toBe(8_200);
+
+      // A single send waits for the gap alone, and the batch does not fall behind a stream of them.
+      at(5_000);
+      await send(service);
+      expect(service.batchWaitMs('s1', 'b1')).toBe(5_000);
+    });
+
+    it('lets another batch of the session go before the one that sent last', async () => {
+      const { service } = build({ enabled: false, minGapMs: 5_000 });
+      for (const [batchId, other] of [
+        ['b1', 'b2'],
+        ['b2', 'b1'],
+      ]) {
+        await batchItem(service, { batchId, jitterMs: 1_200 });
+        expect([service.batchWaitMs('s1', batchId), service.batchWaitMs('s1', other)]).toEqual([6_200, 5_600]);
+        at(Date.now() - START + 5_600);
+      }
+    });
+
+    it('leaves no turn to a batch that found the turn taken', async () => {
+      const { service } = build({ enabled: false, minGapMs: 5_000 });
+      await batchItem(service);
+      await expectPacingRefusal(service.assertSendAllowed('s1', undefined, { waits: true }));
+      expect(service.batchWaitMs('s1')).toBe(5_000);
+    });
+
+    it('adds no wait for the random part of a pause when no gap is set', async () => {
+      const { service } = build({ enabled: false, minGapMs: null });
+      await batchItem(service, { batchId: 'b1', jitterMs: 1_200 });
+      expect(service.batchWaitMs('s1', 'b1')).toBe(0);
     });
 
     it('keeps a turn once for a refused send, however short the gap is', async () => {
@@ -711,10 +750,14 @@ describe('SendPacingService', () => {
 
     type Service = ReturnType<typeof build>['service'];
     /** A send that passes and reaches the engine at once. */
-    const send = async (service: Service, by?: 'batch'): Promise<void> => {
+    const send = async (
+      service: Service,
+      by?: 'batch',
+      pause?: { batchId: string; jitterMs: number },
+    ): Promise<void> => {
       const settle = await service.assertSendAllowed('s1', 'a@c.us');
       settle?.(true);
-      await service.handOver('s1', () => Promise.resolve(), by);
+      await service.handOver('s1', () => Promise.resolve(), by, pause);
     };
     const refusal = (service: Service) => expectPacingRefusal(service.assertSendAllowed('s1', 'a@c.us'));
     /** How many of several sends in a row pass. */
@@ -908,6 +951,13 @@ describe('SendPacingService', () => {
       await refusal(service);
       at(2 * HOUR + 2_000);
       expect(service.batchWaitMs('s1')).toBe(0);
+    });
+
+    it('takes on the random part of the pause after an item of a batch, half of it for another batch', async () => {
+      const { service } = build({ enabled: false, maxPerHour: 1 });
+      await send(service, 'batch', { batchId: 'b1', jitterMs: 1_200 });
+      expect([service.batchWaitMs('s1', 'b1'), service.batchWaitMs('s1', 'b2')]).toEqual([HOUR + 1_200, HOUR + 600]);
+      expect((await refusal(service)).retryAfterSeconds).toBe(60 * 60);
     });
 
     it('counts what went out before the cap was changed', async () => {
@@ -1274,7 +1324,7 @@ describe('send paths consult the governor', () => {
       captureSessionWrites((service as unknown as { batchRepository: object }).batchRepository, 's1'),
     );
 
-    expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1', 'c@c.us', { untilSettled: true });
+    expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1', 'c@c.us', { untilSettled: true, waits: true });
     expect(hookManager.execute).not.toHaveBeenCalledWith('message:sending', expect.anything(), expect.anything());
     expect(engine.sendTextMessage).not.toHaveBeenCalled();
   });

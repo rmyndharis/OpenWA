@@ -181,24 +181,22 @@ describe('the unread counts of Baileys chats, kept in the chat states', () => {
     expect(store.newestInboundId(GROUP)).toBe('M4');
   });
 
-  it('keeps the last flush alone of the statuses, which are viewed one by one and expire unread', async () => {
+  it('lists the last flush alone of the statuses, which are viewed one by one and expire unread, and keeps none', async () => {
     const statuses = 'status@broadcast';
     const { states, store } = await start();
     const flushed = (unreadCount: number) => store.upsertChats([{ id: statuses, unreadCount }]);
-    const kept = async () => {
-      await states.flushUnread(SID);
-      return [listed(store)[statuses], (await row(statuses))?.unreadCount ?? 0];
-    };
     for (const count of [1, 2, 1]) flushed(count);
-    expect(await kept()).toEqual([1, 1]);
+    expect(listed(store)).toEqual({ [statuses]: 1 });
     // As after a read here, and after a history chunk that names them.
     store.clearUnread(statuses);
-    expect(await kept()).toEqual([0, 0]);
+    expect(listed(store)).toEqual({ [statuses]: 0 });
     flushed(2);
-    expect(await kept()).toEqual([2, 2]);
+    expect(listed(store)).toEqual({ [statuses]: 2 });
     store.upsertChats([{ id: statuses, unreadCount: 5, conversationTimestamp: AT }], true);
     flushed(3);
-    expect(await kept()).toEqual([3, 3]);
+    expect(listed(store)).toEqual({ [statuses]: 3 });
+    await states.flushUnread(SID);
+    expect([await repo.count(), listed((await start()).store)]).toEqual([0, {}]);
   });
 
   describe('of a mark set by hand', () => {
@@ -555,6 +553,34 @@ describe('the unread counts of Baileys chats, kept in the chat states', () => {
       const elsewhere = await start();
       receive(elsewhere.store, GROUP, 'M3');
       await elsewhere.states.flushUnread(SID);
+      await states.flushUnread(SID);
+      expect((await row(GROUP))?.unreadCount).toBe(1);
+    });
+
+    it('is not made for a session this node lost, over what another node counted', async () => {
+      // This node stood still, or lost the database, and another took the session over meanwhile.
+      const { states, store } = await start();
+      receive(store, GROUP, 'M1', 'M2');
+      const elsewhere = await start();
+      receive(elsewhere.store, GROUP, 'M3');
+      await elsewhere.states.flushUnread(SID);
+      let gone = true;
+      states.askClaimGone(sessionId => Promise.resolve(gone && sessionId === SID));
+
+      await states.flushUnread(SID);
+      expect((await row(GROUP))?.unreadCount).toBe(1);
+      // Nor once this node holds it again.
+      gone = false;
+      await states.flushUnread(SID);
+      expect((await row(GROUP))?.unreadCount).toBe(1);
+    });
+
+    it('that cannot learn who holds the session is refused, and made again', async () => {
+      const { states, store } = await start();
+      receive(store, GROUP, 'M1');
+      states.askClaimGone(jest.fn().mockRejectedValueOnce(unavailable()).mockResolvedValue(false));
+      await states.flushUnread(SID);
+      expect(await row(GROUP)).toBeNull();
       await states.flushUnread(SID);
       expect((await row(GROUP))?.unreadCount).toBe(1);
     });

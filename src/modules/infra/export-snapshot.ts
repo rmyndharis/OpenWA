@@ -30,11 +30,13 @@ export interface ExportSnapshot {
   close(completed: boolean): Promise<void>;
 }
 
-/** The part of the shared better-sqlite3 connection this file uses. */
+/** The part of the shared better-sqlite3 connection this module uses. */
 interface SqliteHandle {
   readonly name: string;
   readonly memory: boolean;
-  pragma(source: string, options: { simple: true }): unknown;
+  readonly open: boolean;
+  pragma(source: string, options?: { simple: true }): unknown;
+  exec(source: string): unknown;
   backup(file: string, options: { progress: () => number }): Promise<unknown>;
 }
 
@@ -79,7 +81,7 @@ export class ExportSnapshotNoRoomException extends HttpException {
   }
 }
 
-const sharedConnection = (dataSource: DataSource): SqliteHandle =>
+export const sharedConnection = (dataSource: DataSource): SqliteHandle =>
   (dataSource.driver as unknown as { databaseConnection: SqliteHandle }).databaseConnection;
 
 /** Where a copy of this database goes: beside it, on the data volume. The shipped images cap /tmp. */

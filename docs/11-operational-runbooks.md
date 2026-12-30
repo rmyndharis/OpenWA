@@ -1537,13 +1537,20 @@ find /backups -name "*.tar.gz" -mtime +30 -delete
 #    which leaves rows pointing at missing files; let CHAT_MEDIA_ARCHIVE_TTL_DAYS expire them.
 #    Under production Compose, data lives in the openwa_openwa-data volume, not ./data in checkout.
 
-# E. SQLite space reclamation (no automatic VACUUM):
-#    OpenWA does NOT run automatic SQLite VACUUM after MESSAGE_RETENTION_DAYS pruning or chat/session
-#    deletion; freed pages stay inside openwa.sqlite/main.sqlite for reuse. To shrink the file on
-#    disk, stop OpenWA completely and run VACUUM offline (requires free disk space >= DB file size):
-#    docker compose stop openwa-api
-#    sqlite3 /path/to/data/openwa.sqlite "VACUUM;"
-#    docker compose start openwa-api
+# E. SQLite space reclamation:
+#    A SQLite file keeps the space of deleted rows for new ones. OpenWA looks every 15 minutes and gives
+#    it back to the disk, while it runs, once more than 64 MiB of a file is free. A file created by
+#    OpenWA 0.43.0 or older cannot shrink that way: OpenWA logs how much of it is free, and
+#    Dashboard > Infrastructure shows it. Compact it once, after retention has pruned:
+#    1. Set SQLITE_COMPACT_ON_START=true (in .env, or under env: in the Helm values) and recreate the
+#       container. It needs free disk space of about 2.2 times the data that is left, half of it in
+#       SQLITE_TMPDIR or TMPDIR when one is set; with less, OpenWA logs how much it takes and how much
+#       there is, and starts on the file as it is.
+#    2. That start takes longer: the port opens once the file is rewritten. A file of several GB on a slow
+#       disk can outlast the startup probe of the Helm chart (295 s), which then restarts the pod over and
+#       over: raise startupProbe.failureThreshold for that start.
+#    3. "Compacted ... to ... MB" in the log says it is done. The file shrinks by itself from then on, and
+#       the setting may stay: later starts find nothing to do.
 
 # 4. Verify
 df -h

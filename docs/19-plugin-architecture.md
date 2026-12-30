@@ -562,7 +562,8 @@ with a bulk item, a rewritten `chatId` is ignored: the product goes to the chat 
 > minimum gap set, the second of two sends a plugin makes back to back is refused, and so is a send made from inside a
 > `message:sending` handler, because the message it handles is still on its way: rewrite that message instead. An
 > ingress handler that lets the error through fails its delivery, which is retried and then dead-lettered like
-> any other (docs/25 §25.7): redrive it once the session accepts sends again.
+> any other (docs/25 §25.7): redrive it once the session accepts sends again. A retry and a redrive run the handler from
+> its start, so what it sent before the refusal goes out again unless the handler keeps note of it.
 
 > Until 0.10.5, `continue: false` on the two notification events also skipped persistence, the webhook
 > and the websocket emit. An auto-reply plugin returning it for its ordinary purpose therefore erased

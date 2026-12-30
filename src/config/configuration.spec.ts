@@ -537,6 +537,27 @@ describe('configuration SQLite journal mode', () => {
   });
 });
 
+describe('configuration SQLITE_COMPACT_ON_START', () => {
+  const orig = process.env.SQLITE_COMPACT_ON_START;
+
+  afterEach(() => {
+    if (orig === undefined) delete process.env.SQLITE_COMPACT_ON_START;
+    else process.env.SQLITE_COMPACT_ON_START = orig;
+  });
+
+  it.each([
+    [undefined, false],
+    ['', false],
+    ['false', false],
+    ['true', true],
+  ])('compacts both SQLite files at the start only when it is "true" (%j)', (value, expected) => {
+    if (value === undefined) delete process.env.SQLITE_COMPACT_ON_START;
+    else process.env.SQLITE_COMPACT_ON_START = value;
+    expect(configuration().database.compactOnStart).toBe(expected);
+    expect(configuration().dataDatabase.compactOnStart).toBe(expected);
+  });
+});
+
 describe('configuration pre-egress hook and browser session settings', () => {
   const keys = ['HOOK_PRE_EGRESS_FAIL_CLOSED', 'DASHBOARD_SESSION_TTL_MS', 'DASHBOARD_SESSION_COOKIE_SECURE'] as const;
   const saved: Record<string, string | undefined> = {};
