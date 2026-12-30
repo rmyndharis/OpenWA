@@ -54,15 +54,17 @@ describe('free space of a SQLite database', () => {
       `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${megabytes})
        INSERT INTO media (data) SELECT ${content}(${MIB}) FROM n`,
     );
-  /** A file with `megabytes` of free space in front of two rows that stay. */
+  /** A file with `megabytes` of free space in front of the rows that stay, a megabyte each. */
   const withFreeSpace = async (
     megabytes: number,
-    ...made: Parameters<typeof connect>
+    madeBy?: Parameters<typeof connect>[0],
+    journalMode?: SqliteJournalMode,
+    stay = 2,
   ): Promise<{ ds: DataSource; kept: unknown[] }> => {
-    const ds = await connect(...made);
+    const ds = await connect(madeBy, journalMode);
     await ds.query('CREATE TABLE media (id INTEGER PRIMARY KEY, data BLOB)');
     await add(ds, megabytes);
-    await add(ds, 2, 'randomblob');
+    await add(ds, stay, 'randomblob');
     await ds.query(`DELETE FROM media WHERE id <= ${megabytes}`);
     await ds.query('PRAGMA wal_checkpoint(TRUNCATE)');
     return { ds, kept: await ds.query<unknown[]>('SELECT id, hex(data) AS data FROM media ORDER BY id') };
@@ -74,6 +76,8 @@ describe('free space of a SQLite database', () => {
     ).constructor(file);
   const pragma = (ds: DataSource, name: string): unknown => sharedConnection(ds).pragma(name, { simple: true });
   const freePages = (ds: DataSource): number => Number(pragma(ds, 'freelist_count'));
+  const logPages = (ds: DataSource): number =>
+    (sharedConnection(ds).pragma('wal_checkpoint(NOOP)') as Array<{ log: number }>)[0].log;
 
   it.each([
     ['WAL', 8],
@@ -123,25 +127,25 @@ describe('free space of a SQLite database', () => {
     expect(at[4] - at[3]).toBeGreaterThanOrEqual(39);
   });
 
-  it('has the log copied back on a worker thread, not by a commit on the event loop', async () => {
-    const { ds } = await withFreeSpace(80);
+  it('has the log copied back on a worker thread before a commit does it on the event loop', async () => {
+    const { ds } = await withFreeSpace(80, 'this release', 'WAL', 10);
     const checkpoint = jest.spyOn(sqliteCheckpoint, 'checkpointOffThread');
     const db = sharedConnection(ds);
     const exec = db.exec.bind(db);
-    const during = new Set<unknown>();
+    let longest = 0;
     jest.spyOn(db, 'exec').mockImplementation((sql: string) => {
-      during.add(pragma(ds, 'wal_autocheckpoint'));
-      return exec(sql);
+      exec(sql);
+      longest = Math.max(longest, logPages(ds));
+      return db;
     });
     expect(pragma(ds, 'wal_autocheckpoint')).toBe(1000);
 
     await giveBackFreeSpace(ds, running);
 
-    expect([...during]).toEqual([16_384]);
+    expect(longest).toBeGreaterThan(500);
+    expect(longest).toBeLessThan(1000);
+    expect(checkpoint.mock.calls.length).toBeGreaterThanOrEqual(5);
     expect(pragma(ds, 'wal_autocheckpoint')).toBe(1000);
-    // One before the first statement, one after a turn that made it 16 MB or more, and one for the rest.
-    expect(checkpoint.mock.calls.length).toBeGreaterThanOrEqual(3);
-    expect(checkpoint.mock.calls.length).toBeLessThanOrEqual(7);
   });
 
   it('has the list of free pages read before a statement needs it, on a thread no receipt or edit waits for', async () => {
@@ -313,73 +317,52 @@ describe('free space of a SQLite database', () => {
     expect((await giving).bytes).toBeGreaterThan(79 * MIB);
   });
 
-  it('waits for a reader that needs the write-ahead log, also for one that comes meanwhile', async () => {
+  it('waits for a reader that needs the write-ahead log, and leaves no more of it than any commit copies', async () => {
     const { ds } = await withFreeSpace(80);
     const reader = another(ds);
-    const db = sharedConnection(ds);
-    const exec = db.exec.bind(db);
-    const statements = jest.spyOn(db, 'exec');
-    const settled = async (): Promise<number> => {
-      for (let last = -1; ; await pause(400)) {
-        if (last === statements.mock.calls.length) return last;
-        last = statements.mock.calls.length;
-      }
-    };
+    const statements = jest.spyOn(sharedConnection(ds), 'exec');
+    const check = jest.spyOn(offThreadReads, 'queryOffThread');
+    const checkpoint = jest.spyOn(sqliteCheckpoint, 'checkpointOffThread');
     try {
-      // As an export does for as long as its download runs, while the gateway goes on writing.
+      // As an export does for as long as its download runs.
       reader.exec('BEGIN; SELECT COUNT(*) FROM media');
-      await ds.query('UPDATE media SET data = zeroblob(10) WHERE id = 82');
       const giving = giveBackFreeSpace(ds, running);
-      expect(await settled()).toBe(0);
+      while (checkpoint.mock.calls.length === 0) await pause(20);
+      await pause(500);
+      const { length: made } = statements.mock.calls;
+      expect(logPages(ds)).toBeLessThan(1000);
+      expect(freePages(ds)).toBeGreaterThan((75 * MIB) / 4096);
+      await pause(500);
+      expect(statements).toHaveBeenCalledTimes(made);
+      expect(checkpoint).toHaveBeenCalledTimes(1);
+      expect(check).toHaveBeenCalledTimes(1);
 
-      statements.mockImplementationOnce((sql: string) => {
-        reader.exec('BEGIN; SELECT COUNT(*) FROM media');
-        return exec(sql);
-      });
-      reader.exec('COMMIT');
-      while (statements.mock.calls.length === 0) await pause(20);
-      await settled();
-      expect(freePages(ds)).toBeGreaterThan(0);
-      // Until the log is copied back: a commit would copy all of it, on the event loop.
-      expect(pragma(ds, 'wal_autocheckpoint')).toBe(16_384);
       reader.exec('COMMIT');
       expect((await giving).bytes).toBeGreaterThan(79 * MIB);
-      expect(pragma(ds, 'wal_autocheckpoint')).toBe(1000);
+      // The list of free pages may not be cached any more after an hour.
+      expect(check).toHaveBeenCalledTimes(2);
     } finally {
       reader.close();
     }
   });
 
-  it('leaves none of the log to a commit when another process ends it, however long a reader needs it', async () => {
+  it('copies back what it wrote also when another process ends it', async () => {
     const { ds } = await withFreeSpace(80);
-    const [reader, writer] = [another(ds), another(ds)];
+    const other = another(ds);
     const checkpoint = jest.spyOn(sqliteCheckpoint, 'checkpointOffThread');
     const db = sharedConnection(ds);
     const exec = db.exec.bind(db);
     const statements = jest.spyOn(db, 'exec').mockImplementation((sql: string) => {
-      const first = statements.mock.calls.length === 1;
-      if (first) reader.exec('BEGIN; SELECT COUNT(*) FROM media');
       exec(sql);
-      if (first) writer.exec('BEGIN IMMEDIATE');
+      if (statements.mock.calls.length === 1) other.exec('BEGIN IMMEDIATE');
       return db;
     });
     try {
-      const giving = giveBackFreeSpace(ds, running);
-      while (checkpoint.mock.calls.length < 2) await pause(20);
-      await pause(500);
-      expect(pragma(ds, 'wal_autocheckpoint')).toBe(16_384);
-      reader.exec('COMMIT');
-
-      expect(await giving).toEqual({ bytes: 8 * 4096, locked: true });
-      // One before the first statement, one for what that wrote, and one more after a pause.
-      expect(await Promise.all(checkpoint.mock.results.map(({ value }) => value as Promise<boolean>))).toEqual([
-        true,
-        false,
-        true,
-      ]);
+      expect(await giveBackFreeSpace(ds, running)).toEqual({ bytes: 8 * 4096, locked: true });
+      expect(checkpoint).toHaveBeenCalledTimes(1);
+      expect(await checkpoint.mock.results[0].value).toBe(true);
     } finally {
-      reader.close();
-      writer.close();
+      other.close();
     }
   });
 
@@ -411,8 +394,8 @@ describe('free space of a SQLite database', () => {
     expect(steps).toHaveBeenCalled();
     expect(freePages(ds)).toBeGreaterThan(0);
     expect(log.mock.calls.filter(([message]) => String(message).startsWith('Gave'))).toHaveLength(1);
-    // The one before the first statement: the shutdown copies the rest of the log itself.
-    expect(checkpoint).toHaveBeenCalledTimes(1);
+    // The shutdown copies the rest of the log itself.
+    expect(checkpoint).not.toHaveBeenCalled();
   });
 
   it('is looked at every fifteen minutes in both databases, one pass at a time', async () => {

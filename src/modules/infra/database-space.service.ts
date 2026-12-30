@@ -30,9 +30,11 @@ const STATEMENT_PAGES = { wal: 8, journal: 64 };
 const TURN_MS = 10;
 const PAUSE_MIN_MS = 5;
 
-/** How much is given back between two checkpoints, and how long the log may get before a commit makes one itself. */
-const CHECKPOINT_BYTES = 16 * MIB;
-const AUTOCHECKPOINT_PAGES = 16_384;
+/**
+ * How much of the write-ahead log a run leaves uncopied: less than the 1000 pages from which on a commit copies the log
+ * itself, on the event loop.
+ */
+const UNCOPIED_PAGES = 750;
 
 /** How long to wait before a checkpoint is made again that a reader kept from copying the whole log. */
 const HELD_PAUSE_MS = 2_000;
@@ -42,6 +44,12 @@ type Handle = ReturnType<typeof sharedConnection>;
 const read = (db: Handle, name: string): number => Number(db.pragma(name, { simple: true }));
 
 const freeBytes = (db: Handle): number => read(db, 'freelist_count') * read(db, 'page_size');
+
+/** The pages of the write-ahead log that are not copied back yet, whoever wrote them; none without a log. */
+const uncopiedPages = (db: Handle): number => {
+  const [{ log, checkpointed }] = db.pragma('wal_checkpoint(NOOP)') as Array<{ log: number; checkpointed: number }>;
+  return log - checkpointed;
+};
 
 /**
  * Runs `work` without waiting for a lock that another process holds, which better-sqlite3 would do on the event loop, for
@@ -110,49 +118,41 @@ export async function giveBackFreeSpace(
 
   const wal = db.pragma('journal_mode', { simple: true }) === 'wal';
   const statement = `PRAGMA incremental_vacuum(${wal ? STATEMENT_PAGES.wal : STATEMENT_PAGES.journal})`;
-  const autocheckpoint = read(db, 'wal_autocheckpoint');
-  let uncopied = wal ? CHECKPOINT_BYTES : 0;
-  // While a reader needs the log it cannot start over, and every page moved would only make it longer. A search is over
-  // soon, an export can take an hour. To leave the log then would leave the copy to a commit, on the event loop.
-  const copyLog = async (): Promise<boolean> => {
-    while (!stopped()) {
-      if (await checkpointOffThread(db.name)) {
-        uncopied = 0;
-        return true;
-      }
+  let listCached = !wal;
+  while (await ready()) {
+    if (uncopiedPages(db) >= UNCOPIED_PAGES) {
+      if (await checkpointOffThread(db.name)) continue;
+      // While a reader needs the log it cannot start over, and every page moved would only make it longer. A search is
+      // over soon, an export can take an hour.
       await pause(HELD_PAUSE_MS, undefined, { ref: false });
+      listCached = false;
+      continue;
     }
-    return false;
-  };
-  db.pragma(`wal_autocheckpoint = ${AUTOCHECKPOINT_PAGES}`);
-  try {
-    while (await ready()) {
-      if (uncopied >= CHECKPOINT_BYTES) {
-        if (await copyLog()) await checkFreeList(dataSource);
-        continue;
+    if (!listCached) {
+      await checkFreeList(dataSource);
+      listCached = true;
+      continue;
+    }
+    const started = performance.now();
+    let given = 0;
+    const unlocked = withoutWaiting(db, () => {
+      const before = freeBytes(db);
+      let left = before;
+      while (left > 0 && performance.now() - started < TURN_MS && uncopiedPages(db) < UNCOPIED_PAGES) {
+        db.exec(statement);
+        left = freeBytes(db);
+        given = before - left;
       }
-      const started = performance.now();
-      let given = 0;
-      const unlocked = withoutWaiting(db, () => {
-        const before = freeBytes(db);
-        for (let left = before; left > 0 && performance.now() - started < TURN_MS; given = before - left) {
-          db.exec(statement);
-          left = freeBytes(db);
-        }
-        return true;
-      });
-      bytes += given;
-      if (wal) uncopied += given;
-      locked = !unlocked;
-      if (locked || given <= 0) break;
-      await pause(Math.max(PAUSE_MIN_MS, performance.now() - started));
-    }
-    // The file ends where the log says only once that is copied back too.
-    if (uncopied > 0) await copyLog();
-    return { bytes, locked };
-  } finally {
-    if (db.open) db.pragma(`wal_autocheckpoint = ${autocheckpoint}`);
+      return true;
+    });
+    bytes += given;
+    locked = !unlocked;
+    if (locked || given <= 0) break;
+    await pause(Math.max(PAUSE_MIN_MS, performance.now() - started));
   }
+  // The file ends where the log says only once that is copied back too.
+  if (!stopped()) await checkpointOffThread(db.name);
+  return { bytes, locked };
 }
 
 /**
