@@ -7,12 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- whatsapp-web.js: a session that shows a QR, or is still initializing, reconnects when WhatsApp Web reloads its page
-  and whatsapp-web.js cannot re-inject into it. It kept the QR of the page that was gone, which no phone could link,
-  and read `qr_ready` until it was stopped and started.
-
 ## [0.43.0] - 2026-12-29
 
 ### Upgrade notes (behavior changes)

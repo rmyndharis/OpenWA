@@ -803,7 +803,7 @@ export class WwebjsLifecycle {
    * with the failure of the newest, which then fails the launch the way the first inject's own failure does.
    * The inject initialize() awaits goes back untouched, so the launch still sees it reject. One the listener
    * starts is caught, never an unhandled rejection: during the launch `settled()` speaks for it, and once
-   * `launched()` was called a failed one is logged, as a re-inject into a page that reloaded later always was.
+   * `launched()` was called a failed one is logged, and ends a session that is not linked yet.
    */
   private followInjects(client: Client): { settled: () => Promise<void>; launched: () => void } {
     const target = client as unknown as { inject?: () => Promise<void> };
@@ -837,7 +837,7 @@ export class WwebjsLifecycle {
   /** How long a re-inject that another navigation cut short waits for the library to start the one that takes over. */
   private static readonly REINJECT_TAKEOVER_MS = 10_000;
 
-  private reportFailedReinject(client: Client, error: unknown, takenOver: () => boolean): void {
+  private async reportFailedReinject(client: Client, error: unknown, takenOver: () => boolean): Promise<void> {
     // A teardown or an unlink navigates the page too, and the library re-injects into it while it closes or is
     // replaced: that failure is the teardown at work, not a reloaded page heading for a recycle.
     if (this.tearingDown || this.disconnectReported || this.client !== client) return;
@@ -848,16 +848,41 @@ export class WwebjsLifecycle {
     });
     // The watchdog recycles a page only once its session is linked, and the reconcile deadline one that is
     // authenticating. Before that nothing would: the QR of the page that is gone was served for good.
-    const recycle = (): void => {
-      if (this.client !== client || takenOver()) return;
+    const recycle = async (): Promise<void> => {
+      // Before the link the library re-injects after a navigation inside the document too. That page keeps the listeners
+      // of its last inject: it still refreshes its QR and reports a link in progress.
+      if ((await this.pageKeepsListeners(client)) || this.client !== client || takenOver()) return;
       if (this.status !== EngineStatus.QR_READY && this.status !== EngineStatus.INITIALIZING) return;
       this.handlePuppeteerDeath('WhatsApp Web reloaded and whatsapp-web.js could not re-inject');
     };
     // Another navigation rejects the evaluate it interrupts before the library starts the inject that takes over.
     if (isNavigationShapedInitRejection(error instanceof Error ? error.message : String(error))) {
-      setTimeout(recycle, WwebjsLifecycle.REINJECT_TAKEOVER_MS).unref?.();
+      setTimeout(() => void recycle(), WwebjsLifecycle.REINJECT_TAKEOVER_MS).unref?.();
     } else {
-      recycle();
+      await recycle();
+    }
+  }
+
+  /**
+   * Whether an inject completed in the document now loaded, whose last step leaves this list. A page that fails to
+   * answer, or does not within the 10 s a liveness probe gets, reads as no.
+   */
+  private async pageKeepsListeners(client: Client): Promise<boolean> {
+    const page = (client as unknown as { pupPage?: { evaluate?: <T>(fn: () => T) => Promise<T> } }).pupPage;
+    if (typeof page?.evaluate !== 'function') return false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        page.evaluate(() => (window as unknown as { _wwjsListeners?: unknown })._wwjsListeners !== undefined),
+        new Promise<boolean>(resolve => {
+          timeout = setTimeout(() => resolve(false), 10_000);
+          timeout.unref?.();
+        }),
+      ]);
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
@@ -1164,6 +1189,20 @@ export class WwebjsLifecycle {
         graced: this.isInNavigationReinjectWindow(),
       });
       if (ready) this.closeWindowOfIntactPage(this.navigationCount);
+      else this.reportPageThatNeverAnswers(this.navigationCount);
+    });
+  }
+
+  /**
+   * The library asks a page for its helpers before it re-injects into it. From a page that never answers it starts no
+   * inject, so no inject fails either: the same question asked here tells, unless the page has navigated since.
+   */
+  private reportPageThatNeverAnswers(navigation: number): void {
+    const client = this.client;
+    if (!client || (this.status !== EngineStatus.QR_READY && this.status !== EngineStatus.INITIALIZING)) return;
+    void this.pageHasWwebjsHelpers(client).catch((error: unknown) => {
+      if (!isProtocolTimeout(error)) return;
+      return this.reportFailedReinject(client, error, () => this.navigationCount !== navigation);
     });
   }
 
