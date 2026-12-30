@@ -22,8 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Baileys: the chat list titles a one-to-one chat by the name saved in the address book when there is one, as WhatsApp
-  does. It showed the title the chat had when the device was linked, which is the profile name for some saved contacts,
-  and kept it when the contact was saved, renamed or deleted later
+  does. It showed the title the chat had when the device was linked, also after the contact was saved, renamed or
+  deleted, and the profile name of a saved contact whose chat is held under a privacy id
   ([#2498](https://github.com/rmyndharis/OpenWA/issues/2498)). Thanks @teguhwin8.
 - Baileys: a later part of the history sync no longer replaces the `pushName` of a contact with the title of its chat,
   which is often the saved name.
