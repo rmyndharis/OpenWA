@@ -2249,10 +2249,14 @@ export class WwebjsMessaging {
         keptAs = readWid(message.id);
         if (keptAs) own.sending.set(keptAs, announcements);
         // An edit REPLACES the content, so tags are re-applied rather than preserved: omitting mentions
-        // drops whatever the original carried. Options omitted entirely when none were asked for.
-        const result = await (mentions?.length
-          ? message.edit(body, { mentions: neutralMentions(mentions) })
-          : message.edit(body));
+        // drops whatever the original carried.
+        // No link preview: left on, the library looks one up for a link in the text and throws when WhatsApp Web has
+        // none (previews turned off in the account's privacy settings, a failed lookup), so the edit never goes
+        // out. One it does find is not passed on in the form WhatsApp Web reads, so the edit went out without it anyway.
+        const result = await message.edit(body, {
+          linkPreview: false,
+          ...(mentions?.length ? { mentions: neutralMentions(mentions) } : {}),
+        });
         if (!result) throwIfNavigatedSince(this.host, since);
         return { result, engineChatId: reportedChat(message, chatId) };
       });

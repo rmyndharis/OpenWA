@@ -87,7 +87,7 @@ describe('a whatsapp-web.js mention in another spelling of an individual id', ()
 
     await ready({ getChatById }).editMessage(CHAT, 'M1', 'new @628123456789', SPELLINGS);
 
-    expect(edit).toHaveBeenCalledWith('new @628123456789', { mentions: FOLDED });
+    expect(edit).toHaveBeenCalledWith('new @628123456789', { linkPreview: false, mentions: FOLDED });
   });
 
   it.each([
