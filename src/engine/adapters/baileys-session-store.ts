@@ -801,15 +801,18 @@ export class BaileysSessionStore {
 
   /**
    * The saved name `was` of a contact was changed or deleted: the titles that repeat it, which a history sync left on
-   * the contact and its chats, go with it. Any other title is not known to be a saved name, and stays.
+   * the contact and its chats, go with it. Any other title is not known to be a saved name, and stays. A chat is the
+   * contact's when the list shows it under the same number, also by a pair known for display only.
    */
   private dropTitles(id: string, was: string): void {
     const repeats = (title?: string | null) => title?.trim() === was.trim();
-    const number = this.toEngineJid(id);
-    const looked = [...this.displayLidToPn.entries()].flatMap(([lid, pn]) =>
-      this.toEngineJid(pn) === number ? [lid] : [],
-    );
-    for (const key of [...this.chatTwins(id), ...looked]) {
+    const repeated = new Set<string>();
+    for (const [key, contact] of this.contacts.entries()) if (repeats(contact.title)) repeated.add(key);
+    for (const [key, chat] of this.chats.entries()) if (repeats(chat.name)) repeated.add(key);
+    const twins = this.chatTwins(id);
+    const number = this.resolvePhone(id);
+    for (const key of repeated) {
+      if (!twins.includes(key) && (number === null || this.resolvePhone(key) !== number)) continue;
       const contact = this.contacts.get(key);
       if (contact && repeats(contact.title)) this.contacts.set(key, { ...contact, title: undefined });
       const chat = this.chats.get(key);
