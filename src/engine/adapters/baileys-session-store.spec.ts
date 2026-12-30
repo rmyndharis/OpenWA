@@ -938,7 +938,7 @@ describe('BaileysSessionStore', () => {
       };
 
       it('takes the push name when the title was the saved name, else none', () => {
-        linked('Carol Example');
+        linked('Carol Example ');
         deleted();
         expect(listed()).toBe(unnamed);
         store.upsertContacts([{ id: chat, notify: 'carol' }]);
@@ -1023,6 +1023,26 @@ describe('BaileysSessionStore', () => {
       it('names the chat of no holder by a contact that carries no privacy id', () => {
         store.upsertContacts([{ id: NUMBER, name: 'Bob Example' }]);
         expect(names()).toEqual({ '111@lid': 'alice', '222@lid': 'bob', '628999@c.us': 'Bob Example' });
+      });
+
+      it('names the chat of no holder either when the second one is learned after the contact was saved again', () => {
+        const s = new BaileysSessionStore();
+        s.upsertChats([{ id: '111@lid', name: 'alice' }]);
+        s.upsertContacts([{ id: NUMBER, lid: '111@lid', name: 'Alice Example' }]);
+        s.upsertContacts([{ id: NUMBER, phoneNumber: NUMBER, name: 'Bob Example' }]);
+        s.addLidMappings([{ lid: '222@lid', pn: NUMBER }]);
+        expect(s.listChats()[0].name).toBe('alice');
+        // The contact still answers for the privacy id it was filed with.
+        expect(s.findContact('111@lid')).toMatchObject({ name: 'Bob Example', number: '628999' });
+      });
+
+      it('leaves an untitled chat of another holder without the name of the contact', () => {
+        store.upsertChats([{ id: '333@lid' }]);
+        store.addLidMappings([{ lid: '333@lid', pn: NUMBER }]);
+        store.upsertContacts([{ id: NUMBER, lid: '222@lid', name: 'Bob Example' }]);
+        expect(store.listChats().find(c => c.id === '333@lid')).toMatchObject({ name: '', phone: '628999' });
+        store.upsertContacts([{ id: '333@lid', notify: 'alice' }]);
+        expect(names()['333@lid']).toBe('alice');
       });
 
       it('names no chat of a holder known for display only by the contact of another', () => {

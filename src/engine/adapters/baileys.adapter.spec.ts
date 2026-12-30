@@ -9629,8 +9629,14 @@ describe('BaileysAdapter contact + chat reads', () => {
     const chunk = { contacts: [{ id, name: 'Bob Example' }], chats: [], messages: [] };
     fakeSock.fire('messaging-history.set', chunk);
     expect(await pushName()).toBe('Bob Example');
+    // A push name entry with no name in it, as the library decodes one: neither takes the title nor the push name away.
+    for (const notify of [null, '']) {
+      fakeSock.fire('messaging-history.set', { contacts: [{ id, notify }], chats: [], messages: [] });
+      expect(await pushName()).toBe('Bob Example');
+    }
     fakeSock.fire('contacts.update', [{ id, notify: 'bob' }]);
     fakeSock.fire('messaging-history.set', chunk);
+    fakeSock.fire('messaging-history.set', { contacts: [{ id, notify: null }], chats: [], messages: [] });
     expect(await pushName()).toBe('bob');
   });
 

@@ -1108,7 +1108,15 @@ export class BaileysLifecycle {
           // address-book saved name (that arrives via contacts.upsert from app-state contactAction).
           // Keep it as the title so chat-name fallback still works, and leave `name` unset so
           // GET /contacts stays the agenda rather than every 1:1 the account has ever opened.
-          this.host.upsertContacts((history.contacts ?? []).map(c => ({ ...c, title: c.name, name: undefined })));
+          // A push name entry with nothing in it says nothing of the contact's.
+          this.host.upsertContacts(
+            (history.contacts ?? []).map(c => ({
+              ...c,
+              title: c.name,
+              notify: c.notify || undefined,
+              name: undefined,
+            })),
+          );
           this.upsertMergedChats(history.chats, true);
           this.host.addLidMappings(history.lidPnMappings ?? []);
           void this.host

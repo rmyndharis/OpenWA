@@ -23,8 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does. It showed the title the chat had when the device was linked, which is the profile name for some saved contacts,
   and kept it when the contact was saved, renamed or deleted later
   ([#2498](https://github.com/rmyndharis/OpenWA/issues/2498)). Thanks @teguhwin8.
-- Baileys: the `pushName` of a contact is the name the contact gives itself once the session knows it. A later part of
-  the history sync could replace it with the title of the chat, which is often the saved name.
+- Baileys: a later part of the history sync no longer replaces the `pushName` of a contact with the title of its chat,
+  which is often the saved name.
 - SQLite: a start that builds an index over several million messages no longer fails with `SQLITE_FULL` under the shipped
   compose file, which caps `/tmp` at 512 MB. SQLite's temporary files go to the folder of the database, unless
   `SQLITE_TMPDIR` or `TMPDIR` is set.
