@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Dashboard: a shared contact with several phones shows the number that is on WhatsApp, where it showed the first one
+  listed, such as a landline.
+
 ## [0.43.1] - 2026-12-30
 
 ### Added
