@@ -7,7 +7,7 @@ import { createLogger } from '../common/services/logger.service';
 import { SQLITE_READER_CLOSE_WAIT_MS } from '../common/services/shutdown-budget';
 import { ShutdownService } from '../common/services/shutdown.service';
 import { closeOffThreadReads, stopReadingAhead } from './off-thread-reads';
-import { checkpointsSettled } from './sqlite-checkpoint';
+import { checkpointSettled } from './sqlite-checkpoint';
 
 /** Whether `work` settles within `ms`; the timer holds no process open. */
 async function settlesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
@@ -106,7 +106,7 @@ export class SqlitePermissionsBoot implements OnApplicationBootstrap, BeforeAppl
     const reading = new Set<DataSource>();
     await Promise.all(
       [this.mainDataSource, this.dataDataSource].map(async ds => {
-        const threads = ds && Promise.all([closeOffThreadReads(ds), checkpointsSettled()]);
+        const threads = ds && Promise.all([closeOffThreadReads(ds), checkpointSettled(String(ds.options?.database))]);
         if (threads && !(await settlesWithin(threads, SQLITE_READER_CLOSE_WAIT_MS))) reading.add(ds);
       }),
     );
@@ -122,8 +122,8 @@ export class SqlitePermissionsBoot implements OnApplicationBootstrap, BeforeAppl
       if (String(ds.options.database ?? '').trim() === ':memory:') continue;
       if (reading.has(ds)) {
         this.logger.warn(
-          `SQLite WAL checkpoint on shutdown skipped for ${label} connection: a read on a reader thread is still ` +
-            'running, and SQLite copies the WAL into the database file at its next open',
+          `SQLite WAL checkpoint on shutdown skipped for ${label} connection: a worker thread is still reading the ` +
+            'file or copying its WAL, and SQLite copies the rest into the database file at its next open',
         );
         continue;
       }

@@ -12,7 +12,7 @@ import { join } from 'path';
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import { SqlitePermissionsBoot, tightenSqliteFilePermissions } from './sqlite-file-permissions';
-import { checkpointOffThread } from './sqlite-checkpoint';
+import * as sqliteCheckpoint from './sqlite-checkpoint';
 import { createSqlitePrepareDatabase } from './sqlite-pragmas';
 import * as offThreadReads from './off-thread-reads';
 import { SQLITE_READER_CLOSE_WAIT_MS } from '../common/services/shutdown-budget';
@@ -279,7 +279,7 @@ describe('SqlitePermissionsBoot', () => {
       try {
         await ds.query('CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)');
         const order: string[] = [];
-        const checkpoint = checkpointOffThread(dbPath).then(() => order.push('checkpoint'));
+        const checkpoint = sqliteCheckpoint.checkpointOffThread(dbPath).then(() => order.push('checkpoint'));
         const boot = new SqlitePermissionsBoot(configReturning({ 'database.journalMode': 'WAL' }), ds);
         await boot.beforeApplicationShutdown().then(() => order.push('shutdown'));
         await checkpoint;
@@ -308,50 +308,56 @@ describe('SqlitePermissionsBoot', () => {
 
     // A reader thread ends only once the statement it runs has, which nothing cuts short: a stop waits for it no longer
     // than its cap, and leaves the WAL of that file to SQLite's next open rather than wait on the reader's lock.
-    it('ends the wait for a reader thread still reading at its cap, and truncates the WAL of the other file', async () => {
-      const open = async (name: string): Promise<[DataSource, string]> => {
-        const dbPath = join(dir, name);
-        const ds = new DataSource({
-          type: 'better-sqlite3',
-          database: dbPath,
-          prepareDatabase: createSqlitePrepareDatabase(dbPath, 'WAL'),
-        });
-        await ds.initialize();
-        await ds.query('PRAGMA wal_autocheckpoint = 0');
-        await ds.query('CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)');
-        await ds.query("INSERT INTO notes (body) VALUES ('uncheckpointed')");
-        return [ds, dbPath];
-      };
-      const [reading, readingPath] = await open('reading.sqlite');
-      const [idle, idlePath] = await open('idle.sqlite');
-      const close = offThreadReads.closeOffThreadReads;
-      jest
-        .spyOn(offThreadReads, 'closeOffThreadReads')
-        .mockImplementation(ds => (ds === reading ? new Promise<void>(() => undefined) : close(ds)));
-      const boot = new SqlitePermissionsBoot(configReturning({ 'database.journalMode': 'WAL' }), reading, idle);
-      const warn = jest
-        .spyOn((boot as unknown as { logger: { warn: (msg: string) => void } }).logger, 'warn')
-        .mockImplementation(() => undefined);
-      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
-      try {
-        let ended = false;
-        const stopped = boot.beforeApplicationShutdown().then(() => (ended = true));
-        await jest.advanceTimersByTimeAsync(SQLITE_READER_CLOSE_WAIT_MS);
-        for (let turn = 0; turn < 20 && !ended; turn++) await new Promise(resolve => setImmediate(resolve));
+    it.each([
+      ['a reader thread still reading', offThreadReads, 'closeOffThreadReads'],
+      ['a copy of its WAL still under way', sqliteCheckpoint, 'checkpointSettled'],
+    ] as const)(
+      'ends the wait for %s at its cap, and truncates the WAL of the other file',
+      async (_what, module, wait) => {
+        const open = async (name: string): Promise<[DataSource, string]> => {
+          const dbPath = join(dir, name);
+          const ds = new DataSource({
+            type: 'better-sqlite3',
+            database: dbPath,
+            prepareDatabase: createSqlitePrepareDatabase(dbPath, 'WAL'),
+          });
+          await ds.initialize();
+          await ds.query('PRAGMA wal_autocheckpoint = 0');
+          await ds.query('CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)');
+          await ds.query("INSERT INTO notes (body) VALUES ('uncheckpointed')");
+          return [ds, dbPath];
+        };
+        const [reading, readingPath] = await open('reading.sqlite');
+        const [idle, idlePath] = await open('idle.sqlite');
+        const waited = (module as Record<string, unknown>)[wait] as (of: unknown) => Promise<void>;
+        jest
+          .spyOn(module as unknown as Record<string, typeof waited>, wait)
+          .mockImplementation(of => (of === reading || of === readingPath ? new Promise(() => undefined) : waited(of)));
+        const boot = new SqlitePermissionsBoot(configReturning({ 'database.journalMode': 'WAL' }), reading, idle);
+        const warn = jest
+          .spyOn((boot as unknown as { logger: { warn: (msg: string) => void } }).logger, 'warn')
+          .mockImplementation(() => undefined);
+        jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+        try {
+          let ended = false;
+          const stopped = boot.beforeApplicationShutdown().then(() => (ended = true));
+          await jest.advanceTimersByTimeAsync(SQLITE_READER_CLOSE_WAIT_MS);
+          for (let turn = 0; turn < 20 && !ended; turn++) await new Promise(resolve => setImmediate(resolve));
 
-        expect(ended).toBe(true);
-        await stopped;
-        expect(statSync(`${readingPath}-wal`).size).toBeGreaterThan(0);
-        expect(statSync(`${idlePath}-wal`).size).toBe(0);
-        expect(warn.mock.calls.map(([message]) => message)).toEqual([
-          expect.stringContaining('checkpoint on shutdown skipped for main connection'),
-        ]);
-      } finally {
-        jest.useRealTimers();
-        jest.restoreAllMocks();
-        await reading.destroy();
-        await idle.destroy();
-      }
-    });
+          expect(ended).toBe(true);
+          await stopped;
+          expect(statSync(`${readingPath}-wal`).size).toBeGreaterThan(0);
+          expect(statSync(`${idlePath}-wal`).size).toBe(0);
+          expect(warn.mock.calls.map(([message]) => message)).toEqual([
+            expect.stringContaining('checkpoint on shutdown skipped for main connection'),
+          ]);
+        } finally {
+          jest.useRealTimers();
+          jest.restoreAllMocks();
+          await reading.destroy();
+          await idle.destroy();
+        }
+      },
+    );
   });
 });

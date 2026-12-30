@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from 'fs';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, statSync, symlinkSync, writeSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { setTimeout as pause } from 'timers/promises';
 import { DataSource } from 'typeorm';
 import { LoggerService } from '../../common/services/logger.service';
+import { ShutdownService } from '../../common/services/shutdown.service';
 import { holdSharedConnection } from '../../common/utils/shared-connection';
 import * as offThreadReads from '../../database/off-thread-reads';
 import * as sqliteCheckpoint from '../../database/sqlite-checkpoint';
@@ -143,13 +144,14 @@ describe('free space of a SQLite database', () => {
     expect(checkpoint.mock.calls.length).toBeLessThanOrEqual(7);
   });
 
-  it('has the list of free pages read on a thread of its own before the first statement', async () => {
+  it('has the list of free pages read before a statement needs it, on a thread no receipt or edit waits for', async () => {
     const { ds } = await withFreeSpace(80);
     const order: string[] = [];
-    const warm = offThreadReads.warmOffThread;
-    jest.spyOn(offThreadReads, 'warmOffThread').mockImplementation(async (source, sql) => {
-      await warm(source, sql);
-      order.push(sql);
+    const ask = offThreadReads.queryOffThread;
+    jest.spyOn(offThreadReads, 'queryOffThread').mockImplementation(async (source, sql, params, lane) => {
+      const answer = await ask(source, sql, params, lane);
+      order.push(`${lane}: ${sql}`);
+      return answer;
     });
     const db = sharedConnection(ds);
     const exec = db.exec.bind(db);
@@ -160,16 +162,44 @@ describe('free space of a SQLite database', () => {
 
     await giveBackFreeSpace(ds, running);
 
-    expect(order[0]).toBe("PRAGMA quick_check('sqlite_schema')");
-    expect(order.lastIndexOf(order[0])).toBe(0);
-    expect(order.length).toBeGreaterThan(1);
+    expect(order[0]).toBe("stats: PRAGMA quick_check('sqlite_schema')");
+    expect(order[1]).toBe('PRAGMA incremental_vacuum(8)');
+  });
+
+  it('stays in a file whose list of free pages names a page in use, which would be overwritten', async () => {
+    const { ds: sound } = await withFreeSpace(80);
+    const [{ rootpage }] = await sound.query<Array<{ rootpage: number }>>(
+      "SELECT rootpage FROM sqlite_master WHERE name = 'media'",
+    );
+    await sound.destroy();
+    const fd = openSync(file, 'r+');
+    const number = Buffer.alloc(4);
+    readSync(fd, number, 0, 4, 32);
+    const firstOfTheList = (number.readUInt32BE() - 1) * 4096;
+    number.writeUInt32BE(rootpage);
+    writeSync(fd, number, 0, 4, firstOfTheList + 8);
+    closeSync(fd);
+
+    const ds = await connect();
+    const steps = jest.spyOn(sharedConnection(ds), 'exec');
+    const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
+    await new DatabaseSpaceService(ds, ds).run();
+    expect(steps).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([
+      [
+        expect.stringMatching(/^Could not give the free space in .*openwa\.sqlite back$/),
+        { error: expect.stringContaining('list of free pages is damaged') as string },
+      ],
+    ]);
+    expect(pragma(ds, 'wal_autocheckpoint')).toBe(1000);
   });
 
   it.each([
-    ['a reader, without a write-ahead log', 'DELETE', 'BEGIN; SELECT COUNT(*) FROM media'],
-    ['a writer', 'WAL', 'BEGIN IMMEDIATE'],
-    ['a lock on the whole file', 'DELETE', 'BEGIN EXCLUSIVE'],
-  ] as const)('does not hold the event loop for %s in another process', async (_who, mode, lock) => {
+    ['a reader, without a write-ahead log', 'DELETE', 'BEGIN; SELECT COUNT(*) FROM media', true],
+    ['a writer', 'WAL', 'BEGIN IMMEDIATE', true],
+    // What it keeps from being read is not known to be there.
+    ['a lock on the whole file', 'DELETE', 'BEGIN EXCLUSIVE', false],
+  ] as const)('does not hold the event loop for %s in another process', async (_who, mode, lock, locked) => {
     const { ds } = await withFreeSpace(80, 'this release', mode);
     const log = jest.spyOn(LoggerService.prototype, 'log').mockImplementation(() => undefined);
     pragma(ds, 'busy_timeout = 20000');
@@ -177,11 +207,11 @@ describe('free space of a SQLite database', () => {
     try {
       other.exec(lock);
       const started = performance.now();
-      expect(await giveBackFreeSpace(ds, running)).toEqual({ bytes: 0, held: true });
+      expect(await giveBackFreeSpace(ds, running)).toEqual({ bytes: 0, locked });
       await new DatabaseSpaceService(ds, ds).run();
       expect(performance.now() - started).toBeLessThan(10_000);
       expect(log.mock.calls.map(([message]) => String(message))).toEqual(
-        Array(2).fill(expect.stringMatching(/^Another reader or a lock keeps free space in .*openwa\.sqlite for now/)),
+        locked ? [expect.stringMatching(/^Another process locks .*openwa\.sqlite, which keeps its free space/)] : [],
       );
       expect(pragma(ds, 'busy_timeout')).toBe(20_000);
 
@@ -201,7 +231,7 @@ describe('free space of a SQLite database', () => {
     await expect(giveBackFreeSpace(ds, running)).rejects.toThrow('disk I/O error');
     expect(pragma(ds, 'wal_autocheckpoint')).toBe(1000);
     steps.mockImplementation(() => undefined);
-    expect(await giveBackFreeSpace(ds, running)).toEqual({ bytes: 0, held: false });
+    expect(await giveBackFreeSpace(ds, running)).toEqual({ bytes: 0, locked: false });
     steps.mockRestore();
     expect((await giveBackFreeSpace(ds, running)).bytes).toBeGreaterThan(79 * MIB);
   });
@@ -212,7 +242,7 @@ describe('free space of a SQLite database', () => {
       const { ds } = await withFreeSpace(60, madeBy);
       const free = freePages(ds);
       expect(free).toBeGreaterThan(0);
-      expect(await giveBackFreeSpace(ds, running)).toEqual({ bytes: 0, held: false });
+      expect(await giveBackFreeSpace(ds, running)).toEqual({ bytes: 0, locked: false });
       expect(freePages(ds)).toBe(free);
       expect(await databaseSize(ds)).not.toHaveProperty('reclaimableBytes');
     },
@@ -222,7 +252,7 @@ describe('free space of a SQLite database', () => {
     const { ds } = await withFreeSpace(80, 'an older release');
     const free = freePages(ds);
     const checkpoint = jest.spyOn(sqliteCheckpoint, 'checkpointOffThread');
-    expect(await giveBackFreeSpace(ds, running)).toEqual({ bytes: 0, held: false });
+    expect(await giveBackFreeSpace(ds, running)).toEqual({ bytes: 0, locked: false });
     expect(freePages(ds)).toBe(free);
     expect(checkpoint).not.toHaveBeenCalled();
     expect(await databaseSize(ds)).toEqual({ sizeBytes: expect.any(Number) as number, reclaimableBytes: free * 4096 });
@@ -283,39 +313,74 @@ describe('free space of a SQLite database', () => {
     expect((await giving).bytes).toBeGreaterThan(79 * MIB);
   });
 
-  it('waits for a reader that keeps the write-ahead log from starting over, and leaves a long one to the next run', async () => {
+  it('waits for a reader that needs the write-ahead log, also for one that comes meanwhile', async () => {
     const { ds } = await withFreeSpace(80);
     const reader = another(ds);
-    const steps = jest.spyOn(sharedConnection(ds), 'exec');
+    const db = sharedConnection(ds);
+    const exec = db.exec.bind(db);
+    const statements = jest.spyOn(db, 'exec');
+    const settled = async (): Promise<number> => {
+      for (let last = -1; ; await pause(400)) {
+        if (last === statements.mock.calls.length) return last;
+        last = statements.mock.calls.length;
+      }
+    };
     try {
       // As an export does for as long as its download runs, while the gateway goes on writing.
       reader.exec('BEGIN; SELECT COUNT(*) FROM media');
       await ds.query('UPDATE media SET data = zeroblob(10) WHERE id = 82');
-      expect(await giveBackFreeSpace(ds, running)).toEqual({ bytes: 0, held: true });
-      expect(steps).not.toHaveBeenCalled();
-      expect(pragma(ds, 'wal_autocheckpoint')).toBe(1000);
-
-      // As a search does, which is over in a moment.
       const giving = giveBackFreeSpace(ds, running);
-      await pause(300);
+      expect(await settled()).toBe(0);
+
+      statements.mockImplementationOnce((sql: string) => {
+        reader.exec('BEGIN; SELECT COUNT(*) FROM media');
+        return exec(sql);
+      });
+      reader.exec('COMMIT');
+      while (statements.mock.calls.length === 0) await pause(20);
+      await settled();
+      expect(freePages(ds)).toBeGreaterThan(0);
+      // Until the log is copied back: a commit would copy all of it, on the event loop.
+      expect(pragma(ds, 'wal_autocheckpoint')).toBe(16_384);
       reader.exec('COMMIT');
       expect((await giving).bytes).toBeGreaterThan(79 * MIB);
+      expect(pragma(ds, 'wal_autocheckpoint')).toBe(1000);
     } finally {
       reader.close();
     }
   });
 
-  it('goes on after searches that held the log up now and then', async () => {
+  it('leaves none of the log to a commit when another process ends it, however long a reader needs it', async () => {
     const { ds } = await withFreeSpace(80);
-    const checkpoint = sqliteCheckpoint.checkpointOffThread;
-    let asked = 0;
-    jest.spyOn(sqliteCheckpoint, 'checkpointOffThread').mockImplementation(async path => {
-      // Six in a row are over before a run gives up; a dozen in all are no reason to.
-      return ++asked % 7 === 0 && checkpoint(path);
+    const [reader, writer] = [another(ds), another(ds)];
+    const checkpoint = jest.spyOn(sqliteCheckpoint, 'checkpointOffThread');
+    const db = sharedConnection(ds);
+    const exec = db.exec.bind(db);
+    const statements = jest.spyOn(db, 'exec').mockImplementation((sql: string) => {
+      const first = statements.mock.calls.length === 1;
+      if (first) reader.exec('BEGIN; SELECT COUNT(*) FROM media');
+      exec(sql);
+      if (first) writer.exec('BEGIN IMMEDIATE');
+      return db;
     });
-    const giving = giveBackFreeSpace(ds, () => asked > 14);
-    expect((await giving).bytes).toBeGreaterThan(16 * MIB);
-    expect(asked).toBeGreaterThan(14);
+    try {
+      const giving = giveBackFreeSpace(ds, running);
+      while (checkpoint.mock.calls.length < 2) await pause(20);
+      await pause(500);
+      expect(pragma(ds, 'wal_autocheckpoint')).toBe(16_384);
+      reader.exec('COMMIT');
+
+      expect(await giving).toEqual({ bytes: 8 * 4096, locked: true });
+      // One before the first statement, one for what that wrote, and one more after a pause.
+      expect(await Promise.all(checkpoint.mock.results.map(({ value }) => value as Promise<boolean>))).toEqual([
+        true,
+        false,
+        true,
+      ]);
+    } finally {
+      reader.close();
+      writer.close();
+    }
   });
 
   it('leaves a connection alone that the shutdown closed meanwhile', async () => {
@@ -329,21 +394,23 @@ describe('free space of a SQLite database', () => {
     expect((await giving).bytes).toBeGreaterThan(0);
   });
 
-  it('ends at shutdown with the turn it is in', async () => {
+  it.each(['begins', 'reaches the destroy hooks'])('ends with the turn it is in when a stop %s', async stop => {
     const { ds } = await withFreeSpace(80);
     const log = jest.spyOn(LoggerService.prototype, 'log').mockImplementation(() => undefined);
     const checkpoint = jest.spyOn(sqliteCheckpoint, 'checkpointOffThread');
     const db = sharedConnection(ds);
     const exec = db.exec.bind(db);
-    const service = new DatabaseSpaceService(ds, ds);
+    const shutdown = new ShutdownService();
+    const service = new DatabaseSpaceService(ds, ds, shutdown);
     const steps = jest.spyOn(db, 'exec').mockImplementation((sql: string) => {
-      service.onModuleDestroy();
+      if (stop === 'begins') shutdown.markShuttingDown();
+      else service.onModuleDestroy();
       return exec(sql);
     });
     await service.run();
     expect(steps).toHaveBeenCalled();
     expect(freePages(ds)).toBeGreaterThan(0);
-    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls.filter(([message]) => String(message).startsWith('Gave'))).toHaveLength(1);
     // The one before the first statement: the shutdown copies the rest of the log itself.
     expect(checkpoint).toHaveBeenCalledTimes(1);
   });
@@ -373,10 +440,11 @@ describe('free space of a SQLite database', () => {
     service.onModuleDestroy();
     jest.advanceTimersByTime(60 * 60 * 1000);
     expect(run).toHaveBeenCalledTimes(3);
-    expect(log.mock.calls.map(([message]) => String(message))).toEqual([
-      expect.stringMatching(/^Gave 80 MB of free space in .*openwa\.sqlite back to the disk$/),
-      expect.stringMatching(/^Gave 80 MB of free space in .*main\.sqlite back to the disk$/),
+    // The two databases do not wait for each other.
+    expect(log.mock.calls.map(([message]) => String(message)).sort()).toEqual([
       expect.stringMatching(/^Gave 70 MB of free space in .*openwa\.sqlite back to the disk$/),
+      expect.stringMatching(/^Gave 80 MB of free space in .*main\.sqlite back to the disk$/),
+      expect.stringMatching(/^Gave 80 MB of free space in .*openwa\.sqlite back to the disk$/),
     ]);
   });
 
@@ -387,6 +455,37 @@ describe('free space of a SQLite database', () => {
     await new DatabaseSpaceService(broken, main).run();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(freePages(main)).toBe(0);
+  });
+
+  it('goes on in one database while a reader holds up the other', async () => {
+    const { ds: main } = await withFreeSpace(80);
+    file = join(dir, 'data.sqlite');
+    const { ds: data } = await withFreeSpace(80);
+    const reader = another(data);
+    try {
+      reader.exec('BEGIN; SELECT COUNT(*) FROM media');
+      await data.query('UPDATE media SET data = zeroblob(10) WHERE id = 82');
+      const passes = new DatabaseSpaceService(data, main).run();
+      while (freePages(main) > 0) await pause(50);
+      expect(freePages(data)).toBeGreaterThan(0);
+      reader.exec('COMMIT');
+      await passes;
+      expect(freePages(data)).toBe(0);
+    } finally {
+      reader.close();
+    }
+  });
+
+  it('has nothing to report of a check that a stop cut short', async () => {
+    const { ds } = await withFreeSpace(80);
+    const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
+    const service = new DatabaseSpaceService(ds, ds);
+    jest.spyOn(offThreadReads, 'queryOffThread').mockImplementation(() => {
+      service.onModuleDestroy();
+      return Promise.reject(new Error('The database reader was closed while it was being read'));
+    });
+    await service.run();
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('leaves PostgreSQL to its own autovacuum', async () => {

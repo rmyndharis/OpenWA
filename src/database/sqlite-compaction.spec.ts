@@ -7,6 +7,7 @@ import { LoggerService } from '../common/services/logger.service';
 import { Message, MessageDirection } from '../modules/message/entities/message.entity';
 import { Session } from '../modules/session/entities/session.entity';
 import { AddMessagesFts1782400000000 } from './migrations/1782400000000-AddMessagesFts';
+import { folderOf } from './sqlite-compaction';
 import { createSqlitePrepareDatabase, type SqliteJournalMode } from './sqlite-pragmas';
 
 interface RawConnection {
@@ -130,6 +131,52 @@ describe('SQLITE_COMPACT_ON_START', () => {
     ]);
   });
 
+  it.each([
+    ['SQLITE_TMPDIR', 1, false],
+    ['TMPDIR', 1, false],
+    ['SQLITE_TMPDIR', 2, true],
+  ])('takes half of the room where %s sends the temporary file (%i MB there)', async (variable, room, compacts) => {
+    const original = { SQLITE_TMPDIR: process.env.SQLITE_TMPDIR, TMPDIR: process.env.TMPDIR };
+    const elsewhere = join(dir, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    const actual = jest.requireActual<typeof fs>('fs');
+    const { statSync, statfsSync } = actual;
+    // A disk of its own. The one of the database has 2 MB, less than both copies take.
+    jest.spyOn(actual, 'statSync').mockImplementation(((path: string) => {
+      const stat = statSync(path);
+      if (path === elsewhere) stat.dev += 1;
+      return stat;
+    }) as typeof fs.statSync);
+    jest.spyOn(actual, 'statfsSync').mockImplementation(((path: string) => ({
+      ...statfsSync(path),
+      bsize: 1024 * 1024,
+      bavail: path === elsewhere ? room : 2,
+    })) as typeof fs.statfsSync);
+    try {
+      delete process.env.SQLITE_TMPDIR;
+      process.env[variable] = elsewhere;
+      const ds = await open({ compact: true });
+      expect(await pragma(ds, 'auto_vacuum')).toBe(compacts ? 2 : 0);
+      await ds.destroy();
+      expect(logged[0]).toMatch(
+        compacts ? /^Compacting / : /^Not compacting .* takes 1\.\d MB .* in .*elsewhere, which has 1/,
+      );
+    } finally {
+      for (const [name, value] of Object.entries(original)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
+  it('finds the folder of the file as the system does', () => {
+    fs.mkdirSync(join(dir, 'disk', 'release'), { recursive: true });
+    fs.renameSync(file, join(dir, 'disk', 'openwa.sqlite'));
+    fs.symlinkSync(join(dir, 'disk', 'release'), join(dir, 'current'));
+    expect(folderOf(`${dir}/current/../openwa.sqlite`)).toBe(fs.realpathSync(join(dir, 'disk')));
+    expect(folderOf(join(dir, 'new', 'openwa.sqlite'))).toBe(join(dir, 'new'));
+  });
+
   it('measures the room beside the file a symbolic link leads to, once the log of a killed start is gone', async () => {
     const crashed = join(dir, 'disk', 'openwa.sqlite');
     fs.mkdirSync(join(dir, 'disk'));
@@ -153,7 +200,7 @@ describe('SQLITE_COMPACT_ON_START', () => {
     }) as typeof fs.statfsSync);
     ds = await open({ compact: true });
     try {
-      expect(asked).toEqual([fs.realpathSync(join(dir, 'disk')), 0]);
+      expect(asked.slice(0, 2)).toEqual([fs.realpathSync(join(dir, 'disk')), 0]);
       expect(await pragma(ds, 'auto_vacuum')).toBe(2);
     } finally {
       await ds.destroy();

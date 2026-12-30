@@ -1,11 +1,12 @@
 import { realpath, stat } from 'fs/promises';
 import { setTimeout as pause } from 'timers/promises';
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 import { createLogger } from '../../common/services/logger.service';
+import { ShutdownService } from '../../common/services/shutdown.service';
 import { awaitNoOpenTransaction, sharedConnectionIsHeld } from '../../common/utils/shared-connection';
-import { warmOffThread } from '../../database/off-thread-reads';
+import { queryOffThread } from '../../database/off-thread-reads';
 import { checkpointOffThread } from '../../database/sqlite-checkpoint';
 import { sharedConnection } from './export-snapshot';
 
@@ -33,9 +34,8 @@ const PAUSE_MIN_MS = 5;
 const CHECKPOINT_BYTES = 16 * MIB;
 const AUTOCHECKPOINT_PAGES = 16_384;
 
-/** How often, and after what pause, a checkpoint is made again that a reader kept from copying the whole log. */
-const HELD_ATTEMPTS = 10;
-const HELD_PAUSE_MS = 200;
+/** How long to wait before a checkpoint is made again that a reader kept from copying the whole log. */
+const HELD_PAUSE_MS = 2_000;
 
 type Handle = ReturnType<typeof sharedConnection>;
 
@@ -91,40 +91,44 @@ export async function databaseSize(dataSource: DataSource): Promise<DatabaseSize
 
 /**
  * Give the free pages of a SQLite file back to the disk once they hold more than FREE_BYTES_KEPT. The statements move
- * pages from the end of the file into free ones, on the event loop, a few milliseconds at a time. The log is copied back
- * on a worker thread: its syncs would hold the loop for as long as the disk takes. `held` says that a reader or a lock of
- * somebody else ended it, and the next run goes on.
+ * pages from the end of the file into free ones, on the event loop, a few milliseconds at a time. Worker threads copy the
+ * log back, whose syncs would hold the loop for as long as the disk takes, and read the list of free pages first.
+ * `locked` says that another process ended it, and the next run goes on.
  */
 export async function giveBackFreeSpace(
   dataSource: DataSource,
   stopped: () => boolean,
-): Promise<{ bytes: number; held: boolean }> {
+): Promise<{ bytes: number; locked: boolean }> {
   // A statement inside somebody else's transaction would be theirs to roll back, and a restore holds the connection.
   const ready = async (): Promise<boolean> => (await awaitNoOpenTransaction(dataSource)) && !stopped();
   let bytes = 0;
-  if (!(await ready())) return { bytes, held: false };
+  let locked = false;
+  if (!(await ready())) return { bytes, locked };
   const db = sharedConnection(dataSource);
-  const free = withoutWaiting(db, () => (read(db, 'auto_vacuum') === INCREMENTAL ? freeBytes(db) : 0));
-  if (free === undefined) return { bytes, held: true };
-  if (free <= FREE_BYTES_KEPT) return { bytes, held: false };
+  const free = withoutWaiting(db, () => (read(db, 'auto_vacuum') === INCREMENTAL ? freeBytes(db) : 0)) ?? 0;
+  if (free <= FREE_BYTES_KEPT) return { bytes, locked };
 
   const wal = db.pragma('journal_mode', { simple: true }) === 'wal';
   const statement = `PRAGMA incremental_vacuum(${wal ? STATEMENT_PAGES.wal : STATEMENT_PAGES.journal})`;
   const autocheckpoint = read(db, 'wal_autocheckpoint');
   let uncopied = wal ? CHECKPOINT_BYTES : 0;
-  let attempts = 0;
-  // The first statement reads the list of free pages, which takes a cold disk seconds for a long one. This check reads
-  // the same list, on a thread of its own.
-  await warmOffThread(dataSource, `PRAGMA quick_check('sqlite_schema')`);
+  // While a reader needs the log it cannot start over, and every page moved would only make it longer. A search is over
+  // soon, an export can take an hour. To leave the log then would leave the copy to a commit, on the event loop.
+  const copyLog = async (): Promise<boolean> => {
+    while (!stopped()) {
+      if (await checkpointOffThread(db.name)) {
+        uncopied = 0;
+        return true;
+      }
+      await pause(HELD_PAUSE_MS, undefined, { ref: false });
+    }
+    return false;
+  };
   db.pragma(`wal_autocheckpoint = ${AUTOCHECKPOINT_PAGES}`);
   try {
     while (await ready()) {
       if (uncopied >= CHECKPOINT_BYTES) {
-        // While a reader needs the log it cannot start over, and every page moved would only make it longer. A search
-        // is over soon, an export is not.
-        if (await checkpointOffThread(db.name)) uncopied = attempts = 0;
-        else if (++attempts === HELD_ATTEMPTS) return { bytes, held: true };
-        else await pause(HELD_PAUSE_MS);
+        if (await copyLog()) await checkFreeList(dataSource);
         continue;
       }
       const started = performance.now();
@@ -139,16 +143,27 @@ export async function giveBackFreeSpace(
       });
       bytes += given;
       if (wal) uncopied += given;
-      if (!unlocked) return { bytes, held: true };
-      if (given <= 0) break;
+      locked = !unlocked;
+      if (locked || given <= 0) break;
       await pause(Math.max(PAUSE_MIN_MS, performance.now() - started));
     }
     // The file ends where the log says only once that is copied back too.
-    if (uncopied > 0 && !stopped()) await checkpointOffThread(db.name);
-    return { bytes, held: false };
+    if (uncopied > 0) await copyLog();
+    return { bytes, locked };
   } finally {
     if (db.open) db.pragma(`wal_autocheckpoint = ${autocheckpoint}`);
   }
+}
+
+/**
+ * The next statement may read the whole list of free pages, which takes a cold disk seconds for a long one, on the event
+ * loop. SQLite's check of the list reads it before that on a reader thread, and a damaged list, by which a page in use
+ * would be overwritten, is left alone.
+ */
+async function checkFreeList(dataSource: DataSource): Promise<void> {
+  const check = `PRAGMA quick_check('sqlite_schema')`;
+  const [list] = await queryOffThread<{ quick_check: string }>(dataSource, check, [], 'stats');
+  if (list.quick_check !== 'ok') throw new Error(`Its list of free pages is damaged: ${list.quick_check}`);
 }
 
 /**
@@ -159,13 +174,15 @@ export async function giveBackFreeSpace(
 export class DatabaseSpaceService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = createLogger('DatabaseSpaceService');
   private readonly told = new Set<DataSource>();
+  private readonly running = new Set<DataSource>();
   private timer?: ReturnType<typeof setInterval>;
-  private running = false;
-  private stopped = false;
+  private destroyed = false;
+  private readonly stopped = (): boolean => this.destroyed || this.shutdown?.isShuttingDown() === true;
 
   constructor(
     @InjectDataSource('data') private readonly dataDataSource: DataSource,
     @InjectDataSource('main') private readonly mainDataSource: DataSource,
+    @Optional() private readonly shutdown?: ShutdownService,
   ) {}
 
   onModuleInit(): void {
@@ -174,28 +191,34 @@ export class DatabaseSpaceService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
-    this.stopped = true;
+    this.destroyed = true;
     clearInterval(this.timer);
   }
 
-  /** One pass over both databases. */
+  /** A pass over each database, on its own: one can wait for a reader of its file for as long as that reads. */
   async run(): Promise<void> {
-    if (this.running) return;
-    this.running = true;
-    for (const dataSource of [this.dataDataSource, this.mainDataSource]) {
-      if (dataSource.options.type !== 'better-sqlite3') continue;
-      await this.giveBack(dataSource, String(dataSource.options.database)).catch((error: unknown) =>
-        this.logger.warn('Could not give free database space back to the disk', { error: String(error) }),
-      );
+    await Promise.all([this.dataDataSource, this.mainDataSource].map(dataSource => this.pass(dataSource)));
+  }
+
+  private async pass(dataSource: DataSource): Promise<void> {
+    if (dataSource.options.type !== 'better-sqlite3' || this.running.has(dataSource)) return;
+    this.running.add(dataSource);
+    const file = String(dataSource.options.database);
+    try {
+      await this.giveBack(dataSource, file);
+    } catch (error) {
+      // A stop ends the reader threads, also in the middle of a check.
+      if (!this.stopped()) this.logger.warn(`Could not give the free space in ${file} back`, { error: String(error) });
+    } finally {
+      this.running.delete(dataSource);
     }
-    this.running = false;
   }
 
   private async giveBack(dataSource: DataSource, file: string): Promise<void> {
-    const { bytes, held } = await giveBackFreeSpace(dataSource, () => this.stopped);
+    const { bytes, locked } = await giveBackFreeSpace(dataSource, this.stopped);
     if (bytes > 0) this.logger.log(`Gave ${Math.round(bytes / MIB)} MB of free space in ${file} back to the disk`);
-    if (held) this.logger.log(`Another reader or a lock keeps free space in ${file} for now; the next pass goes on`);
-    if (this.stopped || this.told.has(dataSource)) return;
+    if (locked) this.logger.log(`Another process locks ${file}, which keeps its free space until the next pass`);
+    if (this.stopped() || this.told.has(dataSource)) return;
     const reclaimable = (await databaseSize(dataSource))?.reclaimableBytes;
     if (!reclaimable) return;
     this.told.add(dataSource);

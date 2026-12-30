@@ -1,11 +1,18 @@
-import { existsSync, realpathSync, statfsSync } from 'fs';
+import { realpathSync, statfsSync, statSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { createLogger } from '../common/services/logger.service';
 
 const logger = createLogger('SqliteCompaction');
 
 /** The folder SQLite writes to beside a database: that of the file itself, also behind a symbolic link. */
-export const folderOf = (file: string): string => dirname(existsSync(file) ? realpathSync(file) : resolve(file));
+export function folderOf(file: string): string {
+  try {
+    // As the system follows the path: realpathSync itself takes a `link/..` out of it before it looks.
+    return dirname(realpathSync.native(file));
+  } catch {
+    return dirname(resolve(file));
+  }
+}
 
 const megabytes = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
@@ -28,13 +35,16 @@ export function compactSqliteFile(
     const pageSize = read('page_size');
     const size = read('page_count') * pageSize;
     const used = size - read('freelist_count') * pageSize;
-    const directory = folderOf(file);
-    // The rows are written twice, to a temporary file and to the journal, plus a tenth left for everybody else.
-    const needed = used * 2.2;
-    const { bavail, bsize } = statfsSync(directory);
-    if (bavail * bsize < needed) {
+    // The rows are written twice, to the journal beside the file and to a temporary file, plus a tenth for everybody else.
+    const beside = folderOf(file);
+    const folders = [beside, process.env.SQLITE_TMPDIR || process.env.TMPDIR || beside];
+    for (const folder of folders) {
+      const { dev } = statSync(folder);
+      const needed = used * 1.1 * folders.filter(other => statSync(other).dev === dev).length;
+      const { bavail, bsize } = statfsSync(folder);
+      if (bavail * bsize >= needed) continue;
       logger.warn(
-        `Not compacting ${file}: that takes ${megabytes(needed)} of free space in ${directory}, which has ` +
+        `Not compacting ${file}: that takes ${megabytes(needed)} of free space in ${folder}, which has ` +
           `${megabytes(bavail * bsize)}. Starting with the file as it is`,
       );
       return;
