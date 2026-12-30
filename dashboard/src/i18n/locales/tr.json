@@ -1291,7 +1291,7 @@
       "postgres": "PostgreSQL",
       "postgresDesc": "Prodüksiyona hazır veritabanı",
       "sizeOnDisk": "Mevcut veritabanı: diskte {{size}}",
-      "freeSpaceNote": "Bunun {{size}} kadarı, dosyanın yeni veriler için tuttuğu boş alandır. SQLITE_COMPACT_ON_START=true ayarını kullanırsanız bu alan, sunucunun bir sonraki başlatılışında diske geri verilir.",
+      "freeSpaceNote": "Bunun {{size}} kadarı, dosyanın yeni veriler için tuttuğu boş alandır. SQLITE_COMPACT_ON_START=true ayarını kullanırsanız bu alan, sunucunun bir sonraki başlatılışında diske geri verilir. Bunun için diskte kalan verinin yaklaşık 2,2 katı boş alan gerekir.",
       "useBuiltIn": "Dahili PostgreSQL Konteynerini Kullan",
       "builtInDesc": "OpenWA sizin için bir PostgreSQL konteynerini yönetecektir",
       "dbName": "Veritabanı Adı",

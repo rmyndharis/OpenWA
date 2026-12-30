@@ -1301,7 +1301,7 @@
       "postgres": "PostgreSQL",
       "postgresDesc": "Banco de dados para produção",
       "sizeOnDisk": "Banco de dados atual: {{size}} em disco",
-      "freeSpaceNote": "Desse total, {{size}} são espaço livre que o arquivo mantém para novos dados. Defina SQLITE_COMPACT_ON_START=true para devolvê-lo ao disco na próxima inicialização do servidor.",
+      "freeSpaceNote": "Desse total, {{size}} são espaço livre que o arquivo mantém para novos dados. Defina SQLITE_COMPACT_ON_START=true para devolvê-lo ao disco na próxima inicialização do servidor. Isso exige espaço livre em disco de cerca de 2,2 vezes o restante.",
       "useBuiltIn": "Usar contêiner PostgreSQL integrado",
       "builtInDesc": "OpenWA gerenciará um contêiner PostgreSQL para você",
       "dbName": "Nome do banco de dados",

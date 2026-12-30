@@ -1544,7 +1544,7 @@ find /backups -name "*.tar.gz" -mtime +30 -delete
 #    Dashboard > Infrastructure shows it. Compact it once, after retention has pruned:
 #    1. Set SQLITE_COMPACT_ON_START=true (in .env, or under env: in the Helm values) and recreate the
 #       container. It needs free disk space of about 2.2 times the data that is left; with less, OpenWA
-#       logs how much is missing and starts on the file as it is.
+#       logs how much it takes and how much there is, and starts on the file as it is.
 #    2. That start takes longer: the port opens once the file is rewritten. A file of several GB on a slow
 #       disk can outlast the startup probe of the Helm chart (295 s), which then restarts the pod over and
 #       over: raise startupProbe.failureThreshold for that start.

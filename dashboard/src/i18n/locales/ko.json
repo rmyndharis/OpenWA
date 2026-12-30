@@ -1291,7 +1291,7 @@
       "postgres": "PostgreSQL",
       "postgresDesc": "프로덕션에 적합한 데이터베이스",
       "sizeOnDisk": "현재 데이터베이스: 디스크 {{size}} 사용",
-      "freeSpaceNote": "이 중 {{size}}는 파일이 새 데이터를 위해 남겨 둔 여유 공간입니다. SQLITE_COMPACT_ON_START=true로 설정하면 다음 서버 시작 시 디스크에 반환됩니다.",
+      "freeSpaceNote": "이 중 {{size}}는 파일이 새 데이터를 위해 남겨 둔 여유 공간입니다. SQLITE_COMPACT_ON_START=true로 설정하면 다음 서버 시작 시 디스크에 반환됩니다. 이때 디스크에 나머지 크기의 약 2.2배에 해당하는 여유 공간이 필요합니다.",
       "useBuiltIn": "내장 PostgreSQL 컨테이너 사용",
       "builtInDesc": "OpenWA가 PostgreSQL 컨테이너를 관리합니다",
       "dbName": "데이터베이스 이름",

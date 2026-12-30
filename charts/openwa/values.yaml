@@ -122,9 +122,9 @@ terminationGracePeriodSeconds: 90
 # periodSeconds x (failureThreshold - 1) = 5s x 59 = 295s without an answer. The first boot after an
 # upgrade builds indexes on a large messages table (about 3.8s per million rows) and converts legacy
 # message types in the same transaction (about 60s per million legacy rows on PostgreSQL) before the
-# port opens, so raise failureThreshold, or run the migrations first (docs/14, section 14.5). So does a
-# start with SQLITE_COMPACT_ON_START=true, which rewrites a SQLite file an older release created. A higher
-# value only delays the restart of a boot that is genuinely stuck.
+# port opens, so raise failureThreshold, or run the migrations first (docs/14, section 14.5). Raise it also
+# for a start with SQLITE_COMPACT_ON_START=true, which rewrites a SQLite file of an older release before the
+# port opens. A higher value only delays the restart of a boot that is genuinely stuck.
 startupProbe:
   periodSeconds: 5
   failureThreshold: 60

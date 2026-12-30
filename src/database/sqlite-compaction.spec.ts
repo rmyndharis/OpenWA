@@ -130,6 +130,53 @@ describe('SQLITE_COMPACT_ON_START', () => {
     ]);
   });
 
+  it('measures the room beside the file a symbolic link leads to, once the log of a killed start is gone', async () => {
+    const crashed = join(dir, 'disk', 'openwa.sqlite');
+    fs.mkdirSync(join(dir, 'disk'));
+    let ds = await open();
+    // As a kill in the middle of a rewrite leaves it: the file with a log that no connection copied back.
+    await ds.query('PRAGMA wal_autocheckpoint = 0');
+    await ds.query('CREATE TABLE rewrite AS SELECT * FROM messages');
+    fs.copyFileSync(file, crashed);
+    fs.copyFileSync(`${file}-wal`, `${crashed}-wal`);
+    await ds.destroy();
+    file = join(dir, 'link.sqlite');
+    fs.symlinkSync(crashed, file);
+    expect(fs.statSync(`${crashed}-wal`).size).toBeGreaterThan(1024 * 1024);
+
+    const actual = jest.requireActual<typeof fs>('fs');
+    const statfs = actual.statfsSync;
+    const asked: unknown[] = [];
+    jest.spyOn(actual, 'statfsSync').mockImplementation(((folder: string) => {
+      asked.push(folder, fs.statSync(`${crashed}-wal`).size);
+      return statfs(folder);
+    }) as typeof fs.statfsSync);
+    ds = await open({ compact: true });
+    try {
+      expect(asked).toEqual([fs.realpathSync(join(dir, 'disk')), 0]);
+      expect(await pragma(ds, 'auto_vacuum')).toBe(2);
+    } finally {
+      await ds.destroy();
+    }
+  });
+
+  it('says so when a process that reads the file keeps the disk from getting the space', async () => {
+    let ds = await open();
+    const Raw = (ds.driver as unknown as { databaseConnection: RawConnection }).databaseConnection.constructor as new (
+      path: string,
+    ) => RawConnection;
+    await ds.destroy();
+    const reader = new Raw(file);
+    try {
+      reader.exec('BEGIN; SELECT COUNT(*) FROM messages');
+      ds = await open({ compact: true, timeout: 20 });
+      await ds.destroy();
+    } finally {
+      reader.close();
+    }
+    expect(logged.at(-1)).toMatch(/^Compacted .* in \d+ s; the disk gets the space once another process stops reading/);
+  });
+
   it('starts on the file as it was when the compaction fails, and does not try again on another connection', async () => {
     let ds = await open({ journalMode: 'DELETE' });
     const Raw = (ds.driver as unknown as { databaseConnection: RawConnection }).databaseConnection.constructor as new (

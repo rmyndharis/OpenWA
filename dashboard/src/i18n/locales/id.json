@@ -1291,7 +1291,7 @@
       "postgres": "PostgreSQL",
       "postgresDesc": "Database siap produksi",
       "sizeOnDisk": "Database saat ini: {{size}} di disk",
-      "freeSpaceNote": "Dari jumlah itu, {{size}} adalah ruang kosong yang dipertahankan berkas untuk data baru. Atur SQLITE_COMPACT_ON_START=true agar ruang itu dikembalikan ke disk saat server dimulai berikutnya.",
+      "freeSpaceNote": "Dari jumlah itu, {{size}} adalah ruang kosong yang dipertahankan berkas untuk data baru. Atur SQLITE_COMPACT_ON_START=true agar ruang itu dikembalikan ke disk saat server dimulai berikutnya. Itu memerlukan ruang kosong di disk sekitar 2,2 kali sisanya.",
       "useBuiltIn": "Gunakan Container PostgreSQL Bawaan",
       "builtInDesc": "OpenWA akan mengelola container PostgreSQL untuk Anda",
       "dbName": "Nama Database",

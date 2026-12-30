@@ -3434,7 +3434,7 @@ const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
 const SIZE_LINE = 'Current database: 1.5 GB on disk';
 const FREE_SPACE_NOTE =
-  'Of this, 600 MB is free space that the file keeps for new data. Set SQLITE_COMPACT_ON_START=true to give it back to the disk at the next server start.';
+  'Of this, 600 MB is free space that the file keeps for new data. Set SQLITE_COMPACT_ON_START=true to give it back to the disk at the next server start. That needs free disk space of about 2.2 times the rest.';
 
 // The lines on disk use are the only hints that stand directly in these two cards.
 function diskLines(container: HTMLElement, heading: string): string[] {

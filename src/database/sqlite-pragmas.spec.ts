@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, rmSync, statSync } from 'fs';
+import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { DataSource } from 'typeorm';
@@ -149,21 +149,27 @@ describe('createSqlitePrepareDatabase', () => {
   });
 
   it.each([
-    ['beside the database', undefined, (): string => dir],
-    ['where SQLITE_TMPDIR says', '/somewhere/else', (): string => '/somewhere/else'],
-  ])('has SQLite write its temporary files %s', (_where, configured, expected) => {
-    const original = process.env.SQLITE_TMPDIR;
+    ['the folder of the database', {}, (): string => realpathSync(dir)],
+    ['what the operator set there', { SQLITE_TMPDIR: '/somewhere/else' }, (): string => '/somewhere/else'],
+    ['nothing where TMPDIR is set, which SQLite reads next', { TMPDIR: '/somewhere/else' }, (): undefined => undefined],
+  ])('leaves in SQLITE_TMPDIR %s', (_what, configured, expected) => {
+    const original = { SQLITE_TMPDIR: process.env.SQLITE_TMPDIR, TMPDIR: process.env.TMPDIR };
+    const main = join(tmpdir(), 'main.sqlite');
     try {
-      if (configured) process.env.SQLITE_TMPDIR = configured;
-      else delete process.env.SQLITE_TMPDIR;
+      delete process.env.SQLITE_TMPDIR;
+      delete process.env.TMPDIR;
+      Object.assign(process.env, configured);
+      writeFileSync(dbPath, '');
       const db = { pragma: jest.fn(() => 'wal'), exec: jest.fn() };
-      createSqlitePrepareDatabase(join(tmpdir(), 'main.sqlite'), 'WAL')(db);
+      createSqlitePrepareDatabase(main, 'WAL')(db);
       // The other database may lie on another disk.
       createSqlitePrepareDatabase(dbPath, 'WAL')(db);
       expect(process.env.SQLITE_TMPDIR).toBe(expected());
     } finally {
-      if (original === undefined) delete process.env.SQLITE_TMPDIR;
-      else process.env.SQLITE_TMPDIR = original;
+      for (const [name, value] of Object.entries(original)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
     }
   });
 

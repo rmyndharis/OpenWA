@@ -1291,7 +1291,7 @@
       "postgres": "PostgreSQL",
       "postgresDesc": "適用於生產環境的資料庫",
       "sizeOnDisk": "目前資料庫：佔用磁碟 {{size}}",
-      "freeSpaceNote": "其中 {{size}} 是檔案為新資料保留的可用空間。設定 SQLITE_COMPACT_ON_START=true 後，下次啟動伺服器時會將其歸還給磁碟。",
+      "freeSpaceNote": "其中 {{size}} 是檔案為新資料保留的可用空間。設定 SQLITE_COMPACT_ON_START=true 後，下次啟動伺服器時會將其歸還給磁碟。這需要磁碟有約為其餘資料 2.2 倍的可用空間。",
       "useBuiltIn": "使用內置 PostgreSQL 容器",
       "builtInDesc": "OpenWA 會為你管理 PostgreSQL 容器",
       "dbName": "資料庫名稱",

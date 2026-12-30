@@ -12,6 +12,7 @@ import { join } from 'path';
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import { SqlitePermissionsBoot, tightenSqliteFilePermissions } from './sqlite-file-permissions';
+import { checkpointOffThread } from './sqlite-checkpoint';
 import { createSqlitePrepareDatabase } from './sqlite-pragmas';
 import * as offThreadReads from './off-thread-reads';
 import { SQLITE_READER_CLOSE_WAIT_MS } from '../common/services/shutdown-budget';
@@ -261,6 +262,28 @@ describe('SqlitePermissionsBoot', () => {
         const boot = new SqlitePermissionsBoot(configReturning({ 'database.journalMode': 'WAL' }), ds);
         await boot.beforeApplicationShutdown();
 
+        expect(statSync(`${dbPath}-wal`).size).toBe(0);
+      } finally {
+        await ds.destroy();
+      }
+    });
+
+    // DatabaseSpaceService leaves one behind when it stops. It would keep the log from being truncated.
+    it('waits for a checkpoint under way on a worker thread', async () => {
+      const dbPath = join(dir, 'under-way.sqlite');
+      const ds = await new DataSource({
+        type: 'better-sqlite3',
+        database: dbPath,
+        prepareDatabase: createSqlitePrepareDatabase(dbPath, 'WAL'),
+      }).initialize();
+      try {
+        await ds.query('CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)');
+        const order: string[] = [];
+        const checkpoint = checkpointOffThread(dbPath).then(() => order.push('checkpoint'));
+        const boot = new SqlitePermissionsBoot(configReturning({ 'database.journalMode': 'WAL' }), ds);
+        await boot.beforeApplicationShutdown().then(() => order.push('shutdown'));
+        await checkpoint;
+        expect(order).toEqual(['checkpoint', 'shutdown']);
         expect(statSync(`${dbPath}-wal`).size).toBe(0);
       } finally {
         await ds.destroy();

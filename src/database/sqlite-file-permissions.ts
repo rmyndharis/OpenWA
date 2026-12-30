@@ -7,6 +7,7 @@ import { createLogger } from '../common/services/logger.service';
 import { SQLITE_READER_CLOSE_WAIT_MS } from '../common/services/shutdown-budget';
 import { ShutdownService } from '../common/services/shutdown.service';
 import { closeOffThreadReads, stopReadingAhead } from './off-thread-reads';
+import { checkpointsSettled } from './sqlite-checkpoint';
 
 /** Whether `work` settles within `ms`; the timer holds no process open. */
 async function settlesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
@@ -101,10 +102,12 @@ export class SqlitePermissionsBoot implements OnApplicationBootstrap, BeforeAppl
   async beforeApplicationShutdown(): Promise<void> {
     // A reader thread in the middle of a read would hold the truncation back, and keeps the sidecars of its file. It
     // ends only once its statement has, which nothing cuts short: one still reading past the cap is left to the exit.
+    // So would a checkpoint on a worker thread, which DatabaseSpaceService leaves behind when it stops.
     const reading = new Set<DataSource>();
     await Promise.all(
       [this.mainDataSource, this.dataDataSource].map(async ds => {
-        if (ds && !(await settlesWithin(closeOffThreadReads(ds), SQLITE_READER_CLOSE_WAIT_MS))) reading.add(ds);
+        const threads = ds && Promise.all([closeOffThreadReads(ds), checkpointsSettled()]);
+        if (threads && !(await settlesWithin(threads, SQLITE_READER_CLOSE_WAIT_MS))) reading.add(ds);
       }),
     );
     if (this.config.get<string>('database.journalMode', 'WAL') !== 'WAL') return;

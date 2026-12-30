@@ -14,12 +14,17 @@ try {
 }
 `;
 
+const underWay = new Set<Promise<boolean>>();
+
+/** Resolves once no checkpoint is under way on a worker thread: one would keep the WAL from being truncated. */
+export const checkpointsSettled = (): Promise<unknown> => Promise.allSettled(underWay);
+
 /**
  * Copies the WAL of a SQLite file back into the file on a worker thread; nothing to do outside WAL mode. Resolves false
  * when a part had to stay, since a reader still needs it: the WAL cannot start over then.
  */
 export function checkpointOffThread(file: string): Promise<boolean> {
-  return new Promise((resolve, reject) => {
+  const checkpoint = new Promise<boolean>((resolve, reject) => {
     const worker = new Worker(CHECKPOINT_WORKER, {
       eval: true,
       // Plain inline JavaScript: do not inherit host process.execArgv or NODE_OPTIONS preloads.
@@ -35,4 +40,8 @@ export function checkpointOffThread(file: string): Promise<boolean> {
       code === 0 ? resolve(copied) : reject(new Error(`SQLite checkpoint worker exited with code ${code}`)),
     );
   });
+  underWay.add(checkpoint);
+  const settled = (): void => void underWay.delete(checkpoint);
+  checkpoint.then(settled, settled);
+  return checkpoint;
 }

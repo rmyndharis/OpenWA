@@ -1,6 +1,5 @@
-import { dirname, resolve } from 'path';
 import { createLogger } from '../common/services/logger.service';
-import { compactSqliteFile } from './sqlite-compaction';
+import { compactSqliteFile, folderOf } from './sqlite-compaction';
 import { tightenSqliteFilePermissions } from './sqlite-file-permissions';
 
 export type SqliteJournalMode = 'WAL' | 'DELETE';
@@ -67,9 +66,10 @@ export function createSqlitePrepareDatabase(
     tightenSqliteFilePermissions([dbPath], message => logger.warn(message));
 
     // A compaction, or the sort of an index over a large table, outgrows the 512 MB the shipped compose file and chart
-    // give /tmp. SQLite reads the variable for each temporary file.
-    if (!process.env.SQLITE_TMPDIR || process.env.SQLITE_TMPDIR === temporaryFolder) {
-      process.env.SQLITE_TMPDIR = temporaryFolder = dirname(resolve(dbPath));
+    // give /tmp. SQLite reads both variables for each temporary file.
+    const { SQLITE_TMPDIR, TMPDIR } = process.env;
+    if (SQLITE_TMPDIR ? SQLITE_TMPDIR === temporaryFolder : !TMPDIR) {
+      process.env.SQLITE_TMPDIR = temporaryFolder = folderOf(dbPath);
     }
 
     // Before the journal mode, whose switch writes the first page.

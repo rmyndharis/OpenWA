@@ -1,8 +1,11 @@
-import { statfsSync } from 'fs';
+import { existsSync, realpathSync, statfsSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { createLogger } from '../common/services/logger.service';
 
 const logger = createLogger('SqliteCompaction');
+
+/** The folder SQLite writes to beside a database: that of the file itself, also behind a symbolic link. */
+export const folderOf = (file: string): string => dirname(existsSync(file) ? realpathSync(file) : resolve(file));
 
 const megabytes = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
@@ -11,7 +14,7 @@ const megabytes = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(
  * (see createSqlitePrepareDatabase). It gives its free space back by itself afterwards, so the next start finds
  * nothing to do. Rows keep their rowid, which the full-text index names them by: every table here has a key.
  *
- * Whatever goes wrong, SQLite rolls the rewrite back and the gateway starts on the file as it was.
+ * When it fails, SQLite rolls the rewrite back and the gateway starts on the file as it was.
  */
 export function compactSqliteFile(
   db: { pragma(source: string, options?: { simple?: boolean }): unknown; exec(source: string): unknown },
@@ -20,10 +23,12 @@ export function compactSqliteFile(
   const read = (name: string): number => Number(db.pragma(name, { simple: true }));
   try {
     if (read('auto_vacuum') !== 0) return;
+    // A start that was killed in the middle leaves its rewrite in the log, which would count as used space below.
+    db.pragma('wal_checkpoint(TRUNCATE)');
     const pageSize = read('page_size');
     const size = read('page_count') * pageSize;
     const used = size - read('freelist_count') * pageSize;
-    const directory = dirname(resolve(file));
+    const directory = folderOf(file);
     // The rows are written twice, to a temporary file and to the journal, plus a tenth left for everybody else.
     const needed = used * 2.2;
     const { bavail, bsize } = statfsSync(directory);
@@ -40,10 +45,11 @@ export function compactSqliteFile(
     const started = Date.now();
     db.pragma('auto_vacuum = INCREMENTAL');
     db.exec('VACUUM');
-    // The log holds the whole file once more until it is copied back.
-    db.pragma('wal_checkpoint(TRUNCATE)');
+    // The log holds the whole file once more until it is copied back, which another process that reads it can prevent.
+    const [{ busy }] = db.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy: number }>;
     const seconds = Math.round((Date.now() - started) / 1000);
-    logger.log(`Compacted ${file} to ${megabytes(read('page_count') * pageSize)} in ${seconds} s`);
+    const result = `Compacted ${file} to ${megabytes(read('page_count') * pageSize)} in ${seconds} s`;
+    logger.log(busy ? `${result}; the disk gets the space once another process stops reading the file` : result);
   } catch (error) {
     logger.error(`Could not compact ${file}; starting with the file as it was`, String(error));
   }

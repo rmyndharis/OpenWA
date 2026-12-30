@@ -1312,7 +1312,7 @@
       "postgres": "PostgreSQL",
       "postgresDesc": "מסד נתונים מוכן לייצור",
       "sizeOnDisk": "מסד הנתונים הנוכחי: ‎{{size}} בדיסק",
-      "freeSpaceNote": "מתוכם, ‎{{size}} הם שטח פנוי שהקובץ שומר לנתונים חדשים. הגדירו SQLITE_COMPACT_ON_START=true כדי להחזיר אותו לדיסק בהפעלה הבאה של השרת.",
+      "freeSpaceNote": "מתוכם, ‎{{size}} הם שטח פנוי שהקובץ שומר לנתונים חדשים. הגדירו SQLITE_COMPACT_ON_START=true כדי להחזיר אותו לדיסק בהפעלה הבאה של השרת. לשם כך נדרש בדיסק שטח פנוי של כ-‎2.2 פעמים היתרה.",
       "useBuiltIn": "שימוש בקונטיינר PostgreSQL מובנה",
       "builtInDesc": "OpenWA ינהל עבורך קונטיינר PostgreSQL",
       "dbName": "שם מסד הנתונים",

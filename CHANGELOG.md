@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- SQLite: a start that builds an index over several million messages no longer fails with `SQLITE_FULL` where `/tmp` is
-  capped, as the shipped compose file and the Helm chart do. SQLite's temporary files go to the folder of the database.
+- SQLite: a start that builds an index over several million messages no longer fails with `SQLITE_FULL` under the shipped
+  compose file, which caps `/tmp` at 512 MB. SQLite's temporary files go to the folder of the database, unless
+  `SQLITE_TMPDIR` or `TMPDIR` is set.
 
 ## [0.43.0] - 2026-12-29
 
