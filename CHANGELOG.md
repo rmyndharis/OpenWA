@@ -22,6 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SQLite: a start that builds an index over several million messages no longer fails with `SQLITE_FULL` under the shipped
   compose file, which caps `/tmp` at 512 MB. SQLite's temporary files go to the folder of the database, unless
   `SQLITE_TMPDIR` or `TMPDIR` is set.
+- Bulk: `randomizeDelay` also varies the time between two items when the batch waits for the session's minimum gap or
+  hourly cap. The longer wait swallowed the random part, and the items went out evenly spaced
+  ([#2492](https://github.com/rmyndharis/OpenWA/issues/2492)). Thanks @7odaifa-ab.
+- Bulk: on PostgreSQL, two batches of a session that wait for the minimum gap or the hourly cap no longer wait two
+  seconds longer at each turn.
+- whatsapp-web.js: a session that shows a QR, or is still initializing, reconnects when WhatsApp Web reloads its page
+  and whatsapp-web.js cannot re-inject into it. It kept the QR of the old page until the next reload or a restart.
+  Thanks @Asadulelah.
+
+### Dependencies
+
+- Update `@grpc/grpc-js`, which `dockerode` brings along, to 1.14.7
+  ([GHSA-f596-whhp-79r4](https://github.com/advisories/GHSA-f596-whhp-79r4)). OpenWA runs no gRPC server, the part the
+  advisory is about.
 
 ## [0.43.0] - 2026-12-29
 
