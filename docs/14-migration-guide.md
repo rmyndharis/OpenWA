@@ -60,7 +60,7 @@ flowchart TB
 
 - [ ] Target environment ready
 - [ ] Network connectivity tested
-- [ ] Disk space sufficient (2x current size; when `MESSAGE_RETENTION_DAYS=0` and `MESSAGE_INLINE_MEDIA=inline`, inline base64 media makes the DB significantly larger than text-only rows, and SQLite does not run automatic `VACUUM` after deletes/prunes)
+- [ ] Disk space sufficient (2x current size; when `MESSAGE_RETENTION_DAYS=0` and `MESSAGE_INLINE_MEDIA=inline`, inline base64 media makes the DB significantly larger than text-only rows, and a SQLite file created by OpenWA 0.43.0 or older keeps the space of deleted rows until it is compacted with `SQLITE_COMPACT_ON_START=true`)
 - [ ] New version tested in staging
 ```
 

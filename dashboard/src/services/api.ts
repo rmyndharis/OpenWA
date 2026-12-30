@@ -750,7 +750,17 @@ export interface InfraStatus {
   // whether or not the service uses it, beside this instance's own built-in flag (the environment's first, else the
   // saved one); false for one Docker Compose created and with that flag not true, absent while Docker is unreachable,
   // and from an older gateway.
-  database: { connected: boolean; type: string; host: string; builtIn: boolean; running?: boolean };
+  database: {
+    connected: boolean;
+    type: string;
+    host: string;
+    builtIn: boolean;
+    running?: boolean;
+    // On disk, a SQLite write-ahead log included; absent when it could not be read, and from an older gateway.
+    sizeBytes?: number;
+    // SQLite only: free space a file from an older release keeps for new rows; absent when there is little of it.
+    reclaimableBytes?: number;
+  };
   redis: { enabled: boolean; connected: boolean; host: string; port: number; builtIn: boolean; running?: boolean };
   queue: {
     enabled: boolean;
@@ -1826,6 +1836,12 @@ export const healthApi = {
 
 export const infraApi = {
   getStatus: () => request<InfraStatus>('/infra/status'),
+  // The gateway walks every stored file before it answers.
+  getStorageFileCount: () =>
+    request<{ storageType: 'local' | 's3'; count: number; sizeBytes: number; sizeMB: string }>(
+      '/infra/storage/files/count',
+      { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+    ),
   getUpdateCheck: () => request<UpdateCheck>('/infra/update-check'),
   getConfig: () => request<SavedConfig>('/infra/config'),
   saveConfig: (config: SaveConfigPayload) =>

@@ -372,7 +372,8 @@ By default, OpenWA keeps all messages indefinitely (`MESSAGE_RETENTION_DAYS=0`) 
   - **25 MiB vs 50 MiB cap:** `CHAT_MEDIA_ARCHIVE_MAX_BYTES` defaults to `25 MiB` while `MEDIA_DOWNLOAD_MAX_BYTES` defaults to `50 MiB`; files between 25 MiB and 50 MiB stay inline in the database unless you raise `CHAT_MEDIA_ARCHIVE_MAX_BYTES`.
   - **Outbound media & TTL:** `CHAT_MEDIA_ARCHIVE_OUTBOUND` defaults to `false` (only inbound media are archived unless enabled), and `CHAT_MEDIA_ARCHIVE_TTL_DAYS` defaults to `0` (keep archived files forever; OpenWA warns at boot when both `MESSAGE_RETENTION_DAYS=0` and `CHAT_MEDIA_ARCHIVE_TTL_DAYS=0`).
 - **Disable media downloads (`MEDIA_DOWNLOAD_ENABLED=false`):** skips downloading inbound media entirely (rows keep `{ omitted: true }` metadata only), keeping database growth near text-only sizing and silencing the retention boot warning.
-- **SQLite space reclamation:** OpenWA does **not** run automatic `VACUUM` after retention pruning or chat deletion. SQLite reuses freed pages internally for new writes; to shrink `openwa.sqlite` on disk, stop OpenWA and run `sqlite3 ./data/openwa.sqlite "VACUUM;"` (see [Disk Space Low](./docs/11-operational-runbooks.md#runbook-disk-space-low)).
+- **SQLite space reclamation:** the space of deleted messages stays in the SQLite file for new ones. Once more than 64 MB of it is free, OpenWA gives it back to the disk while it runs. A file created by OpenWA 0.43.0 or older cannot shrink that way until it is compacted once: set `SQLITE_COMPACT_ON_START=true` and restart (see [Disk Space Low](./docs/11-operational-runbooks.md#runbook-disk-space-low)).
+- **Where to see it:** Dashboard > Infrastructure shows the size of the database and of the locally stored media.
 
 ---
 

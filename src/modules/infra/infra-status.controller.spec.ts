@@ -41,7 +41,7 @@ describe('InfraStatusController.getStatus DB health (active SELECT 1 probe, not 
   const build = (query: jest.Mock) => {
     // engine.type=baileys skips the wa-web-version registry fetch (no network in unit tests).
     const config = { get: (k: string, def?: unknown) => (k === 'engine.type' ? 'baileys' : def) };
-    const ds = { isInitialized: true, query };
+    const ds = { isInitialized: true, options: { type: 'postgres' }, query };
     const cache = { isAvailable: jest.fn().mockResolvedValue(false), refreshS3Availability: jest.fn() };
     return new InfraStatusController(
       config as never,
@@ -63,6 +63,35 @@ describe('InfraStatusController.getStatus DB health (active SELECT 1 probe, not 
   it('reports connected:false when the DB is initialized but SELECT 1 fails (backend died post-init)', async () => {
     const status = await build(jest.fn().mockRejectedValue(new Error('ECONNRESET'))).getStatus();
     expect(status.database.connected).toBe(false);
+  });
+
+  describe('size of the data database', () => {
+    const buildWithSize = (size: () => Promise<unknown>) =>
+      build(jest.fn((sql: string) => (sql.includes('pg_database_size') ? size() : Promise.resolve([{ '1': 1 }]))));
+
+    it('is reported beside the rest', async () => {
+      const status = await buildWithSize(() => Promise.resolve([{ size: '1288490189' }])).getStatus();
+      expect(status.database).toEqual(expect.objectContaining({ connected: true, sizeBytes: 1288490189 }));
+    });
+
+    it('is left out when it cannot be read, and the status is answered all the same', async () => {
+      const status = await buildWithSize(() => Promise.reject(new Error('permission denied'))).getStatus();
+      expect(status.database.connected).toBe(true);
+      expect(status.database).not.toHaveProperty('sizeBytes');
+    });
+
+    it('is left out after the probe timeout when the read hangs', async () => {
+      jest.useFakeTimers();
+      try {
+        const answered = buildWithSize(() => new Promise(() => undefined)).getStatus();
+        await jest.advanceTimersByTimeAsync(3000);
+        const status = await answered;
+        expect(status.database.connected).toBe(true);
+        expect(status.database).not.toHaveProperty('sizeBytes');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
   });
 });
 

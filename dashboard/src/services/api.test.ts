@@ -1153,6 +1153,7 @@ test('slow session, media blob, bulk send, backup, and plugin lifecycle endpoint
     ['/plugins/p1/enable', LONG_REQUEST_TIMEOUT_MS, () => pluginsApi.enable('p1')],
     ['/plugins/p1/disable', LONG_REQUEST_TIMEOUT_MS, () => pluginsApi.disable('p1')],
     ['/plugins/p1', LONG_REQUEST_TIMEOUT_MS, () => pluginsApi.uninstall('p1')],
+    ['/infra/storage/files/count', LONG_REQUEST_TIMEOUT_MS, () => infraApi.getStorageFileCount()],
     ['/infra/export-data', DATA_BACKUP_TIMEOUT_MS, () => infraApi.exportData()],
     ['/infra/import-data', DATA_BACKUP_TIMEOUT_MS, () => infraApi.importData({})],
   ];

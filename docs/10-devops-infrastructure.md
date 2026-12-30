@@ -444,8 +444,8 @@ LOG_FORMAT=json
 # - MESSAGE_RETENTION_DAYS defaults to 0 (keep forever) and CHAT_MEDIA_ARCHIVE_TTL_DAYS defaults
 #   to 0 (keep archive files forever); OpenWA logs a boot warning when retention is 0 and
 #   MEDIA_DOWNLOAD_ENABLED is not false.
-# - SQLite does not run automatic VACUUM after retention pruning (stop OpenWA and run VACUUM manually
-#   to shrink openwa.sqlite on disk).
+# - A SQLite file gives the space of deleted rows back to the disk while OpenWA runs. One created by
+#   OpenWA 0.43.0 or older does so once it was compacted (SQLITE_COMPACT_ON_START=true, then restart).
 # On S3 every key sits under the S3_KEY_PREFIX root (default media/, so media/chat-media/...).
 # While S3 has not been reachable since boot, or its credentials are missing, files go to
 # STORAGE_LOCAL_PATH instead.

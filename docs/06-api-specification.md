@@ -6130,7 +6130,15 @@ Aggregate infrastructure status (database, Redis, queue, storage, engine).
 
 ```json
 {
-  "database": { "connected": true, "type": "sqlite", "host": "localhost", "builtIn": false, "running": false },
+  "database": {
+    "connected": true,
+    "type": "sqlite",
+    "host": "localhost",
+    "builtIn": false,
+    "running": false,
+    "sizeBytes": 1288490189,
+    "reclaimableBytes": 681574400
+  },
   "redis": {
     "enabled": false,
     "connected": false,
@@ -6157,6 +6165,8 @@ Aggregate infrastructure status (database, Redis, queue, storage, engine).
 ```
 
 The `queue.webhooks` counters are live BullMQ job counts (`pending` = waiting + active + delayed; plus `completed`/`failed`), degrading to zeros when the queue is disabled or Redis is unreachable. `redis.connected` is a live probe. `database.host` is the configured `DATABASE_HOST` (default `localhost`) and is reported on SQLite too, so read `type`, not `host`, to tell the database apart.
+
+`database.sizeBytes` is the size of the data database on disk: the SQLite file with its write-ahead log, or PostgreSQL's `pg_database_size`. It is absent when it cannot be read. `database.reclaimableBytes` is the part of it that is free space inside a SQLite file created by OpenWA 0.43.0 or older, which new rows use but which only a compaction gives back (`SQLITE_COMPACT_ON_START=true`); it is absent up to 64 MiB and for a file that gives its free space back by itself. The size of the stored media is on `GET /api/infra/storage/files/count`.
 
 `builtIn` (on `database`/`redis`/`storage`) reports whether OpenWA's own bundled container is actually running _and_ backing this service, detected live from the labelled container (on a daemon another OpenWA instance shares, its container counts too while this instance's host is spelled like the bundled one, see [13 - Horizontal Scaling](./13-horizontal-scaling.md)); when Docker is unreachable it falls back to the saved `*_BUILTIN` flag (one pinned by the environment first, else the one in `data/.env.generated`) beside a host that reaches the bundled container: a host name alone counts for nothing there, since an external server may be called `postgres`, and neither does the flag beside another host, which the process dials. `running` (on the same three) reports whether a bundled container OpenWA itself created is up, whether or not the service uses it: one Docker Compose created (it carries Compose's project label) reads `false`, so does one beside a configuration whose `POSTGRES_BUILTIN`, `REDIS_BUILTIN` or `MINIO_BUILTIN` (the environment's first, else the saved one) is not `true` (the container names are fixed per Docker daemon, so another OpenWA instance on the same daemon sees the same containers), and the key is absent while Docker is unreachable, since nothing can be seen or stopped then. In S3 mode `storage` additionally carries `bucket` and `endpoint` (each when one is configured; a bundled MinIO that is stopped still reports `http://minio:9000` here, with `builtIn` false) and `s3Available` (re-probed, throttled, while false; once true it stays true until a restart, so a later outage does not clear it); in local mode neither key is present. `engine.webVersion`/`engine.webVersionSource` (`pinned` / `auto` / `native`) appear only on `whatsapp-web.js` and name the WhatsApp Web build the gateway resolves for sessions to pin, not the build a page runs; `webVersion` is `null` until the auto-resolve first succeeds. A session whose pinned page cannot be downloaded or written starts without a pin and loads the live build: it logs `web_version_html_unavailable` when it starts and the build it runs once it is ready, while this status keeps naming the resolved build. `engine.headless` and `engine.browserArgs` come from the environment: `PUPPETEER_HEADLESS`, and `PUPPETEER_ARGS` (or the four defaults shown) with `--lang=en-US` appended unless a `--lang` flag is already present. A stored whatsapp-web.js plugin config (`puppeteer.headless`, `puppeteer.args`) takes precedence for sessions and is not reflected here.
 

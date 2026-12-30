@@ -15,11 +15,18 @@ import {
   Upload,
 } from 'lucide-react';
 import { API_BASE_URL, infraApi, type SavedConfig, type SaveConfigPayload } from '../services/api';
+import { formatFileSize } from '../utils/bulkMedia';
 import { copyToClipboard } from '../utils/clipboard';
 import { CONTAINER_OF, namesBundledContainer, sameHost } from '../utils/bundledHost';
 import { wordRequestError } from '../utils/timeoutText';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
-import { useInfraStatusQuery, useInfraConfigQuery, useEnginesQuery, useCurrentEngineQuery } from '../hooks/queries';
+import {
+  useInfraStatusQuery,
+  useInfraConfigQuery,
+  useStorageFileCountQuery,
+  useEnginesQuery,
+  useCurrentEngineQuery,
+} from '../hooks/queries';
 import { savedBuiltIn, useInfraConfigForm } from '../hooks/useInfraConfigForm';
 import { useConfigSave } from '../hooks/useConfigSave';
 import { useRestartFlow } from '../hooks/useRestartFlow';
@@ -78,11 +85,14 @@ function writtenHost(profile: string, sent: SaveConfigPayload): string | undefin
 }
 
 export function Infrastructure() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   useDocumentTitle(t('infrastructure.title'));
   const toast = useToast();
   const { data: infraStatus, isLoading: loading } = useInfraStatusQuery();
   const { data: savedConfig, isLoading: configLoading } = useInfraConfigQuery();
+  // The files are never counted on S3: that lists the whole bucket, in requests that are billed.
+  const storesLocally = infraStatus?.storage.type === 'local';
+  const { data: storedFiles } = useStorageFileCountQuery(storesLocally);
   const { data: engines = [] } = useEnginesQuery();
   const { data: currentEngineData } = useCurrentEngineQuery();
   const currentEngine = currentEngineData?.engineType ?? '';
@@ -496,6 +506,22 @@ export function Infrastructure() {
               <small>{t('infrastructure.database.postgresDesc')}</small>
             </label>
           </div>
+
+          {/* The database in use, whichever one is selected above. */}
+          {infraStatus.database.sizeBytes !== undefined && (
+            <>
+              <p className="muted-hint">
+                {t('infrastructure.database.sizeOnDisk', { size: formatFileSize(infraStatus.database.sizeBytes) })}
+              </p>
+              {infraStatus.database.reclaimableBytes !== undefined && (
+                <p className="muted-hint">
+                  {t('infrastructure.database.freeSpaceNote', {
+                    size: formatFileSize(infraStatus.database.reclaimableBytes),
+                  })}
+                </p>
+              )}
+            </>
+          )}
 
           {configForm.dbConfig.type === 'postgres' && (
             <>
@@ -1110,6 +1136,16 @@ export function Infrastructure() {
               </>
             )}
           </div>
+
+          {/* Last in the card: the count can take seconds, and nothing above it moves when it arrives. */}
+          {storesLocally && storedFiles && (
+            <p className="muted-hint">
+              {t('infrastructure.storage.storedFiles', {
+                files: storedFiles.count.toLocaleString(i18n.resolvedLanguage),
+                size: formatFileSize(storedFiles.sizeBytes),
+              })}
+            </p>
+          )}
         </section>
       </div>
 

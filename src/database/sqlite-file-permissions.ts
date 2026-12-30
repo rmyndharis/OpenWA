@@ -7,6 +7,7 @@ import { createLogger } from '../common/services/logger.service';
 import { SQLITE_READER_CLOSE_WAIT_MS } from '../common/services/shutdown-budget';
 import { ShutdownService } from '../common/services/shutdown.service';
 import { closeOffThreadReads, stopReadingAhead } from './off-thread-reads';
+import { checkpointSettled } from './sqlite-checkpoint';
 
 /** Whether `work` settles within `ms`; the timer holds no process open. */
 async function settlesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
@@ -101,10 +102,12 @@ export class SqlitePermissionsBoot implements OnApplicationBootstrap, BeforeAppl
   async beforeApplicationShutdown(): Promise<void> {
     // A reader thread in the middle of a read would hold the truncation back, and keeps the sidecars of its file. It
     // ends only once its statement has, which nothing cuts short: one still reading past the cap is left to the exit.
+    // So would a checkpoint on a worker thread, which DatabaseSpaceService leaves behind when it stops.
     const reading = new Set<DataSource>();
     await Promise.all(
       [this.mainDataSource, this.dataDataSource].map(async ds => {
-        if (ds && !(await settlesWithin(closeOffThreadReads(ds), SQLITE_READER_CLOSE_WAIT_MS))) reading.add(ds);
+        const threads = ds && Promise.all([closeOffThreadReads(ds), checkpointSettled(String(ds.options?.database))]);
+        if (threads && !(await settlesWithin(threads, SQLITE_READER_CLOSE_WAIT_MS))) reading.add(ds);
       }),
     );
     if (this.config.get<string>('database.journalMode', 'WAL') !== 'WAL') return;
@@ -119,8 +122,8 @@ export class SqlitePermissionsBoot implements OnApplicationBootstrap, BeforeAppl
       if (String(ds.options.database ?? '').trim() === ':memory:') continue;
       if (reading.has(ds)) {
         this.logger.warn(
-          `SQLite WAL checkpoint on shutdown skipped for ${label} connection: a read on a reader thread is still ` +
-            'running, and SQLite copies the WAL into the database file at its next open',
+          `SQLite WAL checkpoint on shutdown skipped for ${label} connection: a worker thread is still reading the ` +
+            'file or copying its WAL, and SQLite copies the rest into the database file at its next open',
         );
         continue;
       }

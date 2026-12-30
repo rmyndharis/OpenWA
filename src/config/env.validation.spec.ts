@@ -380,6 +380,7 @@ describe('validateEnv', () => {
     expect(() => validateEnv({ DATABASE_SSL: 'require' })).toThrow(/DATABASE_SSL/);
     expect(() => validateEnv({ DATABASE_SSL_REJECT_UNAUTHORIZED: '0' })).toThrow(/DATABASE_SSL_REJECT_UNAUTHORIZED/);
     expect(() => validateEnv({ MAIN_DATABASE_SYNCHRONIZE: 'False' })).toThrow(/MAIN_DATABASE_SYNCHRONIZE/);
+    expect(() => validateEnv({ SQLITE_COMPACT_ON_START: 'yes' })).toThrow(/SQLITE_COMPACT_ON_START/);
     // The data connection's flag: any spelling but `true` ran the SQLite migration chain instead.
     for (const typo of ['True', 'TRUE', '1', 'yes']) {
       expect(() => validateEnv({ DATABASE_SYNCHRONIZE: typo })).toThrow(/DATABASE_SYNCHRONIZE must be "true"/);

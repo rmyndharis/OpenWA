@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- SQLite: the space of deleted messages goes back to the disk while the gateway runs, once more than 64 MiB of a
+  database file is free. A file created by 0.43.0 or older only reuses it, until `SQLITE_COMPACT_ON_START=true` compacts
+  it once at the next start ([#2489](https://github.com/rmyndharis/OpenWA/issues/2489)). Thanks @teguhwin8 for the
+  request.
+- `GET /api/infra/status` reports the size of the data database (`database.sizeBytes`) and how much of it a compaction
+  would give back (`database.reclaimableBytes`). Dashboard > Infrastructure shows both, and the size of the locally
+  stored media ([#2489](https://github.com/rmyndharis/OpenWA/issues/2489)). Thanks @teguhwin8 for the request.
+
+### Fixed
+
+- SQLite: a start that builds an index over several million messages no longer fails with `SQLITE_FULL` under the shipped
+  compose file, which caps `/tmp` at 512 MB. SQLite's temporary files go to the folder of the database, unless
+  `SQLITE_TMPDIR` or `TMPDIR` is set.
+
 ## [0.43.0] - 2026-12-29
 
 ### Upgrade notes (behavior changes)
