@@ -610,7 +610,7 @@ export type StoredChatReader = (chatIds: string[]) => Promise<StoredChatPreview[
 
 export class BaileysSessionStore {
   private readonly contacts: LruMap<string, StoredContact>;
-  /** Saved names a contact no longer has, by every id of the person known at the change ({@link noteFormerName}). */
+  /** Saved names a contact no longer has, by its id and its number ({@link noteFormerName}). */
   private readonly formerNames: LruMap<string, string[]>;
   private readonly chats: LruMap<string, StoredChat>;
   private readonly lastMessages: LruMap<string, LastMessage>;
@@ -818,11 +818,15 @@ export class BaileysSessionStore {
    */
   private noteFormerName(id: string, name: string): void {
     const number = this.resolvePhone(id);
-    for (const key of new Set([...this.chatTwins(id), ...(number ? [`${number}@s.whatsapp.net`] : [])])) {
-      const former = this.formerNames.get(key) ?? [];
-      if (former.length >= FORMER_NAMES_MAX || former.includes(name.trim())) continue;
-      this.formerNames.set(key, [...former, name.trim()]);
+    for (const key of new Set([id, ...(number ? [`${number}@s.whatsapp.net`] : [])])) {
+      this.addFormerNames(key, [name.trim()]);
     }
+  }
+
+  private addFormerNames(key: string, names: string[]): void {
+    const held = this.formerNames.get(key) ?? [];
+    const all = [...new Set([...held, ...names])].slice(0, FORMER_NAMES_MAX);
+    if (all.length > held.length) this.formerNames.set(key, all);
   }
 
   /**
@@ -2677,6 +2681,11 @@ export class BaileysSessionStore {
 
   /** Map a lid key to its phone in {@link lidToPn} (confirmed) or {@link displayLidToPn} (unreported display-only). */
   private mapLid(lid: string, pn: string, isReported = true): void {
+    // A person who moves to another number takes the former names of the old one along.
+    const left = userPart(this.lidToPn.get(lid) ?? this.displayLidToPn.get(lid) ?? pn);
+    if (left !== userPart(pn)) {
+      this.addFormerNames(`${userPart(lid)}@lid`, this.formerNames.get(`${left}@s.whatsapp.net`) ?? []);
+    }
     if (!isReported) {
       if (!this.lidToPn.has(lid)) this.displayLidToPn.set(lid, pn);
       return;
@@ -3897,7 +3906,7 @@ export class BaileysSessionStore {
       return userPart(id);
     }
     if (!phone) {
-      const title = this.realName(id, this.contacts.get(id)?.title);
+      const title = this.realName(id, this.currentTitle(this.contacts.get(id)?.title, id));
       return title && isNumberText(title) ? title : '';
     }
     return (
