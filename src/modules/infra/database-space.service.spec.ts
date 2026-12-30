@@ -389,6 +389,23 @@ describe('free space of a SQLite database', () => {
     }
   });
 
+  it('does not take a log it may not look at for one that is copied already', async () => {
+    const { ds } = await withFreeSpace(80);
+    const db = sharedConnection(ds);
+    const pragma = db.pragma.bind(db);
+    const looks: string[] = [];
+    jest.spyOn(db, 'pragma').mockImplementation((source: string, options?: { simple: true }) => {
+      if (source.startsWith('wal_checkpoint')) looks.push(source);
+      // As another process that writes at that moment has SQLite answer.
+      return looks.length === 1 && source === looks[0]
+        ? [{ busy: 1, log: -1, checkpointed: -1 }]
+        : pragma(source, options);
+    });
+    expect((await giveBackFreeSpace(ds, running)).bytes).toBeGreaterThan(79 * MIB);
+    // RESTART would copy all of it, on the event loop.
+    expect(looks.slice(0, 2)).toEqual(['wal_checkpoint(NOOP)', 'wal_checkpoint(NOOP)']);
+  });
+
   it('gives something back in every turn, also where the time of one is up before its first statement', async () => {
     const { ds } = await withFreeSpace(80);
     const now = performance.now.bind(performance);

@@ -60,6 +60,8 @@ const checkpoint = (db: Handle, mode: 'NOOP' | 'RESTART'): LogState =>
  */
 const logPages = (db: Handle): number => {
   const { log, checkpointed } = checkpoint(db, 'NOOP');
+  // There is no log, or another process that writes keeps it from being looked at.
+  if (log < 0) return 0;
   return log === checkpointed && checkpoint(db, 'RESTART').busy === 0 ? 0 : log;
 };
 
