@@ -5649,7 +5649,7 @@ describe('WhatsAppWebJsAdapter message_revoke_everyone (forwards the original de
     expect(revoked.body).toBe('');
   });
 
-  it('leaves revokedId undefined when whatsapp-web.js has no `before` (original not in local store)', () => {
+  it('leaves revokedId undefined when neither the notification nor `before` names the original', () => {
     const { onMessageRevoked, client } = wireRevokeHandler();
 
     client.emit(
