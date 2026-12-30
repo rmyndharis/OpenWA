@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.1] - 2026-12-30
+
 ### Added
 
 - SQLite: the space of deleted messages goes back to the disk while the gateway runs, once more than 64 MiB of a
