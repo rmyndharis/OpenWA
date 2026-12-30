@@ -439,7 +439,7 @@ describe('MessageController - caller-supplied batch ids', () => {
   const bulk = {
     getBatchStatus: jest.fn().mockResolvedValue({ batchId: 'history', status: 'processing' }),
     createBatch: jest.fn().mockResolvedValue({ batchId: 'run/1?x', status: 'pending', messages: [{}, {}] }),
-    itemInterval: () => 60_000,
+    leastDurationMs: () => 120_000,
   };
   const messages = { getChatHistory: jest.fn().mockResolvedValue([]) };
 

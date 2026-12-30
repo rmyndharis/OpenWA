@@ -42,8 +42,9 @@ var (
 	// only sends still in flight caused it, the rest of the failure breaker's
 	// cooldown (SEND_PACING_BREAKER_COOLDOWN_MS, 15 minutes by default) after a
 	// run of send failures, the end of the window during quiet hours, the rest
-	// of the minimum gap after the session's last send, otherwise up to the
-	// next UTC day. APIError.Reason names the rule that refused.
+	// of the minimum gap after the session's last send, up to an hour once the
+	// hourly cap is used up, otherwise up to the next UTC day. APIError.Reason
+	// names the rule that refused.
 	ErrRateLimited = errors.New("openwa: rate limited")
 	// ErrNotImplemented is returned for a 501 (the active engine does not
 	// support this operation).
@@ -105,8 +106,8 @@ type APIError struct {
 	Code string
 	// Reason is the body's "reason": with Code "SEND_PACING_LIMITED", the rule
 	// that refused the send ("daily_cap", "cold_daily_cap", "breaker_open",
-	// "quiet_hours" or "min_gap"; later gateways can add rules). Empty on every
-	// other error and from a gateway that does not send it.
+	// "quiet_hours", "min_gap" or "hourly_cap"; later gateways can add rules).
+	// Empty on every other error and from a gateway that does not send it.
 	Reason string
 	// RetryAfter is how long to wait before retrying: the body's
 	// retryAfterSeconds when present, else the Retry-After header (seconds or

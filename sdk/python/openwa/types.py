@@ -417,6 +417,8 @@ class SessionConfig(TypedDict):
     Baileys only: whatsapp-web.js stores the flag but cannot reject a call, so calls keep ringing there.
     ``minGapMs`` is this session's own minimum gap between two sends, in milliseconds: 0 for none even when
     ``SEND_PACING_MIN_GAP_MS`` sets one, ``None`` when it follows ``SEND_PACING_MIN_GAP_MS``.
+    ``maxPerHour`` is its own hourly cap, the most sends in any 60 minutes: 0 for none even when
+    ``SEND_PACING_MAX_PER_HOUR`` sets one, ``None`` when it follows ``SEND_PACING_MAX_PER_HOUR``.
     """
 
     autoRejectCalls: bool
@@ -425,6 +427,7 @@ class SessionConfig(TypedDict):
     linkPreview: bool | None
     quietHours: QuietHoursSetting | Literal[False] | None
     minGapMs: int | None
+    maxPerHour: int | None
 
 
 class UpdateSessionConfigRequest(TypedDict, total=False):
@@ -436,7 +439,9 @@ class UpdateSessionConfigRequest(TypedDict, total=False):
     send-template that sets neither ``linkPreview`` nor ``customLinkPreview``; ``None`` restores the
     engine's default. ``minGapMs`` is the minimum gap between two sends of this session, in whole
     milliseconds up to 3600000: a send that comes sooner is refused with ``429 SEND_PACING_LIMITED``. 0 opts
-    out of ``SEND_PACING_MIN_GAP_MS``, ``None`` follows it again.
+    out of ``SEND_PACING_MIN_GAP_MS``, ``None`` follows it again. ``maxPerHour`` is the most sends of this
+    session in any 60 minutes, up to 10000: one more is refused the same way. 0 opts out of
+    ``SEND_PACING_MAX_PER_HOUR``, ``None`` follows it again.
     """
 
     autoRejectCalls: bool | None
@@ -445,6 +450,7 @@ class UpdateSessionConfigRequest(TypedDict, total=False):
     linkPreview: bool | None
     quietHours: QuietHoursSetting | Literal[False] | None
     minGapMs: int | None
+    maxPerHour: int | None
 
 
 class CreateSessionRequest(TypedDict):

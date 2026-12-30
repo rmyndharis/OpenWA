@@ -41,6 +41,7 @@ import {
   baileysChatJid,
   contentTypeOf,
   extractBaileysContext,
+  extractBaileysRawPoll,
   isBaileysAlbumHeader,
   isBaileysCatalogShare,
   mapBaileysMessageType,
@@ -52,6 +53,8 @@ import {
   storedKeyInChatPersisted,
   withoutFastRatchetDistribution,
 } from './baileys-message-mapper';
+import { assertPollOpen, pollOptionNotFoundError } from './message-mapper';
+import { messageSecretOf } from './baileys-secret-payload';
 import { LINK_PREVIEW_THUMBNAIL_MAX_BYTES, loadRemoteMediaBuffer } from '../../common/media/load-remote-media';
 import { filenameFromUrl } from '../../common/media/media-url';
 import {
@@ -63,6 +66,7 @@ import {
 import { hasBaileysFile } from './baileys-inbound-media';
 import { inboundMediaMaxBytes, noFileError } from './inbound-media-cap';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
@@ -440,7 +444,7 @@ export const CONNECTION_LOST_DURING_STATUS_REVOKE =
   'The WhatsApp connection was replaced or stopped while the status was being revoked, and it may or may not have ' +
   'been removed. Check your status before deleting it again.';
 
-/** The same window for a reaction to a message, an edit, a delete or a pin, which is a change to a message. */
+/** The same window for a reaction to a message, an edit, a delete, a pin or a vote, which is a change to a message. */
 export const CONNECTION_LOST_DURING_MESSAGE_CHANGE =
   'The WhatsApp connection was replaced or stopped while the change was being written, and it may or may not have ' +
   'been applied. Check the chat before repeating it.';
@@ -1411,6 +1415,52 @@ export class BaileysMessaging {
     if (sent) this.host.announceOwnChange(sent);
   }
 
+  async votePoll(chatId: string, pollMessageId: string, options: string[]): Promise<void> {
+    this.host.ensureReady();
+    const socket = this.sock();
+    const { kind } = parseWaId(chatId);
+    if (kind === 'newsletter' || kind === 'status' || kind === 'broadcast') {
+      throw new EngineNotSupportedError('votePoll(a poll outside a one-to-one chat or a group)');
+    }
+    const target = await this.requireStored(pollMessageId);
+    await this.assertStoredInChat(target, chatId, pollMessageId, socket);
+    const { normalizeMessageContent } = await this.host.loadLib();
+    const poll = extractBaileysRawPoll(normalizeBaileysContent(target.message, normalizeMessageContent));
+    // What a vote is encrypted with. A poll that came without one takes no vote.
+    const messageSecret = messageSecretOf(target.message);
+    if (!poll || messageSecret?.length !== 32) {
+      throw new BadRequestException(`Message ${pollMessageId} is not a poll that can be voted on`);
+    }
+    assertPollOpen(pollMessageId, poll.endsAt);
+    // A vote names its options by their texts, so two of one text are one choice.
+    const chosen = new Set(poll.options.filter(option => option && options.includes(option)));
+    // Sent, the empty selection would take the vote back, as an empty list asks for.
+    if (options.length > 0 && chosen.size === 0) throw pollOptionNotFoundError(pollMessageId, poll.options);
+    // The library would send them all.
+    if (poll.selectableCount > 0 && chosen.size > poll.selectableCount) {
+      throw new BadRequestException(
+        `Poll ${pollMessageId} lets a voter select ${poll.selectableCount} option(s) at most, not ${chosen.size}`,
+      );
+    }
+    const jid = await this.toDeliverableJid(chatId, socket);
+    const sent = await this.send(
+      jid,
+      {
+        pollVote: {
+          // The key has to name the chat the vote goes to. The stored one can name the broadcast list the poll came
+          // from, or the account itself (remoteJidAlt) beside a contact who goes by another id here: the library
+          // refuses such a vote, or encrypts it so that nobody can read it. Only a group names the author beside it.
+          key: { ...target.key, remoteJid: jid, participant: kind === 'group' ? target.key.participant : undefined },
+          selectedOptions: [...chosen],
+          messageSecret,
+        },
+      },
+      undefined,
+      socket,
+    );
+    if (sent) this.host.announceOwnChange(sent);
+  }
+
   async deleteMessage(chatId: string, messageId: string, forEveryone = true): Promise<{ engineChatId: string }> {
     this.host.ensureReady();
     const socket = this.sock();
@@ -1936,8 +1986,8 @@ export class BaileysMessaging {
    * reached (failureAfterSwap). The send is not moved to the new socket: a logout followed by a relink to another
    * account looks the same.
    *
-   * A reaction, edit, delete or pin returns once WhatsApp accepted it (acceptedByWhatsApp). The library hands over its echo
-   * of the change before that answer is in, so the echo is skipped and the caller announces the change.
+   * A reaction, edit, delete, pin or vote returns once WhatsApp accepted it (acceptedByWhatsApp). The library hands
+   * over its echo of the change before that answer is in, so the echo is skipped and the caller announces the change.
    *
    * `content` may be a function, for content that costs work to build (a link preview image): it is
    * called after the recipient check, and its own errors are not send refusals.
@@ -1992,7 +2042,8 @@ export class BaileysMessaging {
     // Of these changes of a channel post the library reads the answer itself (mapChannelChangeFailure).
     const channelChange =
       jid.endsWith('@newsletter') && ('edit' in message || 'delete' in message || 'react' in message);
-    const change = 'react' in message || 'delete' in message || 'edit' in message || 'pin' in message;
+    const change =
+      'react' in message || 'delete' in message || 'edit' in message || 'pin' in message || 'pollVote' in message;
     const messageId = change ? await this.host.newChangeId() : undefined;
     this.sock(sock);
     const answer = messageId && !channelChange ? listenForAnswer(sock, messageId) : undefined;

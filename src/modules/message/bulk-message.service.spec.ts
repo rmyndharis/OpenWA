@@ -503,7 +503,7 @@ describe('BulkMessageService.processBatch', () => {
   let hookManager: { execute: jest.Mock };
   let pacing: {
     handOver: jest.Mock;
-    minGapMs: jest.Mock;
+    batchDurationMs: jest.Mock;
     batchWaitMs: jest.Mock;
     assertSendAllowed: jest.Mock;
     assertOutsideQuietHours: jest.Mock;
@@ -543,7 +543,7 @@ describe('BulkMessageService.processBatch', () => {
     };
     pacing = {
       handOver: jest.fn((_: string, send: () => unknown) => send()),
-      minGapMs: jest.fn().mockReturnValue(0),
+      batchDurationMs: jest.fn(),
       batchWaitMs: jest.fn().mockReturnValue(0),
       assertSendAllowed: jest.fn().mockResolvedValue(undefined),
       assertOutsideQuietHours: jest.fn(),
@@ -1540,7 +1540,8 @@ describe('BulkMessageService.processBatch', () => {
     expect(pacing.recordSendSuccess).not.toHaveBeenCalled();
   });
 
-  // The breaker watches for just that. Nothing went out, but the admission stays held as it does for a single send.
+  // The breaker watches for just that. Nothing went out, so its place in the hour is free, but the admission stays held as
+  // it does for a single send.
   it('a chat WhatsApp refused feeds the breaker and keeps its admission', async () => {
     const release = jest.fn();
     pacing.assertSendAllowed.mockResolvedValueOnce(release);
@@ -1550,7 +1551,7 @@ describe('BulkMessageService.processBatch', () => {
     await runProcessBatch();
 
     expect(pacing.recordSendFailure).toHaveBeenCalledWith('s1');
-    expect(release.mock.calls).toEqual([[true]]);
+    expect(release.mock.calls).toEqual([[true], []]);
   });
 
   it('a pacing 429 fails the item WITHOUT a message:failed hook or a breaker increment (policy, not delivery)', async () => {
@@ -2352,26 +2353,29 @@ describe('BulkMessageService.processBatch', () => {
     );
   });
 
-  describe('when the session has a minimum gap', () => {
-    const minGapRefusal = () =>
-      new HttpException({ statusCode: 429, code: SEND_PACING_LIMITED, reason: 'min_gap', retryAfterSeconds: 1 }, 429);
+  describe('when the session has a minimum gap or an hourly cap', () => {
+    const refusal = (reason: string) =>
+      new HttpException({ statusCode: 429, code: SEND_PACING_LIMITED, reason, retryAfterSeconds: 1 }, 429);
 
-    it('waits for it instead of failing the item, also when another send takes the gap first', async () => {
-      const batch = makeBatch(2);
-      batch.options = { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: true };
-      repo.findOne.mockResolvedValue(batch);
-      pacing.batchWaitMs.mockReturnValueOnce(40).mockReturnValueOnce(0).mockReturnValueOnce(40);
-      pacing.assertSendAllowed.mockRejectedValueOnce(minGapRefusal());
-      const startedAt = Date.now();
+    it.each(['min_gap', 'hourly_cap'])(
+      'waits instead of failing the item when another send takes its turn (%s)',
+      async reason => {
+        const batch = makeBatch(2);
+        batch.options = { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: true };
+        repo.findOne.mockResolvedValue(batch);
+        pacing.batchWaitMs.mockReturnValueOnce(40).mockReturnValueOnce(0).mockReturnValueOnce(40);
+        pacing.assertSendAllowed.mockRejectedValueOnce(refusal(reason));
+        const startedAt = Date.now();
 
-      await runProcessBatch();
+        await runProcessBatch();
 
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(75);
-      expect(engine.sendTextMessage).toHaveBeenCalledTimes(2);
-      expect(batch.progress).toMatchObject({ sent: 2, failed: 0 });
-      // Through the governor, so the gap counts from each item's hand-over.
-      expect(pacing.handOver.mock.calls).toEqual(Array(2).fill(['s1', expect.any(Function), 'batch']));
-    });
+        expect(Date.now() - startedAt).toBeGreaterThanOrEqual(75);
+        expect(engine.sendTextMessage).toHaveBeenCalledTimes(2);
+        expect(batch.progress).toMatchObject({ sent: 2, failed: 0 });
+        // Through the governor, so the gap counts from each item's hand-over.
+        expect(pacing.handOver.mock.calls).toEqual(Array(2).fill(['s1', expect.any(Function), 'batch']));
+      },
+    );
 
     it.each([
       ['a cancel', () => service.cancelBatch('s1', 'bx')],
@@ -2403,12 +2407,16 @@ describe('BulkMessageService.processBatch', () => {
       expect(engine.sendTextMessage).toHaveBeenCalledTimes(1);
     });
 
-    it('puts its items the longer of the delay and the gap apart', () => {
-      const batch = makeBatch(1);
+    it('is estimated with its own delay, three seconds unless it sets one', () => {
+      pacing.batchDurationMs.mockReturnValue(120_000);
+      const batch = makeBatch(5);
       batch.options = { delayBetweenMessages: 5_000, randomizeDelay: false, stopOnError: false };
-      expect(service.itemInterval(batch)).toBe(5_000);
-      pacing.minGapMs.mockReturnValue(60_000);
-      expect(service.itemInterval(batch)).toBe(60_000);
+      expect(service.leastDurationMs(batch)).toBe(120_000);
+      service.leastDurationMs({ ...batch, options: { ...batch.options, delayBetweenMessages: 0 } });
+      expect(pacing.batchDurationMs.mock.calls).toEqual([
+        ['s1', 5, 5_000],
+        ['s1', 5, 3_000],
+      ]);
     });
   });
 

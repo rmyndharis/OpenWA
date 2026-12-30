@@ -5,6 +5,7 @@ import type { InboundTicket, IncomingMessage, MessageMediaFile } from '../interf
 import {
   baileysChatJid,
   contentTypeOf,
+  countedMessageKind,
   hasNoContentOfItsOwn,
   isDroppedStatus,
   isNoiseOnly,
@@ -50,6 +51,10 @@ export type { GroupMember, StoredChange, BaileysEventsHost };
 
 /** Wire value of `proto.WebMessageInfo.StubType.CIPHERTEXT`, set when part of a stanza failed to decrypt. */
 const CIPHERTEXT_STUB_TYPE = 2 as BaileysLib.proto.WebMessageInfo.StubType;
+
+/** Wire values of `proto.WebMessageInfo.Status`: mapBaileysStatus answers `read` for both. */
+const READ_STATUS = 4;
+const PLAYED_STATUS = 5;
 
 /**
  * Inbound event handling extracted from BaileysAdapter: socket event orchestration
@@ -208,7 +213,18 @@ export class BaileysEvents {
     return this.changes.restoreStoredChange(messageId, change);
   }
 
-  handleMessagesUpsert(event: { messages: WAMessage[]; type: string }): void {
+  handleMessagesUpsert(event: { messages: WAMessage[]; type: string; requestId?: string }): void {
+    const lib = this.host.getLoadedLib?.();
+    // One with a request is what the phone handed over for a message that came without its content.
+    this.host.placeInbound?.(
+      event.messages.flatMap(message => {
+        if (!message.key?.remoteJid) return [];
+        const counts = !lib || countedMessageKind(message, lib) === 'content';
+        // Of a read in the same flush, the event buffer leaves the status on the message alone.
+        return [{ message, counts, isRead: mapBaileysStatus(message.status) === 'read' }];
+      }),
+      !!event.requestId,
+    );
     for (const rawMsg of event.messages) {
       if (!rawMsg.message || !rawMsg.key?.remoteJid) {
         continue; // protocol/empty messages carry no neutral content
@@ -356,6 +372,7 @@ export class BaileysEvents {
 
   handleMessagesUpdate(updates: BaileysMessageUpdate[]): void {
     const isSelf = selfMatcherFor(this.host);
+    const read = new Map<string, Array<{ id: string; isPlayed?: boolean }>>();
     for (const u of updates) {
       const status = mapBaileysStatus(u.update?.status);
       // An ack is a receipt somebody else gave for a message the account sent. Baileys raises the same update for one of
@@ -384,11 +401,23 @@ export class BaileysEvents {
           });
         } else announce();
       }
+      // A message the chat received, read on another device of the account. A status viewed there names its author's chat
+      // too, with the device as the participant.
+      const isPlayed = u.update?.status === PLAYED_STATUS;
+      if (
+        chat &&
+        u.key?.id &&
+        (isPlayed || u.update?.status === READ_STATUS) &&
+        ((u.key.fromMe === false && !u.key.participant) || chatKind(chat) === 'channel')
+      ) {
+        read.set(chat, [...(read.get(chat) ?? []), { id: u.key.id, isPlayed }]);
+      }
       // The library keeps a channel post's server id for this socket only, and a delete needs it.
       const serverId = u.update?.key?.server_id;
       if (serverId && u.key?.id) this.keepServerId(u.key.id, serverId);
       this.pollEvents.handleUpdateEventResponses(u.key, u.update?.eventResponses);
     }
+    for (const [chat, ids] of read) this.host.readElsewhere?.(chat, ids);
   }
 
   /**
@@ -412,6 +441,16 @@ export class BaileysEvents {
       };
     }>,
   ): void {
+    // A group's receipts are raised here alone, with that of another device of the account for a message it read there.
+    const isSelf = selfMatcherFor(this.host);
+    const read = new Map<string, Array<{ id: string }>>();
+    for (const { key, receipt } of Array.isArray(updates) ? updates : []) {
+      if (!key?.id || key.fromMe !== false || chatKind(key.remoteJid ?? '') !== 'group') continue;
+      if (receipt?.readTimestamp && isSelf(receipt.userJid)) {
+        read.set(key.remoteJid!, [...(read.get(key.remoteJid!) ?? []), { id: key.id }]);
+      }
+    }
+    for (const [chat, ids] of read) this.host.readElsewhere?.(chat, ids);
     this.groupPresence.handleMessageReceiptUpdate(updates);
   }
 

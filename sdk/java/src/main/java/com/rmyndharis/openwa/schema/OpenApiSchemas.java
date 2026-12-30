@@ -886,7 +886,8 @@ public final class OpenApiSchemas {
         Double reconnectBaseDelay,
         Boolean linkPreview,
         Object quietHours,
-        Long minGapMs
+        Long minGapMs,
+        Long maxPerHour
     ) {}
 
     public record SessionGroupSummaryDto(
@@ -1043,7 +1044,8 @@ public final class OpenApiSchemas {
         Long reconnectBaseDelay,
         Boolean linkPreview,
         Object quietHours,
-        Long minGapMs
+        Long minGapMs,
+        Long maxPerHour
     ) {}
 
     public record UpdateSessionProxyDto(

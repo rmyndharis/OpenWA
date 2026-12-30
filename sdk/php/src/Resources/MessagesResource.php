@@ -228,7 +228,7 @@ class MessagesResource
     }
 
     /**
-     * Cast a vote on a poll. Not supported on the Baileys engine (501).
+     * Cast a vote on a poll. On Baileys, 501 for a poll in a channel, and up to OpenWA 0.42.1 for every poll.
      *
      * @param array<string,mixed> $body chatId, pollMessageId and options (option TEXTS; [] clears).
      * @return array<string,mixed>

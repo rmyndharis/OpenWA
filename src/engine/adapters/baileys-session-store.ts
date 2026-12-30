@@ -7,9 +7,10 @@ import {
   type ChatStateField,
   type ChatStateStore,
   type ChatStateValue,
+  type UnreadCount,
 } from './baileys-chat-state-store.service';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
-import { baileysChatJid, baileysMessageText, droppedMessageTime } from './baileys-message-mapper';
+import { baileysChatJid, baileysMessageText, droppedMessageTime, syncActionOf } from './baileys-message-mapper';
 import { toUnixSeconds, type BaileysTimestamp } from './baileys-history';
 import type { StoredChatPreview } from './baileys-stored-chat-previews.service';
 
@@ -387,16 +388,6 @@ function laterDate(held: ChatDeletionDate | undefined, next: ChatDeletionDate): 
 }
 
 /**
- * The app-state action that set a field of a chat update, as the patched library records it under a registered symbol
- * per field (scripts/patch-baileys-sync-actions.js): when it was made (epoch ms) and the value it set.
- */
-function syncActionOf(record: Partial<Chat>, field: string): { at?: unknown; value?: unknown } | undefined {
-  return (record as Record<symbol, { at?: unknown; value?: unknown } | undefined>)[
-    Symbol.for(`openwa.sync-action.${field}`)
-  ];
-}
-
-/**
  * When an app-state action made a field of the update (epoch ms), if the field still holds what the action set. The event
  * buffer merges the updates of one chat, and a later update that is no action replaces the value of a field and leaves
  * the stamp of the action that set it before: the field is then the message's own, the count it brings for one.
@@ -473,9 +464,10 @@ function mergeContactTwins(a: ContactTwin, b: ContactTwin): ContactTwin {
  * chats. It is seeded once, before its first socket opens, with the newest message the gateway stored
  * for each chat ({@link seedStoredPreviews}), which lists every chat with a stored message and gives a
  * group, otherwise known only from the names hydrateNames re-fetches on every open, its time and
- * preview. A chat with a persisted mute, archive or pin (ChatStateStore) is listed from that row, and
- * a chat with neither comes back with its next message, since Baileys emits `chats.update` for every
- * real message. Contacts are rebuilt from the address-book snapshot instead.
+ * preview, and with what each chat held unread ({@link seedUnread}). A chat with a persisted mute, archive
+ * or pin (ChatStateStore) is listed from that row, and a chat with none of these comes back with its next
+ * message, since Baileys emits `chats.update` for every real message. Contacts are rebuilt from the
+ * address-book snapshot instead.
  *
  * Every map is LRU-bounded (`BAILEYS_SESSION_STORE_MAX_ENTRIES`, default 5000 per map, 0 = unbounded)
  * because contacts/chats/lastMessages/lidToPn all grow from peer-controlled traffic — without a cap a
@@ -490,12 +482,94 @@ function mergeContactTwins(a: ContactTwin, b: ContactTwin): ContactTwin {
  * the raw and neutral JID (two entries per chat), so its cap is doubled to cover the same number of
  * chats.
  */
+/** Where a message stands among those of its chat: by the second WhatsApp dates it, then by the order they came in. */
+interface Position {
+  at: number;
+  order: number;
+}
+
+/**
+ * What a chat holds unread under one spelling of it: messages by their ids, and a number of others `kept` whose ids are
+ * not known, from before this process, told by a history chunk or let go since ({@link Place}). `keptTo` dates the newest
+ * of those as far as it is known (epoch seconds), and a message as old as `chunkTo` is one of those the chunk counted.
+ * `marked` is where a mark set by hand stands among the messages, if the chat has one: the count of the chat takes its
+ * place in the listing for as long as one of those that came after it is unread. `madeAt` is the time of the action that
+ * set it (epoch ms), if that is known, which a deletion is held against. `deleted` is the end of the range of a
+ * deletion that did not remove the chat, or of a clear, and the messages it named: what it covered is gone.
+ */
+interface Tally {
+  unread: Map<string, Position>;
+  kept: number;
+  keptTo: number;
+  chunkTo?: number;
+  marked?: Position & { madeAt?: number };
+  deleted?: { to: number; named?: ReadonlySet<string> };
+}
+
+/**
+ * What is known of a message received: the record it was counted on and where it stands, or that it was read before it
+ * came. One a chat update named, as the last of its flush, comes after the others (`isNamed`).
+ */
+interface Place {
+  chat?: string;
+  position?: Position;
+  isNamed?: boolean;
+  isRead?: boolean;
+}
+
+/** A message of a flush: whether it is one the chat has to read, and whether it was read in the flush it came in. */
+export interface FlushedMessage {
+  message: WAMessage;
+  counts: boolean;
+  isRead: boolean;
+}
+
 /**
  * A chat record as this store keeps it. `markCovered` says the record carried an unread mark set by hand when a
  * message's count replaced it: Baileys reports the mark as a negative count and a new message as a positive one, on
  * the same field, while the account still holds the mark.
  */
 type StoredChat = Chat & { markCovered?: boolean };
+
+const unreadIn = ({ unread, kept }: Tally): number => unread.size + kept;
+
+const isAfter = (a: Position, b: Position): boolean => a.at > b.at || (a.at === b.at && a.order > b.order);
+const newestOf = (positions: Position[]): Position => positions.reduce((a, b) => (isAfter(b, a) ? b : a));
+
+const nowInSeconds = (): number => Math.floor(Date.now() / 1000);
+
+/** Take the messages up to a position off a tally, or all of them. */
+const readIn = (tally: Tally, upTo: Position = { at: Infinity, order: 0 }): void => {
+  for (const [id, position] of tally.unread) if (!isAfter(position, upTo)) tally.unread.delete(id);
+  if (tally.keptTo <= upTo.at) tally.kept = 0;
+};
+
+/** Whether something is unread that came after the mark set by hand. */
+const isCovered = ({ unread, kept, keptTo, marked }: Tally): boolean =>
+  !!marked &&
+  ((kept > 0 && isAfter({ at: keptTo, order: 0 }, marked)) ||
+    [...unread.values()].some(position => isAfter(position, marked)));
+
+/** Whether a message went with a deletion. One of its last second did when the deletion names it, or none. */
+const isGone = ({ to, named }: NonNullable<Tally['deleted']>, messageId: string, at: number): boolean =>
+  at < to || (at === to && !named) || !!named?.has(messageId);
+
+/** What a record shows of a tally: the count, or -1 for a mark that nothing unread came after. */
+const countOf = (tally: Tally): Pick<StoredChat, 'unreadCount' | 'markCovered'> => {
+  const markCovered = isCovered(tally);
+  return { unreadCount: tally.marked && !markCovered ? -1 : unreadIn(tally), markCovered };
+};
+
+/** Another device read messages of the chat, and took a mark back with the last of those that came after it. */
+const readAway =
+  (read: (tally: Tally) => void) =>
+  (tally: Tally): void => {
+    const wasCovered = isCovered(tally);
+    read(tally);
+    if (wasCovered && !isCovered(tally)) tally.marked = undefined;
+  };
+
+const isMarkedRecord = (chat: StoredChat): boolean => (chat.unreadCount ?? 0) < 0 || chat.markCovered === true;
 
 /**
  * The part of a chat's persisted state a `chat.update` reports, with the state fields some write has carried: a history
@@ -523,9 +597,9 @@ export class BaileysSessionStore {
   private readonly lastMessages: LruMap<string, LastMessage>;
   /**
    * The newest stored message of each chat, under the same keys as {@link lastMessages}, seeded once
-   * per engine ({@link seedStoredPreviews}). Read by the listing and kept current by edits and deletes,
-   * never read by a chat write or a receipt: those key to a message this process saw, else to the
-   * stored lookup, which spells a lid-migrated chat by its lid (#1891, #1901).
+   * per engine ({@link seedStoredPreviews}). Read by the listing and by {@link newestInboundId}, and kept
+   * current by edits and deletes, never read by a chat write or a receipt: those key to a message this
+   * process saw, else to the stored lookup, which spells a lid-migrated chat by its lid (#1891, #1901).
    */
   private readonly storedPreviews: LruMap<string, LastMessage>;
   /**
@@ -544,6 +618,12 @@ export class BaileysSessionStore {
    */
   private readonly lastShown: LruMap<string, ShownMessage>;
   private messageOrder = 0;
+  /** By the keys of {@link chats}. A message can come before the chat update that lists its chat, and waits here for it. */
+  private readonly tallies: LruMap<string, Tally>;
+  /** What is known of the messages received lately, by id. Bounded also where the maps of chats are not. */
+  private readonly places: LruMap<string, Place>;
+  private arrivals = 0;
+  private isUnreadClosed = false;
   private readonly lidToPn: LruMap<string, string>;
   /** Display-only lid->pn pairs learned from unconfirmed sources; excluded from chat state routing and twins. */
   private readonly displayLidToPn: LruMap<string, string>;
@@ -619,8 +699,8 @@ export class BaileysSessionStore {
    * @param lidStore       optional persisted, cross-session lid->phone table that backs resolution beyond
    *                       this session's in-memory map (survives restarts, shared across sessions).
    * @param sessionId      recorded on rows this session writes to the persisted tables (a lid row's owner).
-   * @param chatStateStore optional persisted per-session mute/archive/pin, so those chat fields survive a
-   *                       reconnect Baileys cannot resync (it only re-emits mutations newer than the
+   * @param chatStateStore optional persisted per-session mute/archive/pin and unread count, so those chat fields
+   *                       survive a reconnect Baileys cannot resync (it only re-emits mutations newer than the
    *                       persisted app-state version, never an already-applied one).
    * @param onChatUpdate   told a chat's mute and archive state once a live change of either is written.
    * @param readStored     optional read of the newest message the gateway stored of each chat asked for: what a chat the
@@ -644,6 +724,10 @@ export class BaileysSessionStore {
     // to observe. The pinned population is bounded by the account's own contact list.
     this.contacts = new LruMap(maxEntries, contact => Boolean(contact.name));
     this.chats = new LruMap(maxEntries);
+    this.tallies = new LruMap(maxEntries);
+    this.places = new LruMap(maxEntries || SESSION_STORE_MAP_CAP_DEFAULT, undefined, (id, place) =>
+      this.letGo(id, place),
+    );
     this.lastMessages = new LruMap(maxEntries);
     this.storedPreviews = new LruMap(maxEntries);
     this.lastInbound = new LruMap(maxEntries);
@@ -743,6 +827,50 @@ export class BaileysSessionStore {
         ...(beneath ? { beneath } : {}),
       });
     }
+  }
+
+  /**
+   * Take up what each chat held unread when the last engine stopped, on a record under the spelling it was counted
+   * under, where the next message, read or mark finds it as it would have without the restart. Called once, after
+   * {@link seedStoredPreviews}. The chat with the newest stored message last, so a cap evicts the oldest.
+   */
+  seedUnread(counts: UnreadCount[]): void {
+    const dated = counts.map(count => ({
+      ...count,
+      at: this.newestAcrossTwins(this.storedPreviews, count.chatId)?.timestamp ?? 0,
+    }));
+    for (const { chatId: id, unreadCount: value, at } of dated.sort((a, b) => a.at - b.at)) {
+      const kept = value < 0 ? Math.floor(-value / 2) : value;
+      const markCovered = value < 0 && value % 2 === 0;
+      const tally: Tally = { unread: new Map(), kept, keptTo: at || nowInSeconds() };
+      if (value < 0) tally.marked = { at: markCovered ? 0 : kept ? tally.keptTo : at, order: 0 };
+      this.tallies.set(id, tally);
+      this.chats.set(id, { id, ...countOf(tally) });
+    }
+  }
+
+  /**
+   * Hand what the chat's record holds unread to the persisted store, which writes it with the others a few seconds from
+   * now. Not once the account was unlinked: the rows then written would be the next one's.
+   */
+  private noteUnread(key: string): void {
+    if (this.sessionId && !this.accountClears?.() && !this.isUnreadClosed) {
+      this.chatStateStore?.rememberUnread?.(this.sessionId, key, this.unreadOf(key));
+    }
+  }
+
+  /** The session stopped, and another node may count by now: note nothing more, as for a read that ends only then. */
+  closeUnread(): void {
+    this.isUnreadClosed = true;
+  }
+
+  /** What a key holds unread as one number, the way the persisted store keeps it ({@link ChatState.unreadCount}). */
+  private unreadOf(key: string): number {
+    const chat = this.chats.get(key);
+    const tally = this.tallies.get(key);
+    const count = tally && chat ? unreadIn(tally) : Math.max(chat?.unreadCount ?? 0, 0);
+    if (!chat || !isMarkedRecord(chat)) return count;
+    return chat.markCovered ? -2 * count : -2 * count - 1;
   }
 
   /** Keep a message of the chat that shows something, when it is the newest the session knows of them. */
@@ -854,15 +982,9 @@ export class BaileysSessionStore {
       }
       const existing: StoredChat = this.chats.get(key) ?? { id: key };
       const applied = this.withoutReadEcho(dated, existing);
-      // A count that replaces a mark set by hand leaves the mark on the account: the record remembers it, so the
-      // read that covers the message undoes the mark as well. Any other count the update carries (a read or a mark
-      // synced from the phone, or the `undefined` Baileys writes where a sync cancelled a mark) says how the chat
-      // stands now. Only a count the update carries itself is one: a chat decoded from a history sync answers
-      // `null` from its prototype when the wire held none, and the merge below copies own keys alone.
-      const markCovered = Object.hasOwn(applied, 'unreadCount')
-        ? (applied.unreadCount ?? 0) > 0 && ((existing.unreadCount ?? 0) < 0 || existing.markCovered === true)
-        : existing.markCovered;
-      this.chats.set(key, { ...existing, ...applied, id: key, ...(markCovered === undefined ? {} : { markCovered }) });
+      const unread = this.unreadAfter(existing, applied, history);
+      this.chats.set(key, { ...existing, ...applied, id: key, ...unread });
+      if (Object.hasOwn(unread, 'unreadCount')) this.noteUnread(key);
       // A change made after the link, which the event buffer merged into the chat of a history chunk, is a change and
       // not the state the chunk tells. The chunk tells the other fields first, so the change is reported over the
       // chat's whole state, and the fields it changed are then found told.
@@ -881,6 +1003,186 @@ export class BaileysSessionStore {
       }
       this.applyChatTimer(r.id, applied, history, lidIndex);
     }
+  }
+
+  /**
+   * What an update leaves of the chat's unread count and of a mark set by hand beneath it. The session counts the messages
+   * itself as they come ({@link placeInbound}), so the count Baileys tells with a message says nothing more: it takes in
+   * what is none to read and a message delivered again on another socket, and takes one off for each receipt of the same
+   * message. That of a history chunk stands for the messages up to the chunk's newest. The account's own action, a mark
+   * set by hand or its undo, can come in one update with a message: what was received since it was made stays. A mark
+   * leaves the count as it is, and is remembered for the read that undoes it. The `undefined` Baileys writes where a sync
+   * cancelled a mark is a count of zero; a chat decoded from a history sync answers `null` from its prototype when the
+   * wire held none, so only one the update carries itself is one.
+   */
+  private unreadAfter(
+    existing: StoredChat,
+    update: Partial<Chat>,
+    history: boolean,
+  ): Pick<StoredChat, 'unreadCount' | 'markCovered'> {
+    const isTold = Object.hasOwn(update, 'unreadCount');
+    const action = syncActionOf(update, 'unreadCount');
+    const actedAt = typeof action?.at === 'number' && action.at > 0 ? action.at : undefined;
+    if (!isTold && actedAt === undefined) return {};
+    const id = existing.id!;
+    const count = update.unreadCount ?? 0;
+    const tally = this.tallyOf(id, existing);
+    const newest = Math.max(
+      this.toUnixSeconds(update.messages?.[0]?.message?.messageTimestamp),
+      this.toUnixSeconds(update.conversationTimestamp),
+    );
+    // Statuses are viewed one by one and expire unread, so their chat keeps the count of the last flush.
+    if (count > 0 && !history && chatKind(id) === 'status') {
+      Object.assign(tally, { unread: new Map(), kept: count, keptTo: newest });
+      return countOf(tally);
+    }
+    if (actedAt !== undefined) {
+      if (Number(action!.value ?? 0) >= 0) this.undoMark(id, tally, actedAt);
+      // One this gateway set is dated by its own clock, which can be ahead of WhatsApp's: it stays where it was listed.
+      else if (this.writingOwn(id, 'unreadCount', actedAt)) tally.marked ??= this.markOver(id, tally);
+      else tally.marked = { at: Math.floor(actedAt / 1000), order: ++this.arrivals };
+      if (tally.marked) tally.marked.madeAt = actedAt;
+    }
+    const isActionAlone = actedAt !== undefined && (!isTold || Number(action!.value ?? 0) === count);
+    if (isActionAlone) return countOf(tally);
+    if (count < 0) {
+      tally.marked = this.markOver(id, tally);
+    } else if (history) {
+      // A chunk says nothing of a mark, which is the app state's: that tells of its undo by itself.
+      this.takeChunk(tally, count, newest || undefined);
+    } else if (!count) {
+      tally.marked = undefined;
+      readIn(tally);
+    } else {
+      // It names the last message of its flush, which it may not have counted. The others come by themselves.
+      const last = update.messages?.[0]?.message;
+      if (last?.key?.id && !last.messageStubType && !this.places.has(last.key.id)) {
+        this.countOne(id, last as WAMessage, true);
+      }
+    }
+    return countOf(tally);
+  }
+
+  /** Where a mark stands that is newer than all the chat holds. */
+  private markOver(id: string, { unread, keptTo }: Tally): Position {
+    const newest = [...unread.values()].reduce((at, position) => Math.max(at, position.at), keptTo);
+    return { at: Math.max(newest, this.lastInbound.get(id)?.timestamp ?? 0), order: ++this.arrivals };
+  }
+
+  /**
+   * An app-state action took back the mark of a chat, which it has under every spelling of it. The account read the chat
+   * with it, up to the second before it: of a message of its own second it is not known which came first, and the receipt
+   * of that read names those it covered. A write of this gateway reads nothing here, as the read that made it did.
+   */
+  private undoMark(id: string, tally: Tally, actedAt: number): void {
+    const upTo = { at: Math.floor(actedAt / 1000) - 1, order: Infinity };
+    const read = (each: Tally): void => {
+      each.marked = undefined;
+      if (!this.writingOwn(id, 'unreadCount', actedAt)) readIn(each, upTo);
+    };
+    read(tally);
+    for (const twin of new Set(this.ownTwins(id))) if (twin !== id) this.recount(twin, read);
+  }
+
+  /** Count a message the chat received under a key, unless it was counted before. Answers where it stands. */
+  private countOne(key: string, { key: sent, messageTimestamp }: WAMessage, isNamed = false): Position | undefined {
+    if (sent.fromMe || !sent.id) return undefined;
+    const tally = this.tallyOf(key);
+    const counted = this.positionOf(key, sent.id, false);
+    if (counted && !(this.places.get(sent.id)?.isNamed && tally.unread.has(sent.id))) return counted;
+    const position = { at: this.toUnixSeconds(messageTimestamp), order: ++this.arrivals };
+    if (tally.deleted && isGone(tally.deleted, sent.id, position.at)) return undefined;
+    if (!counted && tally.kept && position.at <= (tally.chunkTo ?? -1)) tally.kept--;
+    tally.unread.set(sent.id, position);
+    this.places.set(sent.id, { chat: key, position, isNamed });
+    return position;
+  }
+
+  /**
+   * A history chunk tells how many messages are unread up to its newest: the last of those known by id, and others that
+   * came before them. It says nothing of what is newer, nor, where it tells no time, that any of those known was read. The
+   * messages whose ids are not known can be newer too, as after a restart in the middle of a sync, and can be those it
+   * counts: the higher of both counts stays.
+   */
+  private takeChunk(tally: Tally, count: number, newest: number | undefined): void {
+    if (newest !== undefined && newest <= (tally.deleted?.to ?? -1)) return;
+    const known = [...tally.unread]
+      .filter(([, { at }]) => newest === undefined || at <= newest)
+      .sort(([, a], [, b]) => (isAfter(a, b) ? 1 : -1));
+    const others = Math.max(count - known.length, 0);
+    if (newest !== undefined) {
+      for (const [id] of known.slice(0, Math.max(known.length - count, 0))) tally.unread.delete(id);
+    }
+    if (tally.kept && (newest === undefined || tally.keptTo > newest)) {
+      tally.kept = Math.max(tally.kept, others);
+      return;
+    }
+    const keptTo = known.length ? known[0][1].at : (newest ?? nowInSeconds());
+    Object.assign(tally, { kept: others, keptTo, chunkTo: newest });
+  }
+
+  private tallyOf(key: string, chat = this.chats.get(key)): Tally {
+    const held = this.tallies.get(key);
+    if (held) return held;
+    const kept = Math.max(chat?.unreadCount ?? 0, 0);
+    const newest = Math.max(...[this.storedPreviews, this.lastInbound].map(map => map.get(key)?.timestamp ?? 0));
+    const tally: Tally = { unread: new Map(), kept, keptTo: kept && (newest || nowInSeconds()) };
+    if (chat && isMarkedRecord(chat)) tally.marked = { at: chat.markCovered ? 0 : newest, order: 0 };
+    this.tallies.set(key, tally);
+    return tally;
+  }
+
+  /** Change what a chat holds unread under a key, and show it on its record, if there is one. */
+  private recount(key: string, change: (tally: Tally) => void): void {
+    const chat = this.chats.get(key);
+    if (!chat && !this.tallies.has(key)) return;
+    const tally = this.tallyOf(key, chat);
+    const before = this.unreadOf(key);
+    change(tally);
+    if (!chat) return;
+    this.chats.set(key, { ...chat, ...countOf(tally) });
+    if (this.unreadOf(key) !== before) this.noteUnread(key);
+  }
+
+  /** The place of an unread message is needed for a newer one: it stays counted, as one whose id is not known. */
+  private letGo(messageId: string, { chat, position }: Place): void {
+    const tally = chat && position ? this.tallies.get(chat) : undefined;
+    if (!tally?.unread.delete(messageId)) return;
+    tally.keptTo = tally.kept ? Math.max(tally.keptTo, position!.at) : position!.at;
+    tally.kept++;
+  }
+
+  /**
+   * Count the messages of one flush that their chats have to read, each once however often it is delivered. One that a
+   * receipt of the same flush, or an earlier one, says was read leaves none before it unread. A message the phone
+   * `handedOver` for one that came without its content brings no chat update of its own, and neither does one whose chat
+   * update the event buffer dropped with a deletion made before it.
+   */
+  placeInbound(messages: FlushedMessage[], handedOver: boolean): void {
+    const read: Array<[string, Position]> = [];
+    for (const { message, counts, isRead } of messages) {
+      const { key: sent, messageTimestamp } = message;
+      const key = this.toEngineJid(baileysChatJid(sent.remoteJid ?? '', sent.participant, false));
+      if (!sent.id || !key || sent.fromMe || chatKind(key) === 'status') continue;
+      const known = this.places.get(sent.id);
+      if (!counts) {
+        if (!known) this.places.set(sent.id, { isRead });
+        continue;
+      }
+      let position = this.positionOf(key, sent.id, false);
+      if (!position || known?.isNamed) {
+        const isDeleted = !this.chats.has(key) && !!this.deletionMark(this.markKeys(key));
+        // It can belong to the chat that was deleted.
+        if (this.stillDeleted(key, this.toUnixSeconds(messageTimestamp), undefined, sent.id)) continue;
+        if (handedOver || isDeleted) {
+          this.upsertChats([{ id: key, conversationTimestamp: messageTimestamp, messages: [{ message }] }]);
+        }
+        this.tallyOf(key);
+        this.recount(key, () => (position = this.countOne(key, message)));
+      }
+      if (position && (isRead || known?.isRead)) read.push([key, position]);
+    }
+    for (const [key, position] of read) this.readRecords(key, position, true);
   }
 
   /**
@@ -1052,6 +1354,7 @@ export class BaileysSessionStore {
       if (date && used) {
         if (used === 'message') this.keepFloorOfUnapplied(id, date, stored, lidIndex);
         this.resetStatesBefore(id, date.at, lidIndex, quiet || this.madeBeforeLink(date.at, id, 'deletion'));
+        this.readDeleted(id, date, lidIndex);
         return false;
       }
       if (date) dated.set(id, date);
@@ -1092,9 +1395,11 @@ export class BaileysSessionStore {
     }
     for (const key of keys) {
       this.chats.delete(key);
+      this.tallies.delete(key);
       this.lastMessages.delete(key);
       this.storedPreviews.delete(key);
       this.lastInbound.delete(key);
+      this.noteUnread(key);
     }
     // The messages the table stores of these chats are weighed once they are read ({@link weighStored}), against what is
     // left of them in memory now.
@@ -1184,6 +1489,8 @@ export class BaileysSessionStore {
         },
         report,
       );
+      // With the deletion, not seconds later: a process that ends meanwhile must not leave the count to the next chat.
+      void this.chatStateStore.flushUnread?.(this.sessionId);
     }
   }
 
@@ -1287,6 +1594,10 @@ export class BaileysSessionStore {
       return;
     }
     if (!CHAT_ACTIONS.has(type)) return;
+    // The route that clears a chat here reads what it cleared itself.
+    if (type === 'clearChat' && at && !action.initial && !this.writingOwn(id, 'clear', at)) {
+      this.dropUnread(id, { to: Math.floor(at / 1000) - 1 });
+    }
     const key = this.stateKey(id);
     if (STATE_ACTIONS.has(type)) this.stateActed.set(key, true);
     // The echo of a write of this gateway is no change the account made of the chat, and nor is a reset: the chat a
@@ -1727,36 +2038,40 @@ export class BaileysSessionStore {
 
   /**
    * The event buffer takes an update that follows a chat's deletion in one flush for the chat's re-creation, and drops
-   * the deletion, whose date this store still holds ({@link noteSyncAction}); it does so for an update of the very id the
-   * deletion names, and keeps the deletion for any other spelling of the chat, whose own event then dates it. A deletion
-   * {@link removeChats} dropped, of a chat the session held nothing of, waits under any spelling for the state of the
-   * chat a later flush brings, the latest of the spellings' deletions dating it. An update that only app-state actions
-   * made, none of them setting a state after the deletion was made ({@link newestAction}), re-creates nothing: the
-   * deletion is applied, as though its `chats.delete` had come. A deletion reported as a change is applied by the first
-   * such update, and its date stays for its own event, which the buffer can still send after an update it released ahead
-   * of its window and which applies it once more, to the mark that update left; a waiting one is dropped once the
-   * session holds something of the chat, which then is no longer the one it deleted. An update made of the echoes of the
-   * gateway's own writes alone applies it as well.
+   * the deletion, whose date this store still holds ({@link noteSyncAction}); it does so for an update of the very id
+   * the deletion names, and keeps the deletion for any other spelling of the chat, whose own event then dates it. A
+   * deletion {@link removeChats} dropped, of a chat the session held nothing of, waits under any spelling for the
+   * state of the chat a later flush brings, the latest of the spellings' deletions dating it. An update that only
+   * app-state actions made, none of them setting a state after the deletion was made ({@link newestAction}),
+   * re-creates nothing, and neither does that of a message the deletion covered: the deletion is applied, as though
+   * its `chats.delete` had come. A deletion reported as a change is applied by the first such update, and its date
+   * stays for its own event, which the buffer can still send after an update it released ahead of its window and which
+   * applies it once more, to the mark that update left; a waiting one is dropped once the session holds something of
+   * the chat, which then is no longer the one it deleted. An update made of the echoes of the gateway's own writes
+   * alone applies it as well.
    *
    * Answers when the deletion it weighed was made, if any: what an action made at or before that time set was reset by
    * it, whether or not it was applied, which the update that goes on to re-create the chat must not bring back
    * ({@link withoutStatesBeforeDeletion}). A deletion reported as a change is weighed for any update of its chat, one a
-   * message made as well, which applies it for none.
+   * message made as well.
    */
   private applyDroppedDeletion(r: Partial<Chat>, lidIndex?: Map<string, string[]>): number | undefined {
     if (!r.id || (!this.liveDeletions.size && !this.bygoneDeletions.size)) return undefined;
     const newest = this.newestAction(r);
     const live = this.liveDeletions.get(r.id);
     if (live) {
-      if (newest !== undefined && !live.applied && live.at !== undefined && live.at >= newest) {
+      const at = this.toUnixSeconds(r.conversationTimestamp);
+      const isNamed = !!live.covered?.has(r.messages?.[0]?.message?.key?.id ?? '');
+      // One that tells no time re-creates nothing either, but where it counts messages that came with it.
+      const isOlder = at ? at * 1000 <= live.bound : !((r.unreadCount ?? 0) > 0);
+      const isBefore = newest === undefined ? isNamed || isOlder : (live.at ?? -1) >= newest;
+      if (!live.applied && isBefore) {
         live.applied = true;
         this.removeChats([r.id], () => live);
-      } else if (!live.applied && this.toUnixSeconds(r.conversationTimestamp) * 1000 > live.bound) {
-        this.keepFloorOfUnapplied(r.id, live, undefined, lidIndex, {
-          key: r.id,
-          at: this.toUnixSeconds(r.conversationTimestamp),
-        });
+      } else if (!live.applied && at * 1000 > live.bound) {
+        this.keepFloorOfUnapplied(r.id, live, undefined, lidIndex, { key: r.id, at });
         this.resetStatesBefore(r.id, live.at, lidIndex, this.madeBeforeLink(live.at, r.id, 'deletion'));
+        this.readDeleted(r.id, live, lidIndex);
       }
       return live.at;
     }
@@ -1778,24 +2093,64 @@ export class BaileysSessionStore {
   }
 
   /**
+   * An update that is of no message of its own, as of a pin, re-creates nothing, and the filter leaves nothing of it: a
+   * deletion the event buffer dropped for it is applied all the same.
+   */
+  weighDeletion(id: string): void {
+    this.applyDroppedDeletion({ id });
+  }
+
+  /**
+   * What a deletion covered is gone from a chat that it does not remove, as the chat was used after it: none of it is
+   * unread, however late it comes, and a mark made before the deletion went with it.
+   */
+  private readDeleted(id: string, date: ChatDeletionDate, lidIndex?: Map<string, string[]>): void {
+    const named = date.covered?.size ? date.covered : undefined;
+    this.dropUnread(id, { to: Math.floor(date.bound / 1000), named }, lidIndex);
+    for (const key of new Set(this.ownTwins(id, lidIndex))) {
+      this.recount(key, tally => {
+        const markedAt = tally.marked && (tally.marked.madeAt ?? tally.marked.at * 1000);
+        if (markedAt !== undefined && markedAt <= (date.at ?? Infinity)) tally.marked = undefined;
+      });
+    }
+  }
+
+  /** The messages the account deleted, with the chat or by clearing it, are not unread, however late they come. */
+  private dropUnread(id: string, deleted: NonNullable<Tally['deleted']>, lidIndex?: Map<string, string[]>): void {
+    for (const key of new Set(this.ownTwins(id, lidIndex))) {
+      this.tallyOf(key);
+      this.recount(key, tally => {
+        for (const [messageId, { at }] of tally.unread) {
+          if (isGone(deleted, messageId, at)) tally.unread.delete(messageId);
+        }
+        if (tally.keptTo <= deleted.to) tally.kept = 0;
+        if (deleted.to >= (tally.deleted?.to ?? 0)) tally.deleted = deleted;
+      });
+    }
+  }
+
+  /**
    * The update without the fields an app-state action set at or before the chat's deletion was made, and the update's own
    * fields when none is left. The deletion reset a mute, archive or pin, and an action made before it was made on a chat
    * that no longer exists: it must not show on the chat a state made since re-created, however late the flush that brings
    * it, nor ahead of that state in the same update ({@link stillDeleted}). The deletion is the latest of the one the mark
    * standing for the chat, cleared or not, holds the made time of and `weighed`, which {@link applyDroppedDeletion}
-   * answers. A field no action dated, or that a message changed since its action set it, is the message's own and stays.
+   * answers. A field no action dated, or that a message changed since its action set it, is the message's own and stays,
+   * an unread count without the stamp of the mark or its undo ({@link unreadAfter}).
    */
   private withoutStatesBeforeDeletion(r: Partial<Chat>, weighed: number | undefined): Partial<Chat> | undefined {
     const stamps = Object.keys(r).flatMap(field => {
       const at = field === 'id' || field === 'conditional' ? undefined : actionTimeOf(r, field);
       return at !== undefined ? [[field, at] as const] : [];
     });
-    if (!stamps.length || !r.id) return r;
+    const markedAt = Number(syncActionOf(r, 'unreadCount')?.at ?? Infinity);
+    if ((!stamps.length && markedAt === Infinity) || !r.id) return r;
     const madeAt = Math.max(weighed ?? 0, this.deletionMark(this.markKeys(r.id))?.madeAt ?? 0);
     const stale = stamps.filter(([, at]) => at <= madeAt).map(([field]) => field);
-    if (!stale.length) return r;
-    const kept = { ...r };
+    if (!stale.length && markedAt > madeAt) return r;
+    const kept: Partial<Chat> & Record<symbol, unknown> = { ...r };
     for (const field of stale) delete kept[field as keyof Chat];
+    if (markedAt <= madeAt) delete kept[Symbol.for('openwa.sync-action.unreadCount')];
     return Object.keys(kept).some(field => field !== 'id' && field !== 'conditional') ? kept : undefined;
   }
 
@@ -1883,6 +2238,17 @@ export class BaileysSessionStore {
       }),
     );
     if (newest * 1000 > date.bound) return 'message';
+    // One that is still being processed is not recorded: the chat's record names the last, and its count holds the others.
+    const isNewer = (messageId: string | null | undefined, at: number): boolean =>
+      at * 1000 > date.bound && !date.covered?.has(messageId ?? '');
+    const isUnderWay = twins.some(k => {
+      const last = this.chats.get(k)?.messages?.[0]?.message;
+      return (
+        isNewer(last?.key?.id, this.toUnixSeconds(last?.messageTimestamp)) ||
+        [...(this.tallies.get(k)?.unread ?? [])].some(([messageId, { at }]) => isNewer(messageId, at))
+      );
+    });
+    if (isUnderWay) return 'message';
     const at = date.at;
     return at !== undefined && this.actionKeys(twins).some(k => (this.actedAt.get(k) ?? 0) > at) ? 'state' : null;
   }
@@ -2008,9 +2374,9 @@ export class BaileysSessionStore {
     // which another holder's chat shares: a message of this chat re-creates this chat alone.
     const mark = this.deletionMark(this.sharedPhoneOf(jid) ? [lookup[0]] : lookup);
     if (mark) {
-      if (mark.cleared) return this.beforeDeletionSecond(lookup, timestamp, Math.min(mark.at, mark.floor ?? mark.at));
       // A message the deletion named belongs to the chat it deleted, whatever time it carries and whenever it comes.
       if (messageId && mark.covered.has(messageId)) return true;
+      if (mark.cleared) return this.beforeDeletionSecond(lookup, timestamp, Math.min(mark.at, mark.floor ?? mark.at));
       // A live message observed after the deletion is newer than it, also within the deletion's own second.
       const observedAfter =
         mark.ordered && order !== undefined && order > mark.order && timestamp === Math.floor(mark.at / 1000);
@@ -2392,14 +2758,13 @@ export class BaileysSessionStore {
           // What an action made before the deletion set was reset by it, as it is for an update that goes through upsertChats.
           const current = this.withoutStatesBeforeDeletion(update, undefined) ?? { id: chatId };
           const applied = this.withoutReadEcho(this.withoutStaleTimer(current), existing);
-          const markCovered = Object.hasOwn(applied, 'unreadCount')
-            ? (applied.unreadCount ?? 0) > 0 && ((existing.unreadCount ?? 0) < 0 || existing.markCovered === true)
-            : existing.markCovered;
-          this.chats.set(chatId, {
-            ...applied,
-            ...existing,
-            ...(markCovered === undefined ? {} : { markCovered }),
-          });
+          const { unreadCount, ...rest } = applied;
+          const isCounted = (unreadCount ?? 0) > 0;
+          this.chats.set(chatId, { ...(isCounted ? rest : applied), ...existing });
+          this.noteUnread(chatId);
+          // A read or a mark the chat took since is newer than the message, which adds to a count alone.
+          const counts = !Object.hasOwn(existing, 'unreadCount') || (existing.unreadCount ?? 0) > 0;
+          if (counts && isCounted) this.placeInbound([{ message: msg, counts, isRead: false }], false);
           this.persistChatState(chatId, applied);
         } else {
           this.upsertChats([update]);
@@ -2754,6 +3119,14 @@ export class BaileysSessionStore {
     return m ? { key: m.key, timestamp: m.timestamp } : null;
   }
 
+  /** The id of that message, or of the newest one stored before this process when that is newer and the chat received it. */
+  newestInboundId(chatId: string): string | undefined {
+    const recorded = this.newestAcrossTwins(this.lastInbound, chatId);
+    const stored = this.newestAcrossTwins(this.storedPreviews, chatId);
+    const newest = stored && stored.timestamp > (recorded?.timestamp ?? 0) ? stored : recorded;
+    return newest && !newest.key.fromMe ? (newest.key.id ?? undefined) : undefined;
+  }
+
   /**
    * Whether a message of `received` would be the newest the chat has received once recorded: one of the chat under
    * any spelling of it that follows the newest recorded, by timestamp and, within a second, by the order observed
@@ -2778,10 +3151,7 @@ export class BaileysSessionStore {
    * count of a message received since has taken its place in the record.
    */
   isMarkedUnread(chatId: string): boolean {
-    return [...new Set(this.chatTwins(chatId))].some(key => {
-      const chat = this.chats.get(key);
-      return (chat?.unreadCount ?? 0) < 0 || chat?.markCovered === true;
-    });
+    return this.recordsOf(chatId).some(isMarkedRecord);
   }
 
   /**
@@ -2797,15 +3167,82 @@ export class BaileysSessionStore {
   clearUnread(chatId: string, marks = false): void {
     for (const key of new Set(this.chatTwins(chatId))) {
       const chat = this.chats.get(key);
-      if (!chat) continue;
-      const count = chat.unreadCount ?? 0;
-      if (marks) {
-        if (count < 0 || chat.markCovered) {
-          this.chats.set(key, { ...chat, unreadCount: Math.max(count, 0), markCovered: false });
-        }
-      } else if (count > 0) {
-        this.chats.set(key, { ...chat, unreadCount: chat.markCovered ? -1 : 0, markCovered: false });
-      }
+      if (marks && chat && isMarkedRecord(chat)) this.recount(key, tally => (tally.marked = undefined));
+      // Also without a record: the row can hold a count the start could not read, or one of a chat the cap dropped.
+      this.noteUnread(key);
+    }
+    if (!marks) this.readRecords(chatId, undefined, false);
+  }
+
+  /** The records of a chat under every spelling of it, the most recently active last. */
+  private recordsOf(chatId: string): StoredChat[] {
+    return [...new Set(this.chatTwins(chatId))]
+      .flatMap(key => this.chats.get(key) ?? [])
+      .sort((a, b) => this.toUnixSeconds(a.conversationTimestamp) - this.toUnixSeconds(b.conversationTimestamp));
+  }
+
+  /**
+   * The chat was read up to a position, or whole, under every spelling of it. A mark set by hand beneath the count stays,
+   * and is what a record shows without it, unless another device read the last of the messages: the mark is older than
+   * those.
+   */
+  private readRecords(chatId: string, upTo: Position | undefined, elsewhere: boolean): void {
+    for (const key of new Set(this.chatTwins(chatId))) {
+      if (!this.tallies.has(key) && !this.chats.get(key)?.unreadCount) continue;
+      const read = (tally: Tally): void => readIn(tally, upTo);
+      this.recount(key, elsewhere ? readAway(read) : read);
+    }
+  }
+
+  /**
+   * Where a message the chat received stands. Of those without a place, the newest one stored before this process and, for
+   * a read (`isRead`), the newest one recorded are known by their time.
+   */
+  private positionOf(chatId: string, messageId: string, isRead = true): Position | undefined {
+    const place = this.places.get(messageId);
+    if (place?.position) return this.chatTwins(chatId).includes(place.chat!) ? place.position : undefined;
+    const recorded = isRead ? this.newestAcrossTwins(this.lastInbound, chatId) : undefined;
+    const newest = [recorded, this.newestAcrossTwins(this.storedPreviews, chatId)].find(m => m?.key.id === messageId);
+    return newest && { at: newest.timestamp, order: 0 };
+  }
+
+  /**
+   * The session read or cleared the chat up to the newest of the messages `ids`, and not what came after it. One that
+   * named none was of the whole chat (`isWhole`): what came before this process went with it.
+   */
+  readUpTo(chatId: string, ids: string[], isWhole = false): void {
+    const positions = ids.flatMap(id => this.positionOf(chatId, id) ?? []);
+    if (positions.length) this.readRecords(chatId, newestOf(positions), false);
+    if (isWhole) for (const key of new Set(this.chatTwins(chatId))) this.recount(key, tally => (tally.kept = 0));
+  }
+
+  /**
+   * Another device of the account read messages the chat received. WhatsApp tells of it by that device's receipt alone:
+   * it writes a read mark to the app state only for a chat marked unread by hand. So the count goes down here, to what
+   * came after the newest of them. Of the messages from before this process it is known how many were unread and not
+   * which, so each that is named takes one off, once, but for a voice note played there: its read came in a receipt of its
+   * own.
+   */
+  readElsewhere(chatId: string, read: ReadonlyArray<{ id: string; isPlayed?: boolean }>): void {
+    let older = 0;
+    const positions: Position[] = [];
+    for (const { id, isPlayed } of read) {
+      const known = this.places.get(id);
+      const position = this.positionOf(chatId, id);
+      if (position) positions.push(position);
+      else if (!known && !isPlayed) older++;
+      // Also of one still to come, as the second delivery of one that could not be decrypted is.
+      if (!known?.position) this.places.set(id, { isRead: true });
+    }
+    if (positions.length) this.readRecords(chatId, newestOf(positions), true);
+    for (const { id: key } of older ? this.recordsOf(chatId) : []) {
+      const taken = Math.min(this.tallyOf(key!).kept, older);
+      if (!taken) continue;
+      older -= taken;
+      this.recount(
+        key!,
+        readAway(tally => (tally.kept -= taken)),
+      );
     }
   }
 
@@ -2854,16 +3291,15 @@ export class BaileysSessionStore {
    * List the chat unread again, after a message the read did not name had been counted. Baileys replays an
    * own write to the app state as a chat update with a count of zero, on the record the write was keyed to,
    * which is also the record such a message may have been counted on. Where every record of the chat reads zero,
-   * one is set on the most recently active, the record the listing takes the count from, to 1: the count
-   * Baileys reports is an increment, not a total. A record that holds a count or a mark is left as it is.
+   * one is set on the most recently active, the record the listing takes the count from, to 1: how many such
+   * messages the zero wiped is not known. A record that holds a count or a mark is left as it is.
    */
   keepUnread(chatId: string): void {
-    const records = [...new Set(this.chatTwins(chatId))].flatMap(key => this.chats.get(key) ?? []);
-    if (records.some(chat => chat.unreadCount)) return;
-    const [latest] = records.sort(
-      (a, b) => this.toUnixSeconds(b.conversationTimestamp) - this.toUnixSeconds(a.conversationTimestamp),
-    );
-    if (latest?.id) this.chats.set(latest.id, { ...latest, unreadCount: 1 });
+    const records = this.recordsOf(chatId);
+    const latest = records.at(-1);
+    if (!latest || records.some(chat => chat.unreadCount)) return;
+    const keptTo = this.toUnixSeconds(latest.conversationTimestamp);
+    this.recount(latest.id!, tally => Object.assign(tally, { kept: 1, keptTo }));
   }
 
   /**
@@ -3220,6 +3656,8 @@ export class BaileysSessionStore {
     const written = twins.length
       ? this.chatStateStore.fold(this.sessionId, key, twins, patch, create)
       : this.chatStateStore.remember(this.sessionId, key, patch, create);
+    // The row of a twin the fold takes up goes, and with it the count kept under that spelling.
+    for (const twin of twins) if (this.chats.get(twin)?.unreadCount) this.noteUnread(twin);
     if (source !== 'live') return;
     const from: ReportedState = {
       ...before,

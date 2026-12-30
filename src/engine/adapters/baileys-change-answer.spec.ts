@@ -27,7 +27,11 @@ describe('a Baileys change WhatsApp has to accept', () => {
   const CHAT = '39900313309999@lid';
   const CHANNEL = '120363000000000001@newsletter';
   const GROUP = '120363000000000002@g.us';
-  const CHAT_OF: Record<string, string> = { TARGET: CHAT, POST: CHANNEL, 'IN-GROUP': GROUP };
+  const CHAT_OF: Record<string, string> = { TARGET: CHAT, POLL: CHAT, POST: CHANNEL, 'IN-GROUP': GROUP };
+  const POLL: WAMessage['message'] = {
+    pollCreationMessage: { name: 'Lunch?', options: [{ optionName: 'Yes' }, { optionName: 'No' }] },
+    messageContextInfo: { messageSecret: Buffer.alloc(32) },
+  };
   const secondsAgo = (seconds: number): number => Math.floor(Date.now() / 1000) - seconds;
   const never = <T>(): Promise<T> => new Promise<T>(() => undefined);
   const ack = (error?: string): BinaryNode => ({
@@ -111,7 +115,7 @@ describe('a Baileys change WhatsApp has to accept', () => {
       getStoredMessage: (id: string) =>
         Promise.resolve({
           key: { id, remoteJid: CHAT_OF[id], fromMe: target.fromMe },
-          message: target.message,
+          message: id === 'POLL' ? POLL : target.message,
           messageTimestamp: target.messageTimestamp,
         }),
       wasDeletedForEveryone: () => false,
@@ -149,6 +153,7 @@ describe('a Baileys change WhatsApp has to accept', () => {
     ['a delete for everyone', w => w.messaging.deleteMessage(CHAT, 'TARGET', true)],
     ['a pin', w => w.messaging.pinMessage(CHAT, 'TARGET', 86_400)],
     ['an unpin', w => w.messaging.unpinMessage(CHAT, 'TARGET')],
+    ['a vote', w => w.messaging.votePoll(CHAT, 'POLL', ['Yes'])],
   ];
   const changes: Array<[string, string, (w: World) => Promise<unknown>]> = [
     ...messageChanges.map(([name, run]): [string, string, (w: World) => Promise<unknown>] => [
@@ -350,6 +355,7 @@ describe('a Baileys change WhatsApp has to accept', () => {
     ['a reaction', messageChanges[0][1]],
     ['an edit', messageChanges[1][1]],
     ['a delete for everyone', messageChanges[2][1]],
+    ['a vote', messageChanges[5][1]],
   ])('applies and then announces %s WhatsApp accepted', async (name, run) => {
     const w = open();
 
@@ -359,7 +365,7 @@ describe('a Baileys change WhatsApp has to accept', () => {
     expect(w.applied.announceOwnChange).toHaveBeenCalledWith(
       expect.objectContaining({ key: { id: '3EB0CHANGE', fromMe: true } }),
     );
-    if (name === 'a reaction') return;
+    if (name === 'a reaction' || name === 'a vote') return;
     expect(w.applied.recordMessageEdit).toHaveBeenCalledTimes(1);
     expect(w.applied.updateStoredMessage).toHaveBeenCalledTimes(1);
     expect(w.applied.updateStoredMessage.mock.invocationCallOrder[0]).toBeLessThan(

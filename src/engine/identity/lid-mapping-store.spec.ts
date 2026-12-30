@@ -5208,10 +5208,9 @@ describe('LidMappingStoreService: a lid whose table write is still under way', (
 
     it('also refuses a lid that shares the bit of a mark that was dropped, while it has no entry in the mirror', async () => {
       inner().recordDropped('333');
-      // The record is a bit per hash of the lid, so some other lid names the same bit.
-      let twin = 0;
-      while (!inner().markDropped(`9${twin}`)) if (++twin > 50_000_000) throw new Error('no lid shares the bit');
-      const lid = `9${twin}`;
+      // The record is a bit per hash of the lid, and this lid names the same bit.
+      const lid = '91444744';
+      expect(inner().markDropped(lid)).toBe(true);
       await rowsOf([lid, '628999']);
       await store.reload(); // the lid is in the mirror, and the reload ended the record
       inner().recordDropped('333');

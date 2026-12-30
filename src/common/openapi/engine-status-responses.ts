@@ -131,8 +131,8 @@ const SEND_REFUSAL_503 =
 export const SEND_503 = `${RECIPIENT_LOOKUP_503} ${SEND_REFUSAL_503}`;
 
 /**
- * An edit, a deletion for everyone, a reaction and a pin are messages of their own on Baileys, and the route waits for
- * WhatsApp to accept them (`acceptedByWhatsApp`). That adds these to the answers of a send.
+ * An edit, a deletion for everyone, a reaction, a pin and a vote are messages of their own on Baileys, and the route
+ * waits for WhatsApp to accept them (`acceptedByWhatsApp`). That adds these to the answers of a send.
  */
 export const MESSAGE_CHANGE_409 =
   `${ENGINE_NOT_READY_409} On Baileys, also when the connection was replaced or stopped before WhatsApp confirmed the ` +

@@ -942,6 +942,7 @@ type OpenAPISessionConfigResponseDto struct {
 	LinkPreview          *bool    `json:"linkPreview"`
 	QuietHours           any      `json:"quietHours"`
 	MinGapMs             *int64   `json:"minGapMs"`
+	MaxPerHour           *int64   `json:"maxPerHour"`
 }
 
 type OpenAPISessionGroupSummaryDto struct {
@@ -1099,6 +1100,7 @@ type OpenAPIUpdateSessionConfigDto struct {
 	LinkPreview          OpenAPINullable[bool]  `json:"linkPreview,omitempty"`
 	QuietHours           OpenAPINullable[any]   `json:"quietHours,omitempty"`
 	MinGapMs             OpenAPINullable[int64] `json:"minGapMs,omitempty"`
+	MaxPerHour           OpenAPINullable[int64] `json:"maxPerHour,omitempty"`
 }
 
 type OpenAPIUpdateSessionProxyDto struct {

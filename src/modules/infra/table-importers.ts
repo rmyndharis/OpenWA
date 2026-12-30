@@ -451,7 +451,7 @@ export const TABLE_IMPORTERS: AnyTableImporter[] = [
   defineTableImporter({
     key: 'chatStates',
     label: 'chat state',
-    sql: `INSERT INTO chat_states ("sessionId", "chatId", "muteEndTime", archived, pinned, observed, "deletedAt", "deletionFloor", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    sql: `INSERT INTO chat_states ("sessionId", "chatId", "muteEndTime", archived, pinned, observed, "deletedAt", "deletionFloor", "unreadCount", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
     id: (cs: ChatStateRow) => `${cs.sessionId}/${cs.chatId}`,
     map: (cs: ChatStateRow) => [
       cs.sessionId,
@@ -462,6 +462,7 @@ export const TABLE_IMPORTERS: AnyTableImporter[] = [
       cs.observed ?? null,
       cs.deletedAt ?? null,
       cs.deletionFloor ?? null,
+      cs.unreadCount ?? null,
       cs.updatedAt,
     ],
   }),

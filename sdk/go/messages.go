@@ -180,7 +180,7 @@ func (s *MessagesService) Pin(ctx context.Context, sessionID string, body PinMes
 	return &out, nil
 }
 
-// VotePoll casts a vote on a poll. Not supported on the Baileys engine (501).
+// VotePoll casts a vote on a poll. On Baileys, 501 for a poll in a channel, and up to OpenWA 0.42.1 for every poll.
 func (s *MessagesService) VotePoll(ctx context.Context, sessionID string, body VotePollRequest) (*SuccessResult, error) {
 	var out SuccessResult
 	if err := s.client.do(ctx, "POST", s.base(sessionID)+"/vote-poll", nil, body, &out); err != nil {

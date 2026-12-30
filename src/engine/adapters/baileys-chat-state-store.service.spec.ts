@@ -19,8 +19,8 @@ function makeRepo(initial: Partial<ChatState>[] = []) {
   const repo = {
     rows,
     // Honors the DESC order and the take the service asks for; the sort is stable for equal stamps.
-    find: jest.fn((opts?: { where?: { sessionId: string }; order?: { updatedAt?: 'DESC' }; take?: number }) => {
-      const found = [...rows.values()].filter(r => !opts?.where || r.sessionId === opts.where.sessionId);
+    find: jest.fn((opts?: { where?: { sessionId?: string }; order?: { updatedAt?: 'DESC' }; take?: number }) => {
+      const found = [...rows.values()].filter(r => !opts?.where?.sessionId || r.sessionId === opts.where.sessionId);
       const at = (r: ChatState) => r.updatedAt?.getTime() ?? 0;
       if (opts?.order?.updatedAt === 'DESC') found.sort((a, b) => at(b) - at(a));
       return Promise.resolve(opts?.take ? found.slice(0, opts.take) : found);
