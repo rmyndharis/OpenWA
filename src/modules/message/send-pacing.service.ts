@@ -191,8 +191,8 @@ export type SettleAdmission = (mayHaveSent?: boolean) => void;
  * and starts the hour over.
  */
 interface SendGap {
-  /** The last hand-over to the engine, and whether a bulk batch made it. */
-  last?: { at: number; batch: boolean };
+  /** The last hand-over to the engine, whether a bulk batch made it, which one, and the random part of its pause after it. */
+  last?: { at: number; batch: boolean; batchId?: string; jitterMs?: number };
   /**
    * The send that passed and is on its way to the engine, bounded by UNSETTLED_ADMISSION_MAX_MS like an admission. It
    * keeps the others out. An album stays on its way until its last photo went out.
@@ -476,6 +476,8 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
    *
    * `sameSend` is a photo after an album's first: the album is one send to the minimum gap and to the hourly cap.
    *
+   * `waits` is a caller that waits for its turn, a bulk batch: another batch leaves no turn to it as to a refused send.
+   *
    * `writtenAs` is the chat id as the caller wrote it, when the send files it under another: an earlier
    * version filed a send under the id as written, so the chat's history is looked for there too.
    */
@@ -488,6 +490,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
       whilePreparing?: boolean;
       writtenAs?: string;
       sameSend?: boolean;
+      waits?: boolean;
     } = {},
   ): Promise<SettleAdmission | undefined> {
     const config = resolveSendPacingConfig(this.configService);
@@ -497,11 +500,11 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     const isNewSend = opts.hold !== false && !opts.sameSend;
     const gapMs = isNewSend ? this.minGapMs(sessionId, config) : 0;
     const maxPerHour = isNewSend ? this.maxPerHour(sessionId, config) : 0;
-    if (!config.enabled) return this.passSpacing(sessionId, gapMs, maxPerHour);
+    if (!config.enabled) return this.passSpacing(sessionId, gapMs, maxPerHour, opts.waits);
 
     this.assertBreakerClosed(sessionId, config);
     // Refused before the reads below; passed only once every other rule has let the send through.
-    this.assertSpaced(sessionId, gapMs, maxPerHour);
+    this.assertSpaced(sessionId, gapMs, maxPerHour, opts.waits);
     const session = await this.sessionRepository.findOne({ where: { id: sessionId } });
     // No row means the send is about to fail on its own for a better reason than pacing; let it.
     if (!session) return;
@@ -552,12 +555,12 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     // one was reading must count, and this one must count for the next.
     this.assertUnderDailyCap(sessionId, dayStart, ageDays, allowance, sentToday);
     // A status post (no chatId) never writes a row and never has, so it is not held either.
-    if (!chatId) return this.passSpacing(sessionId, gapMs, maxPerHour);
+    if (!chatId) return this.passSpacing(sessionId, gapMs, maxPerHour, opts.waits);
     // A chat already held as a cold admission is the same reachout again, not a new one.
     if (cold && !this.heldAdmissions(sessionId, dayStart).some(a => a.cold?.key === key)) {
       this.assertUnderColdCap(sessionId, dayStart, ageDays, cold);
     }
-    const giveBackPass = this.passSpacing(sessionId, gapMs, maxPerHour);
+    const giveBackPass = this.passSpacing(sessionId, gapMs, maxPerHour, opts.waits);
     if (opts.hold !== false) {
       const until = opts.whilePreparing
         ? Infinity
@@ -949,18 +952,19 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
    * a send that was refused meanwhile goes first: a batch that took every turn would keep the replies of the session out
    * until its end.
    *
-   * `jitterMs` is the random part of the batch's own delay. It lengthens the gap after an item of a batch as well: the
-   * gap swallows a shorter delay whole, and the items would go out evenly spaced to the millisecond. Not after another
-   * send, where a batch that always waited longer than the gap would lose every turn to a steady stream of them.
+   * The random part of the pause after that item lengthens the wait: the gap or the cap swallows a shorter pause whole,
+   * and the items would go out evenly spaced. Another batch than the one that sent it waits for half of it and so goes
+   * first, or the one with the lower random part would take every turn. After another send a batch waits for the gap
+   * alone, as it would lose every turn to a steady stream of them.
    */
-  batchWaitMs(sessionId: string, jitterMs = 0): number {
+  batchWaitMs(sessionId: string, batchId?: string): number {
     const gapMs = this.minGapMs(sessionId);
     const gap = this.gaps.get(sessionId);
-    const isAfterBatch = gap?.last?.batch === true;
-    const turnLeftMs = isAfterBatch && gap?.refused ? TURN_LEFT_MS : 0;
+    const turnLeftMs = gap?.last?.batch && gap.refused ? TURN_LEFT_MS : 0;
+    const jitterMs = Math.floor((gap?.last?.jitterMs ?? 0) / (gap?.last?.batchId === batchId ? 1 : 2));
     return Math.max(
-      this.minGapWaitMs(sessionId, gapMs && gapMs + turnLeftMs + (isAfterBatch ? jitterMs : 0)),
-      this.hourlyWaitMs(sessionId, this.maxPerHour(sessionId), HOUR_MS + turnLeftMs),
+      this.minGapWaitMs(sessionId, gapMs && gapMs + turnLeftMs + jitterMs),
+      this.hourlyWaitMs(sessionId, this.maxPerHour(sessionId), HOUR_MS + turnLeftMs + jitterMs),
     );
   }
 
@@ -983,11 +987,11 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
   }
 
   /** Refuse a send that the session's minimum gap or hourly cap keeps back, for the longer of the two waits. */
-  private assertSpaced(sessionId: string, gapMs: number, maxPerHour: number): void {
+  private assertSpaced(sessionId: string, gapMs: number, maxPerHour: number, waits = false): void {
     const gapWait = this.minGapWaitMs(sessionId, gapMs);
     const hourlyWait = this.hourlyWaitMs(sessionId, maxPerHour);
     if (gapWait === 0 && hourlyWait === 0) return;
-    this.gaps.get(sessionId)!.refused = true;
+    if (!waits) this.gaps.get(sessionId)!.refused = true;
     if (gapWait > hourlyWait) {
       this.refuse('min_gap', sessionId, Math.ceil(gapWait / 1000), {
         reason: `Sends of this session must be at least ${gapMs} ms apart`,
@@ -1002,8 +1006,13 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
    * Let the send through as the session's next one, to the minimum gap and to the hourly cap. Its settle takes that
    * back while it has not reached the engine, and frees its place in the hour also once it proved not to go out.
    */
-  private passSpacing(sessionId: string, gapMs: number, maxPerHour: number): SettleAdmission | undefined {
-    this.assertSpaced(sessionId, gapMs, maxPerHour);
+  private passSpacing(
+    sessionId: string,
+    gapMs: number,
+    maxPerHour: number,
+    waits = false,
+  ): SettleAdmission | undefined {
+    this.assertSpaced(sessionId, gapMs, maxPerHour, waits);
     if (!gapMs && !maxPerHour) return undefined;
     const gap = this.gaps.get(sessionId) ?? {};
     const at = Date.now();
@@ -1038,11 +1047,16 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
    * Whichever send is handed over ends the wait for the one on its way, so none its caller lost track of can keep the
    * session silent. A send let through before the gap was set can end that of the first one after it, once.
    */
-  async handOver<T>(sessionId: string, send: () => Promise<T>, by?: 'batch' | 'album'): Promise<T> {
+  async handOver<T>(
+    sessionId: string,
+    send: () => Promise<T>,
+    by?: 'batch' | 'album',
+    pause?: { batchId: string; jitterMs: number },
+  ): Promise<T> {
     const gap = this.gaps.get(sessionId) ?? {};
     this.gaps.set(sessionId, gap);
     const before = gap.last;
-    const handOver = { at: Date.now(), batch: by === 'batch' };
+    const handOver = { at: Date.now(), batch: by === 'batch', ...pause };
     gap.last = handOver;
     const { onItsWay } = gap;
     if (by !== 'album') gap.onItsWay = undefined;

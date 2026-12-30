@@ -187,7 +187,8 @@ class BulkMessageOptionsDto {
   delayBetweenMessages?: number;
 
   @ApiPropertyOptional({
-    description: "Add random 0-2s to the delay, or to the session's minimum gap when the batch waits for that instead.",
+    description:
+      "Add random 0-2s to the delay, or to the wait for the session's minimum gap or hourly cap when that is longer.",
     default: true,
   })
   @ToStrictBoolean()

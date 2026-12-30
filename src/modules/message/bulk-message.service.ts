@@ -185,8 +185,6 @@ interface BatchExecutionState {
   abortSignal: AbortSignal;
   linkPreview?: boolean;
   initiatedDuringMessageSent: boolean;
-  /** The random part of the delay before the current item, which the wait for a minimum gap takes on (batchWaitMs). */
-  jitterMs: number;
 }
 
 /** A terminal status only another writer can have put on a row this run still holds as PROCESSING. */
@@ -983,7 +981,6 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       abortSignal,
       linkPreview,
       initiatedDuringMessageSent,
-      jitterMs: 0,
     };
     await this.processBatchMessages(batch, state, lifetime);
     await lifetime.write(() => this.finalizeBatch(batch, state));
@@ -1076,6 +1073,8 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     let settleAdmission: SettleAdmission | undefined;
     let engineAsked = false;
     let outcomeUnknown = false;
+    // The random part of the pause after this item, which a longer wait after it takes on (batchWaitMs).
+    const jitterMs = batch.options.randomizeDelay ? Math.round(Math.random() * MAX_JITTER_MS) : 0;
     try {
       // Apply template variables
       content = this.applyVariables(msg.content, msg.variables);
@@ -1083,7 +1082,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       // Pacing runs BEFORE the moderation gate, matching MessageService: a send policy forbids is not
       // offered to plugins at all. A refusal is a 429 that fails THIS item (honouring stopOnError),
       // not the batch — the allowance may free up, and a batch killed outright could not resume.
-      const admission = await this.admitItem(batch, chatId, writtenAs, state, lifetime);
+      const admission = await this.admitItem(batch, chatId, writtenAs, state.abortSignal, lifetime);
       if (!admission) {
         if (this.shuttingDown) state.abortedByShutdown = true;
         this.logger.log(`Batch ${batch.batchId} stopped at index ${i} while it waited for its turn`);
@@ -1183,6 +1182,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
           batch.sessionId,
           () => this.sendMessage(engine, chatId, msg.type, content, state.linkPreview),
           'batch',
+          { batchId: batch.id, jitterMs },
         );
         if (state.initiatedDuringMessageSent && messageResult.id) {
           this.hookManager?.markEchoOrigin?.(batch.sessionId, messageResult.id);
@@ -1311,8 +1311,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
 
     // Delay before next message (except for last)
     if (i < batch.messages.length - 1 && this.processingBatches.get(batch.id)) {
-      state.jitterMs = batch.options.randomizeDelay ? Math.round(Math.random() * MAX_JITTER_MS) : 0;
-      const delay = batch.options.delayBetweenMessages + state.jitterMs;
+      const delay = batch.options.delayBetweenMessages + jitterMs;
       try {
         await sleep(delay, undefined, { signal: state.abortSignal });
       } catch (error) {
@@ -1341,13 +1340,13 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     batch: MessageBatch,
     chatId: string,
     writtenAs: string | undefined,
-    { abortSignal, jitterMs }: BatchExecutionState,
+    abortSignal: AbortSignal,
     lifetime: SessionWriteScope,
   ): Promise<{ settle: SettleAdmission | undefined } | undefined> {
     const { sessionId } = batch;
     let looks = 0;
     for (;;) {
-      const wait = this.pacing.batchWaitMs(sessionId, jitterMs);
+      const wait = this.pacing.batchWaitMs(sessionId, batch.id);
       if (looks >= (wait > 0 ? ROW_RECHECK_LOOKS : 1)) {
         if ((await this.leftProcessing(batch)) || abortSignal.aborted || this.shuttingDown) return undefined;
         looks = 0;
@@ -1365,7 +1364,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         continue;
       }
       try {
-        const opts = writtenAs ? { untilSettled: true, writtenAs } : { untilSettled: true };
+        const opts = { untilSettled: true, waits: true, ...(writtenAs ? { writtenAs } : {}) };
         return { settle: await this.pacing.assertSendAllowed(sessionId, chatId, opts) };
       } catch (error) {
         // Another send took the turn while the other rules were read.
