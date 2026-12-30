@@ -801,11 +801,18 @@ export class BaileysSessionStore {
 
   /**
    * The saved name `was` of a contact was changed or deleted: the titles that repeat it, which a history sync left on
-   * the contact and its chats, go with it. Any other title is not known to be a saved name, and stays.
+   * the contact and its chats, go with it. Any other title is not known to be a saved name, and stays. A chat is the
+   * contact's when the list shows it under the same number, also by a pair known for display only.
    */
   private dropTitles(id: string, was: string): void {
     const repeats = (title?: string | null) => title?.trim() === was.trim();
-    for (const key of this.chatTwins(id)) {
+    const repeated = new Set<string>();
+    for (const [key, contact] of this.contacts.entries()) if (repeats(contact.title)) repeated.add(key);
+    for (const [key, chat] of this.chats.entries()) if (repeats(chat.name)) repeated.add(key);
+    const twins = this.chatTwins(id);
+    const number = this.resolvePhone(id);
+    for (const key of repeated) {
+      if (!twins.includes(key) && (number === null || this.resolvePhone(key) !== number)) continue;
       const contact = this.contacts.get(key);
       if (contact && repeats(contact.title)) this.contacts.set(key, { ...contact, title: undefined });
       const chat = this.chats.get(key);
@@ -3873,7 +3880,8 @@ export class BaileysSessionStore {
    * contact name, then verifiedName, then pushName (`notify`), the first of them that is a real name; for
    * a @lid chat it also tries the contact saved under `phone`, the number the row lists. A phone-keyed
    * chat with no name falls back to its digits. A privacy id does not: those digits are not a phone
-   * number, and the listing carries the mapped number separately.
+   * number, and the listing carries the mapped number separately. The title a history sync gave the contact
+   * comes last.
    */
   private resolveContactName(id: string, phone?: string): string {
     const direct = this.contactDisplayName(id, id);
@@ -3892,9 +3900,9 @@ export class BaileysSessionStore {
   /**
    * The chat title to list. For a person, the saved address-book name wins over the chat record's
    * name, as WhatsApp titles the chat: the record holds the title it had when the device was linked, which can be the
-   * profile name, and no contact saved or renamed since changes it. A group or channel keeps its own title. Without a
-   * saved name, a real chat-record name stands, else the contact's, else nothing for a privacy id. `keys` are the
-   * spellings of the chat's id ({@link stateKeys}).
+   * profile name, and WhatsApp sends no later one for a person. A group or channel keeps its own title. Without a saved
+   * name, a real chat-record name stands, else the contact's, else nothing for a privacy id. `keys` are the spellings of
+   * the chat's id ({@link stateKeys}).
    */
   private chatDisplayName(
     id: string,
@@ -3912,12 +3920,13 @@ export class BaileysSessionStore {
   }
 
   /**
-   * The saved address-book name of a 1:1 chat, under any of the spellings `keys` of its id or behind the `phone` a privacy
-   * id lists. The contact of a number names every chat of that number: WhatsApp Web copies its name to each lid paired
-   * with the number, and takes a lid that a newer one replaced for an account that is no longer active.
+   * The saved address-book name of a 1:1 chat, behind the `phone` a privacy id lists or under any of the spellings `keys`
+   * of its id. The contact of a number names every chat of that number, before a contact saved under a lid of it:
+   * WhatsApp Web copies its name to each lid paired with the number, and takes a lid that a newer one replaced for an
+   * account that is no longer active.
    */
   private savedContactName(id: string, keys: string[], phone?: string): string | undefined {
-    for (const key of [...keys, ...(phone ? [`${phone}@s.whatsapp.net`, `${phone}@c.us`] : [])]) {
+    for (const key of [...(phone ? [`${phone}@s.whatsapp.net`, `${phone}@c.us`] : []), ...keys]) {
       const name = this.realName(id, this.contacts.get(key)?.name);
       if (name) return name;
     }
