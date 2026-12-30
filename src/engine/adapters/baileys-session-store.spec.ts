@@ -889,6 +889,81 @@ describe('BaileysSessionStore', () => {
       expect(store.listChats()[0].name).toBe('Chat Title');
     });
 
+    it('follows a contact saved and renamed after the device was linked (#2498)', () => {
+      const id = '628111@s.whatsapp.net';
+      store.upsertChats([{ id, name: 'alice' }]);
+      expect(store.listChats()[0].name).toBe('alice');
+      store.upsertContacts([{ id, name: 'Alice Example' }]);
+      expect(store.listChats()[0].name).toBe('Alice Example');
+      store.upsertContacts([{ id, name: 'Alice Example (Office)' }]);
+      expect(store.listChats()[0].name).toBe('Alice Example (Office)');
+    });
+
+    it.each([
+      ['the number', '628999@s.whatsapp.net', '628999@s.whatsapp.net'],
+      ['a privacy id', '111@lid', '628999@s.whatsapp.net'],
+      ['a privacy id the contact is saved under', '111@lid', '111@lid'],
+    ])('drops the name of a deleted contact from its chat, held under %s (#2498)', (_what, chat, contact) => {
+      store.addLidMappings([{ lid: '111@lid', pn: '628999@s.whatsapp.net' }]);
+      store.upsertChats([{ id: chat, name: 'Carol Example' }]);
+      store.upsertContacts([{ id: contact, name: 'Carol Example', notify: 'carol' }]);
+      expect(store.listChats()[0].name).toBe('Carol Example');
+      store.noteSyncAction({ type: contact.endsWith('@lid') ? 'lid_contact' : 'contact', id: contact, removed: true });
+      expect(store.listChats()[0].name).toBe('carol');
+    });
+
+    it('lists the saved name of a contact whichever spelling it is filed under (#2498)', () => {
+      const listed = (chat: string, contact: Parameters<BaileysSessionStore['upsertContacts']>[0]) => {
+        const s = new BaileysSessionStore();
+        s.addLidMappings([{ lid: '111@lid', pn: '628999@s.whatsapp.net' }]);
+        s.upsertChats([{ id: chat, name: 'carol' }]);
+        s.upsertContacts(contact);
+        return s.listChats()[0].name;
+      };
+      const name = 'Carol Example';
+      expect(listed('628999@s.whatsapp.net', [{ id: '628999@s.whatsapp.net', lid: '111@lid', name }])).toBe(name);
+      expect(listed('628999@s.whatsapp.net', [{ id: '628999@c.us', name }])).toBe(name);
+      expect(listed('111@lid', [{ id: '628999@s.whatsapp.net', lid: '111@lid', name }])).toBe(name);
+      expect(listed('111@lid', [{ id: '628999@c.us', name }])).toBe(name);
+      expect(listed('111@lid', [{ id: '111@lid', name }])).toBe(name);
+      // A chat with a hidden number has a privacy id of its own, beside the one of the account.
+      expect(listed('111@lid', [{ id: '111@lid', lid: '333@lid', name }])).toBe(name);
+    });
+
+    describe('a number that has had several holders (#2498)', () => {
+      const NUMBER = '628999@s.whatsapp.net';
+      const names = () => Object.fromEntries(store.listChats().map(c => [c.id, c.name]));
+      beforeEach(() => {
+        store.addLidMappings([
+          { lid: '111@lid', pn: NUMBER },
+          { lid: '222@lid', pn: NUMBER },
+        ]);
+        store.upsertChats([
+          { id: '111@lid', name: 'alice' },
+          { id: '222@lid', name: 'bob' },
+          { id: NUMBER, name: 'bob' },
+        ]);
+        store.upsertContacts([{ id: '222@lid', notify: 'Bobby' }]);
+      });
+
+      it('names the chat of the holder whose privacy id the contact carries, and drops the name once it is deleted', () => {
+        store.upsertContacts([{ id: NUMBER, lid: '222@lid', name: 'Bob Example' }]);
+        expect(names()).toEqual({ '111@lid': 'alice', '222@lid': 'Bob Example', '628999@c.us': 'Bob Example' });
+        store.noteSyncAction({ type: 'contact', id: NUMBER, removed: true });
+        expect(names()).toEqual({ '111@lid': 'alice', '222@lid': 'Bobby', '628999@c.us': '628999' });
+      });
+
+      it('names the chat of no holder by a contact that carries no privacy id', () => {
+        store.upsertContacts([{ id: NUMBER, name: 'Bob Example' }]);
+        expect(names()).toEqual({ '111@lid': 'alice', '222@lid': 'bob', '628999@c.us': 'Bob Example' });
+      });
+
+      it('does not name the chat of the number by the contact of one holder', () => {
+        store.upsertContacts([{ id: '111@lid', name: 'Alice Example' }]);
+        expect(names()).toEqual({ '111@lid': 'Alice Example', '222@lid': 'bob', '628999@c.us': 'bob' });
+      });
+    });
+
     it('falls back to the saved contact name for a titleless bare-number chat', () => {
       store.upsertChats([{ id: '628111@s.whatsapp.net' }]); // no chat title
       store.upsertContacts([{ id: '628111@s.whatsapp.net', name: 'Alice' }]);
@@ -997,6 +1072,27 @@ describe('BaileysSessionStore', () => {
           expect(s.listChats()[0]).toMatchObject({ name: 'Carol', phone: '628999' });
         },
       );
+
+      it.each([
+        ['takes the saved name of the one privacy id', ['111'], 'Alice Example'],
+        ['keeps its own title when it holds a second one', ['111', '222'], 'bob'],
+      ])('a phone-keyed chat %s only the shared table pairs with the number', (_what, lids, listed) => {
+        const table = { ...lidTable({ '111': '628999', '222': '628999' }), lidsForPhone: jest.fn(() => lids) };
+        const s = new BaileysSessionStore(table);
+        s.upsertChats([{ id: '628999@s.whatsapp.net', name: 'bob' }]);
+        s.upsertContacts([{ id: '111@lid', name: 'Alice Example' }]);
+        expect(s.listChats()[0].name).toBe(listed);
+      });
+
+      it('takes a pair learned under two spellings of one privacy id as one holder', () => {
+        store.addLidMappings([
+          { lid: '111@lid', pn: '628999@s.whatsapp.net' },
+          { lid: '111:5@lid', pn: '628999@s.whatsapp.net' },
+        ]);
+        store.upsertChats([{ id: '628999@s.whatsapp.net', name: 'alice' }]);
+        store.upsertContacts([{ id: '111@lid', name: 'Alice Example' }]);
+        expect(store.listChats()[0].name).toBe('Alice Example');
+      });
 
       it('lists the contact saved behind the phone once the session map evicted the pair the table holds', () => {
         const before = process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES;

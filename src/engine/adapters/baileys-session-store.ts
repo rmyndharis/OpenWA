@@ -1579,7 +1579,13 @@ export class BaileysSessionStore {
     if (!id || !type) return;
     if (action.removed) {
       const contact = type === 'contact' || type === 'lid_contact' ? this.contacts.get(id) : undefined;
-      if (contact?.name) this.contacts.set(id, { ...contact, name: undefined });
+      if (!contact?.name) return;
+      this.contacts.set(id, { ...contact, name: undefined });
+      // The title its chat had when the device was linked can be the name just deleted: it goes too.
+      for (const key of [id, contact.lid ?? id].flatMap(twin => this.ownTwins(twin))) {
+        const chat = this.chats.get(key);
+        if (chat?.name) this.chats.set(key, { ...chat, name: undefined });
+      }
       return;
     }
     const at = typeof action.at === 'number' && action.at > 0 ? action.at : undefined;
@@ -3522,7 +3528,7 @@ export class BaileysSessionStore {
       id,
       // A title that is only the privacy id's own digits is not a name. The phone, when known, is
       // `phone` so the client can format it the way WhatsApp does, instead of listing the @lid.
-      name: this.chatDisplayName(rawId, [c, ...others], phone),
+      name: this.chatDisplayName(rawId, [c, ...others], [rawId, id, ...stateKeys], phone),
       ...(phone ? { phone } : {}),
       isGroup: rawId.endsWith('@g.us'),
       kind: chatKind(id),
@@ -3867,12 +3873,18 @@ export class BaileysSessionStore {
 
   /**
    * The chat title to list. For a person, the saved address-book name wins over the chat record's
-   * name: Baileys can carry the person's profile/push name there, while WhatsApp titles the chat by
-   * the saved name. A group or channel keeps its own title. Without a saved name, a real chat-record
-   * name stands, else the contact's, else nothing for a privacy id.
+   * name, as WhatsApp titles the chat: the record holds the title it had when the device was linked, which can be the
+   * profile name, and no contact saved or renamed since changes it. A group or channel keeps its own title. Without a
+   * saved name, a real chat-record name stands, else the contact's, else nothing for a privacy id. `keys` are the
+   * spellings of the chat's id ({@link stateKeys}).
    */
-  private chatDisplayName(id: string, records: Array<{ name?: string | null }>, phone?: string): string {
-    const saved = this.savedContactName(id, phone);
+  private chatDisplayName(
+    id: string,
+    records: Array<{ name?: string | null }>,
+    keys: string[],
+    phone?: string,
+  ): string {
+    const saved = this.savedContactName(id, keys, phone);
     if (saved) return saved;
     for (const record of records) {
       const name = this.realName(id, record.name);
@@ -3881,27 +3893,20 @@ export class BaileysSessionStore {
     return this.resolveContactName(id, phone);
   }
 
-  /** The saved address-book name of a 1:1 chat, under either spelling of its id or its known twin. */
-  private savedContactName(id: string, phone?: string): string | undefined {
-    const parsed = parseWaId(id);
-    if (parsed.kind !== 'user' && parsed.kind !== 'lid') return undefined;
-    const keys = new Set([id, this.toEngineJid(id)]);
-    if (parsed.kind === 'user') {
-      keys.add(`${parsed.userPart}@c.us`);
-      keys.add(`${parsed.userPart}@s.whatsapp.net`);
-      const lids = this.lidsOfPhone.get(parsed.userPart);
-      // A phone mapped to several lids has had several holders; only an unambiguous twin can name this chat.
-      if (lids?.size === 1) keys.add(`${userPart([...lids][0])}@lid`);
-    } else {
-      keys.add(`${parsed.userPart}@lid`);
-      if (phone) {
-        keys.add(`${phone}@c.us`);
-        keys.add(`${phone}@s.whatsapp.net`);
-      }
-    }
-    for (const key of keys) {
-      const name = this.realName(id, this.contacts.get(key)?.name);
-      if (name) return name;
+  /**
+   * The saved address-book name of a 1:1 chat, under any of the spellings `keys` of its id or behind the `phone` a
+   * privacy id lists. The contact of a number is the holder's whose lid it carries, and no one's when it carries none
+   * and the number has had several holders ({@link mapsManyLids}): a wrong name on a chat is worse than a profile name.
+   */
+  private savedContactName(id: string, keys: string[], phone?: string): string | undefined {
+    const isLid = parseWaId(id).kind === 'lid';
+    for (const key of [...keys, ...(phone ? [`${phone}@s.whatsapp.net`, `${phone}@c.us`] : [])]) {
+      const contact = this.contacts.get(key);
+      const name = this.realName(id, contact?.name);
+      if (!name) continue;
+      if (!isLid || !isPhoneKeyed(key)) return name;
+      const holder = contact?.lid ?? (this.mapsManyLids(userPart(key)) ? '' : id);
+      if (userPart(holder) === userPart(id)) return name;
     }
     return undefined;
   }
