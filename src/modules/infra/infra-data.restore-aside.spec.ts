@@ -298,7 +298,7 @@ describe.each<SqliteJournalMode>(['WAL', 'DELETE'])('a SQLite file restore (%s j
       const checkpoint = sqliteCheckpoint.checkpointOffThread;
       const spy = jest.spyOn(sqliteCheckpoint, 'checkpointOffThread').mockImplementation(async path => {
         await gate;
-        await checkpoint(path);
+        return checkpoint(path);
       });
       let sizeAtHeldRead: number | undefined;
       let held: Promise<unknown> | undefined;

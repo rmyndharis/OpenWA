@@ -39,6 +39,23 @@ export class InfraDatabaseStatusDto {
     example: false,
   })
   running?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Size on disk of the data database in bytes: on SQLite the file and its write-ahead log, on PostgreSQL what ' +
+      '`pg_database_size` answers. Absent when it could not be read.',
+    example: 1288490189,
+  })
+  sizeBytes?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'SQLite only: the part of `sizeBytes` that is free space inside a file OpenWA 0.43.0 or older made. New rows use ' +
+      'it, but only a compaction gives it back to the disk (`SQLITE_COMPACT_ON_START=true`). Absent up to 64 MiB, and ' +
+      'for a file that gives its free space back by itself.',
+    example: 681574400,
+  })
+  reclaimableBytes?: number;
 }
 
 export class InfraRedisStatusDto {

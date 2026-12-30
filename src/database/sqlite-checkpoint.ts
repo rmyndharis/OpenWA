@@ -3,18 +3,22 @@ import { envWithoutNodeOptions } from '../common/utils/worker-env';
 
 // PASSIVE never waits for a lock. A connection of the worker's own keeps the copy and its syncs off the event loop.
 const CHECKPOINT_WORKER = `
-const { workerData } = require('worker_threads');
+const { parentPort, workerData } = require('worker_threads');
 const Database = require(workerData.driver);
 const db = new Database(workerData.file, { fileMustExist: true });
 try {
-  db.pragma('wal_checkpoint(PASSIVE)');
+  const [{ busy, log, checkpointed }] = db.pragma('wal_checkpoint(PASSIVE)');
+  parentPort.postMessage(busy === 0 && log === checkpointed);
 } finally {
   db.close();
 }
 `;
 
-/** Copies the WAL of a SQLite file back into the file on a worker thread; nothing to do outside WAL mode. */
-export function checkpointOffThread(file: string): Promise<void> {
+/**
+ * Copies the WAL of a SQLite file back into the file on a worker thread; nothing to do outside WAL mode. Resolves false
+ * when a part had to stay, since a reader still needs it: the WAL cannot start over then.
+ */
+export function checkpointOffThread(file: string): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(CHECKPOINT_WORKER, {
       eval: true,
@@ -23,10 +27,12 @@ export function checkpointOffThread(file: string): Promise<void> {
       env: envWithoutNodeOptions(),
       workerData: { file, driver: require.resolve('better-sqlite3') },
     });
+    let copied = false;
+    worker.once('message', (all: boolean) => (copied = all));
     // An error ends the worker and is emitted before its exit, so a failed checkpoint has rejected by then.
     worker.once('error', reject);
     worker.once('exit', code =>
-      code === 0 ? resolve() : reject(new Error(`SQLite checkpoint worker exited with code ${code}`)),
+      code === 0 ? resolve(copied) : reject(new Error(`SQLite checkpoint worker exited with code ${code}`)),
     );
   });
 }

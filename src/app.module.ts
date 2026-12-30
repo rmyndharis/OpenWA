@@ -234,7 +234,11 @@ if (dashboardServingEnabled && dashboardBuildPresent) {
           type: 'better-sqlite3' as const,
           database,
           timeout: SQLITE_BUSY_TIMEOUT_MS,
-          prepareDatabase: createSqlitePrepareDatabase(database, journalMode),
+          prepareDatabase: createSqlitePrepareDatabase(
+            database,
+            journalMode,
+            configService.get<boolean>('dataDatabase.compactOnStart', false),
+          ),
           synchronize,
           migrationsRun: !synchronize,
         };

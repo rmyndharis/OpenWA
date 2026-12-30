@@ -832,6 +832,8 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     'MAIN_DATABASE_SYNCHRONIZE',
     // Same for the data connection: on SQLite a typo silently runs the migration chain instead.
     'DATABASE_SYNCHRONIZE',
+    // `=== 'true'`: a typo starts on the file as it is, and the operator waits for space that never comes back.
+    'SQLITE_COMPACT_ON_START',
     // Read with `=== 'true'` by the plugin ingress gate: a typo turns an intentional
     // `ALLOW_UNSIGNED_INGRESS=true` back off, and a route the operator meant to open stops loading.
     'ALLOW_UNSIGNED_INGRESS',

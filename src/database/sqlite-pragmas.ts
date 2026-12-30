@@ -1,10 +1,13 @@
+import { dirname, resolve } from 'path';
 import { createLogger } from '../common/services/logger.service';
+import { compactSqliteFile } from './sqlite-compaction';
 import { tightenSqliteFilePermissions } from './sqlite-file-permissions';
 
 export type SqliteJournalMode = 'WAL' | 'DELETE';
 
 export interface BetterSqlite3Like {
   pragma(source: string, options?: { simple?: boolean }): unknown;
+  exec(source: string): unknown;
 }
 
 const logger = createLogger('SqlitePragmas');
@@ -15,6 +18,9 @@ const logger = createLogger('SqlitePragmas');
  * written meanwhile, and without a limit it kept that size until a clean stop.
  */
 const WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
+
+/** The folder this module put in SQLITE_TMPDIR, as opposed to one the operator chose. */
+let temporaryFolder: string | undefined;
 
 /**
  * Resolves the configured SQLite journal mode from environment or config.
@@ -41,18 +47,33 @@ export function parseStrictSqliteJournalMode(raw?: string): SqliteJournalMode {
  * 1. Skips `:memory:` databases.
  * 2. Tightens the database file (and any existing sidecars) to 0600 before switching journal mode
  *    so newly created `-wal` and `-shm` sidecars inherit owner-only permissions automatically.
- * 3. Configures WAL with `synchronous = NORMAL` and a 64 MiB `journal_size_limit` by default, or
+ * 3. Puts a new file in incremental auto-vacuum, so its free space can go back to the disk (see
+ *    DatabaseSpaceService). A file that has a page already keeps the mode it was made in.
+ * 4. Configures WAL with `synchronous = NORMAL` and a 64 MiB `journal_size_limit` by default, or
  *    explicitly switches back to `journal_mode = DELETE` with `synchronous = FULL` so existing WAL
  *    databases convert cleanly back to rollback-journal mode when opted out.
+ * 5. With `compactOnStart`, compacts the file. Once: a restore opens a connection with the same hook
+ *    while the gateway runs.
  */
 export function createSqlitePrepareDatabase(
   dbPath: string,
   journalMode: SqliteJournalMode = 'WAL',
+  compactOnStart = false,
 ): (db: BetterSqlite3Like) => void {
+  let compact = compactOnStart;
   return (db: BetterSqlite3Like): void => {
     if (dbPath.trim() === ':memory:') return;
 
     tightenSqliteFilePermissions([dbPath], message => logger.warn(message));
+
+    // A compaction, or the sort of an index over a large table, outgrows the 512 MB the shipped compose file and chart
+    // give /tmp. SQLite reads the variable for each temporary file.
+    if (!process.env.SQLITE_TMPDIR || process.env.SQLITE_TMPDIR === temporaryFolder) {
+      process.env.SQLITE_TMPDIR = temporaryFolder = dirname(resolve(dbPath));
+    }
+
+    // Before the journal mode, whose switch writes the first page.
+    if (Number(db.pragma('page_count', { simple: true })) === 0) db.pragma('auto_vacuum = INCREMENTAL');
 
     if (journalMode === 'WAL') {
       // SQLite answers with the mode in effect, and keeps the previous one when the filesystem cannot hold WAL.
@@ -70,6 +91,11 @@ export function createSqlitePrepareDatabase(
     } else {
       db.pragma('journal_mode = DELETE');
       db.pragma('synchronous = FULL');
+    }
+
+    if (compact) {
+      compact = false;
+      compactSqliteFile(db, dbPath);
     }
   };
 }

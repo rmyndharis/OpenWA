@@ -186,6 +186,7 @@ export default () => ({
     // points it at a temp file) so tests never write api keys into the developer's ./data/main.sqlite.
     database: process.env.MAIN_DATABASE_NAME?.trim() || './data/main.sqlite',
     journalMode: resolveSqliteJournalMode(process.env.SQLITE_JOURNAL_MODE),
+    compactOnStart: process.env.SQLITE_COMPACT_ON_START === 'true',
     // PostgreSQL settings (used when MAIN_DATABASE_TYPE=postgres). Inherit DATABASE_* by default so
     // HA deployments can share one Postgres instance without duplicating credentials, with optional
     // MAIN_DATABASE_* overrides when separating the main DB.
@@ -226,6 +227,7 @@ export default () => ({
     database: process.env.DATABASE_NAME?.trim() || './data/openwa.sqlite',
     // SQLite journal mode (used when type is sqlite): WAL (default) or DELETE (NFS/SMB opt-out)
     journalMode: resolveSqliteJournalMode(process.env.SQLITE_JOURNAL_MODE),
+    compactOnStart: process.env.SQLITE_COMPACT_ON_START === 'true',
     // Postgres database NAME (used when type is postgres). Resolved from the same
     // DATABASE_NAME env as the migration CLI (data-source.ts) so the runtime factory and
     // migrations never target different databases. Distinct sqlite-vs-pg defaults.

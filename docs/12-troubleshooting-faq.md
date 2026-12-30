@@ -1784,7 +1784,8 @@ retention/encryption to completed archives externally; see the [backup and resto
 >
 > - Set `MESSAGE_RETENTION_DAYS` (e.g. `30` or `90`), or disable downloads with `MEDIA_DOWNLOAD_ENABLED=false` for text-only storage (~1 KB/message).
 > - To offload media to `STORAGE_TYPE` (`local` or `s3`), set both `CHAT_MEDIA_ARCHIVE_ENABLED=true` and `MESSAGE_INLINE_MEDIA=archive` (plus `CHAT_MEDIA_ARCHIVE_TTL_DAYS` to expire archive files). Note the archive-mode caveats: `CHAT_MEDIA_ARCHIVE_MAX_BYTES` defaults to `25 MiB` vs `MEDIA_DOWNLOAD_MAX_BYTES` `50 MiB` (25-50 MiB files stay inline unless raised), and `CHAT_MEDIA_ARCHIVE_OUTBOUND` defaults to `false`.
-> - **SQLite `VACUUM`:** OpenWA does not run automatic `VACUUM` after retention pruning or deletes. SQLite reuses freed pages internally; stop OpenWA and run `sqlite3 ./data/openwa.sqlite "VACUUM;"` offline to shrink the file on disk (see [Disk Space Low](./11-operational-runbooks.md#runbook-disk-space-low)).
+> - **SQLite file size:** a file created by OpenWA 0.43.0 or older keeps the space of deleted rows for new ones. Set `SQLITE_COMPACT_ON_START=true` and restart to compact it once; from then on it gives free space back by itself, as a file created since does, within about 15 minutes and once more than 64 MiB is free (see [Disk Space Low](./11-operational-runbooks.md#runbook-disk-space-low)).
+> - Dashboard > Infrastructure shows the size of the database, how much of it is free space of that kind, and the size of the locally stored media.
 
 **Q: Why did my linked sessions stay `disconnected` after restarting OpenWA?**
 

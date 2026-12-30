@@ -133,7 +133,11 @@ export function mainConnectionOptions(configService: ConfigService): DataSourceO
     type: 'better-sqlite3',
     database,
     timeout: SQLITE_BUSY_TIMEOUT_MS,
-    prepareDatabase: createSqlitePrepareDatabase(database, journalMode),
+    prepareDatabase: createSqlitePrepareDatabase(
+      database,
+      journalMode,
+      configService.get<boolean>('database.compactOnStart', false),
+    ),
     entities,
     // Dedicated migrations dir for the main connection only (must NOT run the data-connection
     // migrations, which target session/webhook/message tables).
