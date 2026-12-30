@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Baileys: the chat list no longer shows a name a contact was renamed from or deleted with when the number behind the
+  chat is learned later, or when a later part of the history sync brings that name again.
+- Baileys: a chat held under a privacy id is no longer listed by the masked phone number WhatsApp sends for it once the
+  number is known, and that masked number is no longer reported as the `pushName` of the contact.
+
 ## [0.43.1] - 2026-12-30
 
 ### Added
