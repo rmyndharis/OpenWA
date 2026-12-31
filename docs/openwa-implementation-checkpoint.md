@@ -26,7 +26,7 @@ On the worker, set OPENWA_INSTANCE_ID to a unique label such as office and OPENW
 On the master, configure OPENWA_PEERS_JSON as a single-line JSON array. The sample is illustrative. Replace sample-office with the actual authorized Render service name.
 
 ```json
-[{"id":"office","origin":"https://sample-office.onrender.com","secretRef":"OPENWA_PEER_OFFICE_TOKEN"}]
+[{ "id": "office", "origin": "https://sample-office.onrender.com", "secretRef": "OPENWA_PEER_OFFICE_TOKEN" }]
 ```
 
 Set OPENWA_PEER_OFFICE_TOKEN on the master to the matching worker summary secret. Do not place the secret itself in JSON. Click Check instances on the dashboard. Registry changes use the Render environment. The registry supports up to six exact HTTPS onrender.com origins with no path. The master checks at most two in parallel, bounds the response and refuses redirects, unexpected IDs and stale data. A cold worker may need another check after waking. Unavailable is distinct from zero ready sessions.
@@ -40,7 +40,16 @@ For the existing GitHub report runner, set the optional OPENWA_SUMMARY_TOKEN Act
 The optional scheduler uses the existing PostgreSQL data connection. In Render set DURABLE_OUTBOX_ENABLED=true and OPENWA_LIVE_SEND=false. Configure OPENWA_ROUTES_JSON with a private array of up to 15 approved mappings. The following dummy example illustrates the format. Replace every placeholder privately before testing.
 
 ```json
-[{"workspace":"office","name":"sewing-test","session":"REPLACE-WITH-LOCAL-SESSION-ID","chatId":"0000000000@c.us","version":1,"template":"PPC | {text}"}]
+[
+  {
+    "workspace": "office",
+    "name": "sewing-test",
+    "session": "REPLACE-WITH-LOCAL-SESSION-ID",
+    "chatId": "0000000000@c.us",
+    "version": 1,
+    "template": "PPC | {text}"
+  }
+]
 ```
 
 Supported workspaces are office, trust-sai-dharma, trust-mahaperiyava and personal. Assign a unique name per recipient/template combination and use one {text} placeholder. Approved targets are WhatsApp contact or group IDs. Change the version whenever the template changes. Removing a route or changing its approval fingerprint cancels existing jobs for it at the next eligible check. Keep approval and opt-out records privately. Workspace labels separate routing, not staff authorization. The scheduler dispatches on the worker where the job is approved. There is no master-to-worker outbox relay in this release.

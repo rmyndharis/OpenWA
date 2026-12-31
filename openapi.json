@@ -7507,28 +7507,13 @@
         "responses": {
           "200": {
             "description": ""
-          },
-          "401": {
-            "description": "The API key is missing, unknown, revoked, or expired",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
           }
         },
+        "security": [
+          {
+            "summary-bearer": []
+          }
+        ],
         "tags": [
           "Operations"
         ]
@@ -17369,6 +17354,12 @@
         "bearerFormat": "opaque",
         "type": "http",
         "description": "METRICS_TOKEN for the GET /api/metrics scrape endpoint"
+      },
+      "summary-bearer": {
+        "scheme": "bearer",
+        "bearerFormat": "opaque",
+        "type": "http",
+        "description": "Dedicated OPENWA_SUMMARY_TOKEN for the aggregate monitoring endpoint"
       }
     },
     "schemas": {

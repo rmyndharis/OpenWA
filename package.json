@@ -505,6 +505,7 @@
     ]
   },
   "overrides": {
+    "ws": "^8.23.4",
     "@puppeteer/browsers": "3.2.1",
     "shell-quote": "^1.10.0",
     "minimatch@3": {

@@ -140,16 +140,16 @@ project, enable S3, and copy the server-side credentials from the provider's
 Add these environment settings **only in Render** (and change the Blueprint's explicit
 STORAGE_TYPE value to s3 in your deployment branch if managing it by Blueprint):
 
-| Setting | Value |
-| --- | --- |
-| STORAGE_TYPE | s3 |
-| STORAGE_REQUIRE_S3 | true |
-| S3_ENDPOINT | S3 endpoint copied from the provider, HTTPS |
-| S3_REGION | Provider's S3 region |
-| S3_BUCKET | Name of your private bucket |
-| S3_KEY_PREFIX | openwa-primary/media/ (separate prefix for second gateway) |
-| S3_ACCESS_KEY_ID | Provider-generated server credential |
-| S3_SECRET_ACCESS_KEY | Provider-generated secret |
+| Setting              | Value                                                      |
+| -------------------- | ---------------------------------------------------------- |
+| STORAGE_TYPE         | s3                                                         |
+| STORAGE_REQUIRE_S3   | true                                                       |
+| S3_ENDPOINT          | S3 endpoint copied from the provider, HTTPS                |
+| S3_REGION            | Provider's S3 region                                       |
+| S3_BUCKET            | Name of your private bucket                                |
+| S3_KEY_PREFIX        | openwa-primary/media/ (separate prefix for second gateway) |
+| S3_ACCESS_KEY_ID     | Provider-generated server credential                       |
+| S3_SECRET_ACCESS_KEY | Provider-generated secret                                  |
 
 Never reuse project-wide S3 credentials from a project containing unrelated files: Supabase S3
 keys bypass RLS and have broad project access. The strict option blocks media operations when S3

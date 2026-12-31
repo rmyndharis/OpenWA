@@ -1,4 +1,5 @@
 import type { Response } from 'undici';
+import { ApiBearerAuth } from '@nestjs/swagger';
 import {
   BadGatewayException,
   Param,
@@ -242,6 +243,7 @@ export class OperationsController {
     };
   }
   @Get('summary')
+  @ApiBearerAuth('summary-bearer')
   @Public()
   @Header('Cache-Control', 'no-store')
   summary(@Headers('authorization') auth?: string) {

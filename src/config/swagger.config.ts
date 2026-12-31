@@ -226,6 +226,15 @@ export function createSwaggerConfig(): Omit<OpenAPIObject, 'paths'> {
         },
         METRICS_BEARER_SCHEME,
       )
+      .addBearerAuth(
+        {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'opaque',
+          description: 'Dedicated OPENWA_SUMMARY_TOKEN for the aggregate monitoring endpoint',
+        },
+        'summary-bearer',
+      )
       // Apply the scheme globally so Swagger UI sends the key with every request
       // (mirrors the global ApiKeyGuard). Without this, "Authorize" is cosmetic.
       .addSecurityRequirements(API_KEY_SECURITY_SCHEME)

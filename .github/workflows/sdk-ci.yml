@@ -61,7 +61,8 @@ jobs:
 
   python:
     name: Python SDK (${{ matrix.python }})
-    runs-on: ubuntu-latest
+    # Python 3.9 builds are not published for Ubuntu 26.04.
+    runs-on: ${{ matrix.python == '3.9' && 'ubuntu-22.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
