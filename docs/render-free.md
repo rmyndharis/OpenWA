@@ -116,7 +116,14 @@ From the provider's Connect dialog, use a trusted-TLS **direct/session-mode** co
 IPv4-compatible session pooler if the direct endpoint is unreachable). Copy the host, port,
 database, username and password exactly. Do not use a transaction-mode pooler: OpenWA boot
 migrations rely on a session advisory lock and session-level settings. If certificate validation
-fails, fix the endpoint or supply a trusted CA through the host, never disable TLS checking.
+fails with `self-signed certificate in certificate chain`, download the database root CA from
+Supabase **Database Settings > SSL configuration**. In Render **Environment > Secret Files**, add
+`supabase-ca.pem` with the trusted PEM certificate
+content, then set `NODE_EXTRA_CA_CERTS=/etc/secrets/supabase-ca.pem` and redeploy. The certificate
+must come from your authenticated provider dashboard, not an unverified network peer. Keep
+`DATABASE_SSL=true` and `DATABASE_SSL_REJECT_UNAUTHORIZED=true`; never disable TLS checking.
+Node loads the extra CA when it starts, and both the data connection and the Baileys auth pool use
+its trust store. The `.dockerignore` excludes this runtime file from the build context.
 Run the schema creation SQL from the setup section.
 
 ### 2. Optional durable media in a private bucket

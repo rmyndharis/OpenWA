@@ -15,6 +15,9 @@ coverage/
 .env*
 **/.env*
 
+# Provider CA mounted at runtime by Render; never copy it into the build context.
+supabase-ca.pem
+
 # Data files — runtime state (sessions, media, databases, API keys), never
 # part of the build context
 data/
