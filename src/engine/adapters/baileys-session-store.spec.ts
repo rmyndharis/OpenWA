@@ -972,6 +972,188 @@ describe('BaileysSessionStore', () => {
       expect(names).toEqual({ '555@lid': '', '666@lid': '', '777@lid': 'Eve' });
     });
 
+    describe('a chat whose number is learned after its contact was changed', () => {
+      const NUMBER = '628999@s.whatsapp.net';
+      const listed = (s: BaileysSessionStore) => s.listChats().find(c => c.id === '111@lid');
+      const pairs = new Map<string, string>();
+      const table = {
+        getCached: (lid: string) => pairs.get(lid),
+        resolveLid: () => null,
+        lidsForPhone: () => [],
+        remember: () => Promise.resolve(true),
+      };
+      const learned: Array<[string, (s: BaileysSessionStore) => unknown]> = [
+        ['a reported pair', s => s.addLidMappings([{ lid: '111@lid', pn: NUMBER }])],
+        ['a looked-up pair', s => s.addLidMappings([{ lid: '111@lid', pn: NUMBER }], false)],
+        ['a pair of the shared table', () => pairs.set('111', '628999')],
+      ];
+      beforeEach(() => pairs.clear());
+
+      it.each(learned)(
+        'lists neither a name it was renamed from nor one it was deleted with, by %s',
+        (_what, learn) => {
+          const s = new BaileysSessionStore(table);
+          s.upsertChats([{ id: '111@lid', name: 'Carol' }]);
+          s.upsertContacts([{ id: '111@lid', title: 'Carol' }]);
+          s.upsertContacts([{ id: NUMBER, name: 'Carol' }]);
+          s.upsertContacts([{ id: NUMBER, name: 'Carol Example' }]);
+          expect(listed(s)?.name).toBe('Carol');
+          learn(s);
+          expect(listed(s)).toMatchObject({ name: 'Carol Example', phone: '628999' });
+          s.noteSyncAction({ type: 'contact', id: NUMBER, removed: true });
+          expect(listed(s)).toMatchObject({ name: '', phone: '628999' });
+          expect(s.findContact('111@lid')?.pushName).toBeUndefined();
+          // A later part of the history sync, uploaded before the contact was changed.
+          s.upsertChats([{ id: '111@lid', name: 'Carol Example' }], true);
+          s.upsertContacts([{ id: '111@lid', title: 'Carol Example' }]);
+          expect(listed(s)?.name).toBe('');
+          s.upsertContacts([{ id: '111@lid', notify: 'carol' }]);
+          expect(listed(s)?.name).toBe('carol');
+        },
+      );
+
+      it('remembers a deleted name past the cap of the contacts', () => {
+        const before = process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES;
+        process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES = '2';
+        try {
+          const s = new BaileysSessionStore();
+          s.upsertChats([{ id: '111@lid', name: 'Carol' }]);
+          s.upsertContacts([{ id: NUMBER, name: 'Carol' }]);
+          s.noteSyncAction({ type: 'contact', id: NUMBER, removed: true });
+          s.upsertContacts(['1', '2', '3', '4'].map(n => ({ id: `62811100${n}@s.whatsapp.net`, notify: `Peer ${n}` })));
+          s.addLidMappings([{ lid: '111@lid', pn: NUMBER }]);
+          expect(listed(s)?.name).toBe('');
+        } finally {
+          if (before === undefined) delete process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES;
+          else process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES = before;
+        }
+      });
+    });
+
+    describe('a former name of a contact', () => {
+      const NUMBER = '628999@s.whatsapp.net';
+      const deleted = (id: string) =>
+        store.noteSyncAction({ type: id.endsWith('@lid') ? 'lid_contact' : 'contact', id, removed: true });
+      const names = () => Object.fromEntries(store.listChats().map(c => [c.id, c.name]));
+
+      it.each([
+        ['a reported', true],
+        ['a looked-up', false],
+      ])('stays off the chat of %s privacy id that has moved to another number since', (_what, isReported) => {
+        store.addLidMappings([{ lid: '111@lid', pn: NUMBER }], isReported);
+        store.upsertChats([{ id: '111@lid', name: 'Carol' }]);
+        store.upsertContacts([{ id: NUMBER, name: 'Carol' }]);
+        deleted(NUMBER);
+        store.addLidMappings([{ lid: '111@lid', pn: '628777@s.whatsapp.net' }]);
+        expect(names()).toEqual({ '111@lid': '' });
+      });
+
+      it('stays off the chat of the number when the contact was saved under a looked-up privacy id', () => {
+        store.addLidMappings([{ lid: '111@lid', pn: NUMBER }], false);
+        store.upsertChats([
+          { id: '111@lid', name: 'Carol' },
+          { id: NUMBER, name: 'Carol' },
+        ]);
+        store.upsertContacts([{ id: '111@lid', name: 'Carol' }]);
+        deleted('111@lid');
+        expect(names()).toEqual({ '111@lid': '', '628999@c.us': '628999' });
+      });
+
+      it('stays off the chat of the number when the privacy id it was saved under is paired later', () => {
+        store.upsertChats([{ id: NUMBER, name: 'Carol' }]);
+        store.upsertContacts([{ id: '111@lid', name: 'Carol' }]);
+        deleted('111@lid');
+        store.addLidMappings([{ lid: '111@lid', pn: NUMBER }]);
+        expect(names()).toEqual({ '628999@c.us': '628999' });
+      });
+
+      it('stays off a chat held under the hosted spelling of the number', () => {
+        store.upsertChats([{ id: '628999:99@hosted', name: 'Carol' }]);
+        store.upsertContacts([{ id: NUMBER, name: 'Carol' }]);
+        deleted(NUMBER);
+        expect(names()).toEqual({ '628999@c.us': '628999' });
+      });
+
+      it('of digits alone stays off a chat whose number is not known', () => {
+        store.upsertChats([{ id: '111@lid' }]);
+        store.upsertContacts([{ id: '111@lid', title: '112' }]);
+        store.upsertContacts([{ id: '111@lid', name: '112' }]);
+        deleted('111@lid');
+        expect(names()).toEqual({ '111@lid': '' });
+      });
+
+      it('is still known when as many contacts as the cap of the store were renamed after it', () => {
+        const before = process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES;
+        process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES = '10';
+        try {
+          const s = new BaileysSessionStore();
+          const contacts = Array.from({ length: 10 }, (_, i) => ({
+            id: `62811100${i}@s.whatsapp.net`,
+            lid: `90${i}@lid`,
+          }));
+          s.upsertChats([{ id: '900@lid', name: 'Before 0' }]);
+          s.upsertContacts(contacts.map((c, i) => ({ ...c, name: `Before ${i}` })));
+          s.upsertContacts(contacts.map((c, i) => ({ ...c, name: `After ${i}` })));
+          s.noteSyncAction({ type: 'contact', id: contacts[0].id, removed: true });
+          expect(s.listChats()[0]).toMatchObject({ name: '', phone: '628111000' });
+        } finally {
+          if (before === undefined) delete process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES;
+          else process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES = before;
+        }
+      });
+
+      it('is one of the first ten, which are the ones a history sync can repeat', () => {
+        store.upsertContacts(Array.from({ length: 12 }, (_, i) => ({ id: NUMBER, name: `Carol ${i}` })));
+        deleted(NUMBER);
+        const listed = (title: string) => {
+          store.upsertChats([{ id: NUMBER, name: title }]);
+          return names()['628999@c.us'];
+        };
+        expect(listed('Carol 0')).toBe('628999');
+        expect(listed('Carol 9')).toBe('628999');
+        expect(listed('Carol 10')).toBe('Carol 10');
+      });
+    });
+
+    it('lists the display name a history chunk gives the chat of a number', () => {
+      store.upsertChats([{ id: '628222@s.whatsapp.net', displayName: 'Dave Example' }]);
+      store.upsertContacts([{ id: '628222@s.whatsapp.net', title: 'Dave Example' }]);
+      expect(store.listChats()[0].name).toBe('Dave Example');
+    });
+
+    it('lists the masked number WhatsApp sends for a privacy id only while there is nothing better', () => {
+      const masked = `+62${String.fromCharCode(0x2219).repeat(7)}99`;
+      const row = () => store.listChats()[0];
+      store.upsertChats([{ id: '111@lid', displayName: masked }]);
+      store.upsertContacts([{ id: '111@lid', title: masked }]);
+      expect(row().name).toBe(masked);
+      expect(store.findContact('111@lid')?.pushName).toBeUndefined();
+      store.addLidMappings([{ lid: '111@lid', pn: '628999@s.whatsapp.net' }]);
+      expect(row()).toMatchObject({ name: '', phone: '628999' });
+      store.upsertContacts([{ id: '111@lid', notify: 'carol' }]);
+      expect(row().name).toBe('carol');
+      expect(store.findContact('111@lid')?.pushName).toBe('carol');
+    });
+
+    it('takes a history title of digits without a letter for a number under a privacy id only, any other for a name', () => {
+      // The chat records hold no display name, as after a deletion that a new message undid.
+      store.addLidMappings([
+        { lid: '111@lid', pn: '628999@s.whatsapp.net' },
+        { lid: '333@lid', pn: '628333@s.whatsapp.net' },
+      ]);
+      store.upsertChats([{ id: '111@lid' }, { id: '222@lid' }, { id: '333@lid' }, { id: '628222@s.whatsapp.net' }]);
+      store.upsertContacts([
+        { id: '111@lid', title: '+62 ... 99' },
+        { id: '222@lid', title: 'Room 12' },
+        { id: '333@lid', title: '***' },
+        { id: '628222@s.whatsapp.net', title: '112' },
+      ]);
+      const listed = Object.fromEntries(store.listChats().map(c => [c.id, c.name]));
+      expect(listed).toEqual({ '111@lid': '', '222@lid': 'Room 12', '333@lid': '***', '628222@c.us': '112' });
+      expect(store.findContact('111@lid')?.pushName).toBeUndefined();
+      expect(store.findContact('222@lid')?.pushName).toBe('Room 12');
+    });
+
     it('lists the saved name of a contact whichever spelling it is filed under (#2498)', () => {
       const listed = (chat: string, contact: Parameters<BaileysSessionStore['upsertContacts']>[0]) => {
         const s = new BaileysSessionStore();
@@ -1019,6 +1201,13 @@ describe('BaileysSessionStore', () => {
         linked(['Bob Example', 'Bob Example', 'Bob Example']);
         store.upsertContacts([{ id: NUMBER, lid: '222@lid', name: 'Bob Example' }]);
         store.noteSyncAction({ type: 'contact', id: NUMBER, removed: true });
+        expect(names()).toEqual({ '111@lid': '', '222@lid': '', '628999@c.us': '628999' });
+      });
+
+      it('takes the name of a contact deleted under one privacy id off the other chats of the number', () => {
+        linked(['Bob Example', 'Bob Example', 'Bob Example']);
+        store.upsertContacts([{ id: '222@lid', name: 'Bob Example' }]);
+        store.noteSyncAction({ type: 'lid_contact', id: '222@lid', removed: true });
         expect(names()).toEqual({ '111@lid': '', '222@lid': '', '628999@c.us': '628999' });
       });
 

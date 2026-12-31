@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Baileys: the chat list no longer shows a name a contact was renamed from or deleted with when the number behind the
+  chat is learned later, or when a later part of the history sync brings that name again.
+- Baileys: a chat held under a privacy id is no longer listed by the masked phone number WhatsApp sends for it once the
+  number is known, and that masked number is no longer reported as the `pushName` of the contact.
 - Dashboard: a shared contact with several phones shows the number that is on WhatsApp, where it showed the first one
   listed, such as a landline.
 
