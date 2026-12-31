@@ -11,7 +11,7 @@ import {
   HttpStatus,
   ForbiddenException,
 } from '@nestjs/common';
-import { ApiTags, ApiBody, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
+import { ApiTags, ApiBody, ApiOperation, ApiResponse, ApiParam, ApiExcludeEndpoint } from '@nestjs/swagger';
 import { WebhookService } from './webhook.service';
 import { CreateWebhookDto, UpdateWebhookDto, WebhookResponseDto, WebhookTestResponseDto, WEBHOOK_EVENTS } from './dto';
 import { Capability, CurrentApiKey, RequireRole } from '../auth/decorators/auth.decorators';
@@ -20,6 +20,7 @@ import { ApiKey, ApiKeyRole } from '../auth/entities/api-key.entity';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 import { Webhook } from './entities/webhook.entity';
+import { webhookMonitoring, type WebhookMonitoringReport } from './utils/webhook-monitoring';
 
 /** The fields an update can change, in the order an audit row names them. */
 const UPDATABLE_FIELDS = ['url', 'events', 'secret', 'headers', 'filters', 'active', 'retryCount'] as const;
@@ -130,6 +131,17 @@ export class WebhookController {
   @ApiResponse({ status: 404, description: 'Webhook not found' })
   async findOne(@Param('sessionId') sessionId: string, @Param('id') id: string): Promise<WebhookResponseDto> {
     return WebhookResponseDto.fromEntity(await this.webhookService.findOne(sessionId, id));
+  }
+
+  /** Internal OpenWA Cloud monitoring route, not part of the upstream SDK contract. */
+  @ApiExcludeEndpoint()
+  @Capability(ApiKeyCapability.WEBHOOKS_READ)
+  @Get(':id/monitoring')
+  @RequireRole(ApiKeyRole.OPERATOR)
+  async monitoring(@Param('sessionId') sessionId: string, @Param('id') id: string): Promise<WebhookMonitoringReport> {
+    // The regular session guard and the scoped lookup both run before reading data.
+    await this.webhookService.findOne(sessionId, id);
+    return webhookMonitoring.report(sessionId, id);
   }
 
   @Capability(ApiKeyCapability.WEBHOOKS_WRITE, ApiKeyCapability.MESSAGES_READ)
