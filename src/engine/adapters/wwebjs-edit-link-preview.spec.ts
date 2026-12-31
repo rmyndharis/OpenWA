@@ -24,7 +24,12 @@ describe('editing a message to a text with a link', () => {
       WAWebCollections: { Msg: { get: () => shown } },
       WAWebMsgActionCapability: { canEditText: () => true, canEditCaption: () => false },
       WAWebWidFactory: { createWid: (wid: string) => wid },
-      WALinkify: { findLink: (text: string) => (text.includes(LINK) ? { url: LINK, domain: 'example.com' } : null) },
+      WALinkify: {
+        findLink: (text: string) => {
+          const url = /https:\S+/.exec(text)?.[0];
+          return url ? { url, domain: new URL(url).hostname } : null;
+        },
+      },
       WAWebLinkPreviewChatAction: { getLinkPreview: answer },
       WAWebSendMessageEditAction: { sendMessageEdit },
     };
