@@ -43,6 +43,7 @@ const ENV_KEYS = [
   'S3_ACCESS_KEY',
   'S3_SECRET_KEY',
   'S3_REPROBE_INTERVAL_MS',
+  'STORAGE_REQUIRE_S3',
 ];
 
 /** Let fire-and-forget promises (boot HeadBucket, timer-tick probes) settle before asserting. */
@@ -86,6 +87,27 @@ describe('StorageService S3 re-probe and recovery', () => {
     const logger = (svc as unknown as { logger: { warn: (...args: unknown[]) => void } }).logger;
     return jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
   }
+
+  it('strict S3 mode refuses ephemeral writes during a boot outage and permits them after recovery', async () => {
+    process.env.STORAGE_REQUIRE_S3 = 'true';
+    mockSend.mockRejectedValue(s3Error('NetworkingError'));
+    const svc = new StorageService(makeConfig());
+    try {
+      await flush();
+      await expect(svc.putFile('example.txt', Buffer.from('test'))).rejects.toThrow(/durable S3/);
+      await expect(svc.deleteFile('example.txt')).rejects.toThrow(/durable S3/);
+      await expect(svc.getFileCount()).rejects.toThrow(/durable S3/);
+      expect(fs.existsSync(path.join(localPath, 'example.txt'))).toBe(false);
+      mockSend.mockResolvedValue({});
+      await jest.advanceTimersByTimeAsync(DEFAULT_S3_REPROBE_INTERVAL_MS);
+      expect(svc.isS3Available()).toBe(true);
+      await expect(svc.putFile('example.txt', Buffer.from('test'))).resolves.toBeUndefined();
+      expect(fs.existsSync(path.join(localPath, 'example.txt'))).toBe(false);
+    } finally {
+      svc.onModuleDestroy();
+      delete process.env.STORAGE_REQUIRE_S3;
+    }
+  });
 
   it('falls back to local with a WARN when S3 is down at boot', async () => {
     mockSend.mockRejectedValue(s3Error('NetworkingError'));

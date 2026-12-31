@@ -55,6 +55,7 @@ function positiveIntFromEnv(name: string, fallback: number): number {
 export class StorageService implements OnModuleDestroy {
   private readonly logger = createLogger('StorageService');
   private readonly storageType: string;
+  private readonly requireS3 = process.env.STORAGE_REQUIRE_S3 === 'true';
   private readonly localPath: string;
   private s3Client: S3Client | null = null;
   private s3Bucket = 'openwa';
@@ -66,6 +67,9 @@ export class StorageService implements OnModuleDestroy {
   constructor(private readonly configService: ConfigService) {
     this.storageType = this.configService.get<string>('storage.type') || 'local';
     this.localPath = this.configService.get<string>('storage.localPath') || './data/media';
+    if (this.requireS3 && this.storageType !== 's3') {
+      throw new Error('STORAGE_REQUIRE_S3=true requires STORAGE_TYPE=s3');
+    }
 
     // Initialize S3 client if storage type is s3
     if (this.storageType === 's3') {
@@ -111,6 +115,7 @@ export class StorageService implements OnModuleDestroy {
           accessKeyId ? null : 'S3_ACCESS_KEY_ID',
           secretAccessKey ? null : 'S3_SECRET_ACCESS_KEY',
         ].filter((name): name is string => name !== null);
+        if (this.requireS3) throw new Error('Strict S3 storage requires both access credentials');
         this.logger.warn(
           `STORAGE_TYPE=s3 but ${missing.join(' and ')} is not set; media is being written to the ` +
             `local dir '${this.localPath}' instead of the bucket. The built-in MinIO uses ` +
@@ -169,6 +174,10 @@ export class StorageService implements OnModuleDestroy {
   }
 
   private warnLocalFallback(): void {
+    if (this.requireS3) {
+      this.logger.warn('Required S3 storage unavailable; media operations are blocked until the bucket recovers');
+      return;
+    }
     this.logger.warn(
       `S3 bucket '${this.s3Bucket}' is unavailable (${this.lastS3Error}); media storage degraded, using the ` +
         `local fallback dir '${this.localPath}'. Re-probing every ${this.s3ReprobeIntervalMs}ms; writes return ` +
@@ -242,10 +251,14 @@ export class StorageService implements OnModuleDestroy {
         // WARN (not log): the degraded window matters — media written to the local fallback dir while
         // S3 was down stays local-only; reads for those keys keep working via the NoSuchKey
         // read-through in getS3File, but the operator should reconcile/acknowledge the gap.
-        this.logger.warn(
-          `S3 bucket '${this.s3Bucket}' recovered — media storage back on S3. Files written to the local ` +
-            `fallback dir '${this.localPath}' during the outage remain there (still readable via read-through).`,
-        );
+        if (this.requireS3) {
+          this.logger.log('Required S3 storage recovered; media operations are available');
+        } else {
+          this.logger.warn(
+            `S3 bucket '${this.s3Bucket}' recovered — media storage back on S3. Files written to the local ` +
+              `fallback dir '${this.localPath}' during the outage remain there (still readable via read-through).`,
+          );
+        }
       } catch (error: unknown) {
         // still unavailable: leave s3Available false; a later poll retries after the throttle window
         this.lastS3Error = String(error);
@@ -257,7 +270,14 @@ export class StorageService implements OnModuleDestroy {
     return this.s3Available;
   }
 
+  private assertRequiredStorageReady(): void {
+    if (this.requireS3 && (!this.s3Client || !this.s3Available)) {
+      throw new Error('Required durable S3 storage is unavailable; refusing ephemeral fallback');
+    }
+  }
+
   async listFiles(): Promise<string[]> {
+    this.assertRequiredStorageReady();
     if (this.storageType === 's3' && this.s3Client && this.s3Available) {
       // Union with the local fallback dir: media written locally while S3 was down is otherwise
       // invisible to enumeration — getFile reads through to it, so a listing that omits it
@@ -282,6 +302,7 @@ export class StorageService implements OnModuleDestroy {
    * another.
    */
   async *iterateFiles(prefix = ''): AsyncGenerator<string> {
+    this.assertRequiredStorageReady();
     if (this.storageType === 's3' && this.s3Client && this.s3Available) {
       const seen = new Set<string>();
       for await (const file of this.iterateS3Files(prefix)) {
@@ -297,6 +318,7 @@ export class StorageService implements OnModuleDestroy {
   }
 
   async getFile(filePath: string): Promise<Buffer> {
+    this.assertRequiredStorageReady();
     // Mirror putFile: getLocalFile has its own isPathWithin guard, but getS3File builds
     // `${s3KeyRoot}${filePath}` with none, so contain both read backends at this boundary.
     if (!isSafeStorageKey(filePath)) {
@@ -313,6 +335,7 @@ export class StorageService implements OnModuleDestroy {
    * read-through as getFile. A missing or unreadable file rejects here rather than on the stream.
    */
   async openFile(filePath: string): Promise<ExportFileSource> {
+    this.assertRequiredStorageReady();
     if (!isSafeStorageKey(filePath)) {
       throw new Error(`Refusing to read an unsafe storage key: ${filePath}`);
     }
@@ -323,6 +346,7 @@ export class StorageService implements OnModuleDestroy {
   }
 
   async putFile(filePath: string, data: Buffer): Promise<void> {
+    this.assertRequiredStorageReady();
     // Centralized containment so BOTH backends inherit it: putLocalFile has its own isPathWithin
     // guard, but putS3File builds `${s3KeyRoot}${filePath}` with none, so reject a traversing key here.
     if (!isSafeStorageKey(filePath)) {
@@ -344,6 +368,7 @@ export class StorageService implements OnModuleDestroy {
    * S3 DeleteObject is idempotent by design) so a caller doesn't have to special-case "already gone".
    */
   async deleteFile(filePath: string): Promise<void> {
+    this.assertRequiredStorageReady();
     if (!isSafeStorageKey(filePath)) {
       throw new Error(`Refusing to delete an unsafe storage key: ${filePath}`);
     }
@@ -354,6 +379,7 @@ export class StorageService implements OnModuleDestroy {
   }
 
   async getFileCount(): Promise<{ count: number; sizeBytes: number }> {
+    this.assertRequiredStorageReady();
     if (this.storageType === 's3' && this.s3Client && this.s3Available) {
       // ListObjectsV2 already returns each object's Size, so report the real total instead of a
       // 100KB-per-file estimate — no extra API calls beyond the listing we'd do anyway.

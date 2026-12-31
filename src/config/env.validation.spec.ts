@@ -19,6 +19,33 @@ describe('validateEnv', () => {
     ).not.toThrow();
   });
 
+  it('requires S3 when durable media is explicitly selected', () => {
+    expect(() => validateEnv({ STORAGE_REQUIRE_S3: 'true' })).toThrow(/requires STORAGE_TYPE=s3/);
+    expect(() => validateEnv({ STORAGE_TYPE: 'local', STORAGE_REQUIRE_S3: 'true' })).toThrow(/requires STORAGE_TYPE=s3/);
+    expect(() => validateEnv({ STORAGE_TYPE: 's3', STORAGE_REQUIRE_S3: 'true' })).not.toThrow();
+    expect(() => validateEnv({ STORAGE_TYPE: 's3', STORAGE_REQUIRE_S3: 'yes' })).toThrow(/STORAGE_REQUIRE_S3/);
+  });
+
+  it('requires explicit verified PostgreSQL TLS for persistent Baileys auth', () => {
+    const pg = {
+      DATABASE_TYPE: 'postgres',
+      DATABASE_HOST: 'db',
+      DATABASE_USERNAME: 'u',
+      DATABASE_PASSWORD: 'p',
+      ENGINE_TYPE: 'baileys',
+      BAILEYS_AUTH_STORE: 'postgres',
+      BAILEYS_AUTH_ENCRYPTION_KEY: 'a'.repeat(32),
+      DATABASE_SSL: 'true',
+      DATABASE_SSL_REJECT_UNAUTHORIZED: 'true',
+    };
+    expect(() => validateEnv(pg)).not.toThrow();
+    expect(() => validateEnv({ ...pg, DATABASE_SSL: 'false' })).toThrow(/verified TLS/);
+    expect(() => validateEnv({ ...pg, DATABASE_SSL_REJECT_UNAUTHORIZED: 'false' })).toThrow(/verified TLS/);
+    expect(() => validateEnv({ ...pg, ENGINE_TYPE: 'whatsapp-web.js' })).toThrow(/ENGINE_TYPE=baileys/);
+    expect(() => validateEnv({ ...pg, BAILEYS_AUTH_ENCRYPTION_KEY: 'short' })).toThrow(/BAILEYS_AUTH_ENCRYPTION_KEY/);
+    expect(() => validateEnv({ BAILEYS_AUTH_STORE: 'local' })).not.toThrow();
+  });
+
   it('validates POSTGRES_SCHEMA as a legal, non-reserved Postgres identifier when set', () => {
     const pg = { DATABASE_TYPE: 'postgres', DATABASE_HOST: 'db', DATABASE_USERNAME: 'u', DATABASE_PASSWORD: 'p' };
     // unset / 'public' (default) and ordinary identifiers are fine

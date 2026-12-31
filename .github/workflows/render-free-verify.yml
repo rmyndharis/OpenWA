@@ -1,0 +1,61 @@
+name: Render Free verification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'render*.yaml'
+      - 'scripts/render-free-*'
+      - 'src/engine/adapters/baileys-postgres-auth-store*'
+      - 'src/engine/adapters/baileys-lifecycle.ts'
+      - 'src/config/env.validation*'
+      - 'src/common/storage/storage.service*'
+      - '.github/workflows/render-free-verify.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-free-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+          cache: npm
+      - run: node --test scripts/render-free-doctor.spec.mjs
+      - run: npm ci
+      - run: npm run build
+      - run: npm run dashboard:ci && npm run dashboard:build
+      - run: npx jest --runInBand src/config/env.validation.spec.ts src/engine/adapters/baileys-postgres-auth-store.spec.ts src/engine/adapters/baileys-lifecycle.spec.ts src/common/storage/storage.service.s3-reprobe.spec.ts
+      # Private, disposable local database. No external DB, secrets, or deployments.
+      - name: Verify encrypted authentication against real PostgreSQL over TLS
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          trap 'docker rm -f openwa-render-pg >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
+          openssl req -x509 -nodes -days 1 -newkey rsa:2048 -keyout "$dir/server.key" -out "$dir/server.crt" -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' -addext 'basicConstraints=critical,CA:TRUE'
+          docker run -d --name openwa-render-pg -p 127.0.0.1::5432 -e POSTGRES_USER=openwa -e POSTGRES_PASSWORD=local-disposable-test -e POSTGRES_DB=openwa postgres:16-alpine
+          for attempt in $(seq 1 60); do docker exec openwa-render-pg pg_isready -h 127.0.0.1 -U openwa -d openwa && break; sleep 1; done
+          docker exec openwa-render-pg pg_isready -h 127.0.0.1 -U openwa -d openwa
+          docker cp "$dir/server.key" openwa-render-pg:/tmp/server.key
+          docker cp "$dir/server.crt" openwa-render-pg:/tmp/server.crt
+          docker exec -u root openwa-render-pg sh -ec 'chown postgres:postgres /tmp/server.key /tmp/server.crt; chmod 600 /tmp/server.key; chmod 644 /tmp/server.crt'
+          for sql in "ALTER SYSTEM SET ssl = 'on'" "ALTER SYSTEM SET ssl_cert_file = '/tmp/server.crt'" "ALTER SYSTEM SET ssl_key_file = '/tmp/server.key'"; do
+            docker exec openwa-render-pg psql -U openwa -d openwa -v ON_ERROR_STOP=1 -c "$sql"
+          done
+          docker restart openwa-render-pg
+          for attempt in $(seq 1 60); do docker exec openwa-render-pg pg_isready -h 127.0.0.1 -U openwa -d openwa && break; sleep 1; done
+          docker exec openwa-render-pg pg_isready -h 127.0.0.1 -U openwa -d openwa
+          export OPENWA_RENDER_PG_TEST=1 DATABASE_HOST=127.0.0.1 DATABASE_NAME=openwa DATABASE_USERNAME=openwa DATABASE_PASSWORD=local-disposable-test DATABASE_SSL=true DATABASE_SSL_REJECT_UNAUTHORIZED=true
+          export DATABASE_PORT="$(docker port openwa-render-pg 5432/tcp | awk -F: '{print $NF}')"
+          export NODE_EXTRA_CA_CERTS="$dir/server.crt"
+          node --experimental-strip-types scripts/render-free-auth-pg-test.mjs

@@ -98,6 +98,9 @@ export function validateEnv(config: EnvConfig): EnvConfig {
   };
   checkEnum('ENGINE_TYPE', ['whatsapp-web.js', 'baileys']);
   checkEnum('STORAGE_TYPE', ['local', 's3']);
+  if (config.STORAGE_REQUIRE_S3 === 'true' && config.STORAGE_TYPE !== 's3') {
+    errors.push('STORAGE_REQUIRE_S3=true requires STORAGE_TYPE=s3');
+  }
   checkEnum('BAILEYS_AUTH_STORE', ['local', 'postgres']);
   if (config.BAILEYS_AUTH_STORE === 'postgres') {
     if (dbType !== 'postgres' || config.DATABASE_SSL !== 'true' || config.DATABASE_SSL_REJECT_UNAUTHORIZED === 'false') {
@@ -567,6 +570,7 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     // `!== 'false'`: a typo keeps SSRF protection on (safe) or contact enrichment off — either way
     // the webhook payload an integrator receives is not the one the operator configured.
     'WEBHOOK_SSRF_PROTECT',
+    'STORAGE_REQUIRE_S3',
     'WEBHOOK_CONTACT_DETAILS',
     // `!== 'false'`: a typo keeps caller-supplied URL fetches on the session proxy, the safe value,
     // but an operator whose proxy cannot reach arbitrary media hosts asked for the opposite and

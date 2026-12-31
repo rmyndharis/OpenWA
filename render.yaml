@@ -13,6 +13,9 @@ services:
     envVars:
       - key: NODE_ENV
         value: "production"
+      # Match the port used by the existing Docker image healthcheck.
+      - key: PORT
+        value: "2785"
       - key: ENGINE_TYPE
         value: "baileys"
       - key: MAX_CONCURRENT_SESSIONS
@@ -35,6 +38,12 @@ services:
         value: "postgres"
       - key: BAILEYS_SYNC_FULL_HISTORY
         value: "false"
+      - key: BAILEYS_SESSION_STORE_MAX_ENTRIES
+        value: "1000"
+      - key: BAILEYS_CHAT_STATE_CACHE_MAX
+        value: "1000"
+      - key: BAILEYS_MESSAGE_STORE_LIMIT
+        value: "1000"
       - key: REDIS_ENABLED
         value: "false"
       - key: QUEUE_ENABLED
@@ -51,6 +60,9 @@ services:
         value: "false"
       - key: ENABLE_SWAGGER
         value: "false"
+      # Local media is ephemeral; see the optional private S3 setup in docs/render-free.md.
+      - key: STORAGE_TYPE
+        value: "local"
       - key: MEDIA_DOWNLOAD_MAX_BYTES
         value: "8388608"
       - key: BODY_SIZE_LIMIT
@@ -66,7 +78,9 @@ services:
       - key: WEBHOOK_DISPATCH_MAX_QUEUED
         value: "32"
       - key: WEBHOOK_MEDIA_INLINE_MAX_BYTES
-        value: "4194304"
+        value: "524288"
+      - key: WEBHOOK_MAX_PAYLOAD_BYTES
+        value: "1048576"
       - key: MEDIA_CONVERSION_ENABLED
         value: "true"
       - key: MEDIA_CONVERSION_CONCURRENCY
