@@ -125,7 +125,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     } else {
       this.logger.log('  🔑 API Key:');
     }
-    this.logger.log(`     ${bannerKeyLine(displayKey, isNewKey)}`);
+    this.logger.log(`     ${isNewKey && process.env.API_MASTER_KEY?.trim() ? '(configured in API_MASTER_KEY)' : bannerKeyLine(displayKey, isNewKey)}`);
     this.logger.log('');
     this.logger.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
     this.logger.log('');

@@ -264,6 +264,10 @@ The image can also start as the `openwa` user directly (uid/gid 997: `--user 997
 
 ---
 
+## Render Free deployment
+
+Use [the Render Free setup guide](docs/render-free.md) and the root `render.yaml` for a single low-memory Baileys gateway. `render.dual.yaml` is an optional two-service profile for separate workloads in the same workspace. The free tier has idle sleep and shared compute-hour limits; this is not a guaranteed 24/7 production deployment.
+
 ## 🏭 Production Deployment
 
 For production, use the main `docker-compose.yml` with optional services:

@@ -16,6 +16,7 @@ import { createProxyDispatcher, hasUnauthenticatableSocks4Credentials } from '..
 import { type createLogger } from '../../common/services/logger.service';
 import { BaileysAdapterConfig } from '../types/baileys.types';
 import { useAtomicMultiFileAuthState } from './baileys-auth-store';
+import { clearPostgresAuthState, postgresAuthEnabled, usePostgresAuthState } from './baileys-postgres-auth-store';
 import { createBaileysLogger } from './baileys-logger';
 import { BaileysVersionResolver } from './baileys-version-resolver';
 import { unappliedPatches, unappliedPatchesMessage } from './engine-patch-status';
@@ -297,7 +298,9 @@ export class BaileysLifecycle {
       }
     }
     const b = await this.loadLib();
-    const { state, saveCreds } = await useAtomicMultiFileAuthState(this.host.authPath, b, this.host.logger);
+    const { state, saveCreds } = postgresAuthEnabled()
+      ? await usePostgresAuthState(this.host.config.dbSessionId, b)
+      : await useAtomicMultiFileAuthState(this.host.authPath, b, this.host.logger);
     const version = await this.versionResolver.resolve(b, { dispatcher: this.fetchDispatcher() });
     // BaileysLogger matches ILogger exactly; cast needed because the module resolves the type
     // through a deep import path that TypeScript does not auto-unify here. Shared by the key
@@ -993,6 +996,7 @@ export class BaileysLifecycle {
    */
   private async clearAuthState(): Promise<void> {
     try {
+      if (postgresAuthEnabled()) await clearPostgresAuthState(this.host.config.dbSessionId);
       await fs.promises.rm(this.host.authPath, { recursive: true, force: true });
       this.host.logger.log('Cleared Baileys auth state', { authPath: this.host.authPath });
     } catch (err) {

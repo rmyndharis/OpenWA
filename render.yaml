@@ -1,0 +1,93 @@
+# Free-tier gateway. Use a separate durable PostgreSQL provider; no paid resources are provisioned.
+# This is an on-demand service, not an always-on SLA. See docs/render-free.md.
+services:
+  - type: web
+    name: openwa-primary
+    runtime: docker
+    plan: free
+    region: singapore
+    autoDeployTrigger: "off"
+    dockerfilePath: ./Dockerfile
+    dockerCommand: node --max-old-space-size=256 dist/main
+    healthCheckPath: /api/health/ready
+    envVars:
+      - key: NODE_ENV
+        value: "production"
+      - key: ENGINE_TYPE
+        value: "baileys"
+      - key: MAX_CONCURRENT_SESSIONS
+        value: "1"
+      - key: AUTO_START_SESSIONS
+        value: "true"
+      - key: DATABASE_TYPE
+        value: "postgres"
+      - key: DATABASE_PORT
+        value: "5432"
+      - key: DATABASE_SSL
+        value: "true"
+      - key: DATABASE_SSL_REJECT_UNAUTHORIZED
+        value: "true"
+      - key: DATABASE_SYNCHRONIZE
+        value: "false"
+      - key: DATABASE_POOL_SIZE
+        value: "2"
+      - key: BAILEYS_AUTH_STORE
+        value: "postgres"
+      - key: BAILEYS_SYNC_FULL_HISTORY
+        value: "false"
+      - key: REDIS_ENABLED
+        value: "false"
+      - key: QUEUE_ENABLED
+        value: "false"
+      - key: CACHE_ENABLED
+        value: "false"
+      - key: POSTGRES_BUILTIN
+        value: "false"
+      - key: REDIS_BUILTIN
+        value: "false"
+      - key: MINIO_BUILTIN
+        value: "false"
+      - key: MCP_ENABLED
+        value: "false"
+      - key: ENABLE_SWAGGER
+        value: "false"
+      - key: MEDIA_DOWNLOAD_MAX_BYTES
+        value: "8388608"
+      - key: BODY_SIZE_LIMIT
+        value: "12mb"
+      - key: INFLIGHT_BODY_BUDGET_BYTES
+        value: "25165824"
+      - key: INBOUND_MEDIA_CONCURRENCY
+        value: "1"
+      - key: INBOUND_MEDIA_GLOBAL_CONCURRENCY
+        value: "1"
+      - key: WEBHOOK_DISPATCH_CONCURRENCY
+        value: "2"
+      - key: WEBHOOK_DISPATCH_MAX_QUEUED
+        value: "32"
+      - key: WEBHOOK_MEDIA_INLINE_MAX_BYTES
+        value: "4194304"
+      - key: MEDIA_CONVERSION_ENABLED
+        value: "true"
+      - key: MEDIA_CONVERSION_CONCURRENCY
+        value: "1"
+      - key: MEDIA_CONVERSION_MAX_OUTPUT_BYTES
+        value: "8388608"
+      - key: LOG_LEVEL
+        value: "info"
+      - key: POSTGRES_SCHEMA
+        value: "openwa_primary"
+      - key: DATABASE_HOST
+        sync: false
+      - key: DATABASE_NAME
+        sync: false
+      - key: DATABASE_USERNAME
+        sync: false
+      - key: DATABASE_PASSWORD
+        sync: false
+      - key: API_MASTER_KEY
+        generateValue: true
+      - key: API_KEY_PEPPER
+        generateValue: true
+      - key: BAILEYS_AUTH_ENCRYPTION_KEY
+        generateValue: true

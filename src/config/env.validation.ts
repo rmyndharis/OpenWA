@@ -98,6 +98,16 @@ export function validateEnv(config: EnvConfig): EnvConfig {
   };
   checkEnum('ENGINE_TYPE', ['whatsapp-web.js', 'baileys']);
   checkEnum('STORAGE_TYPE', ['local', 's3']);
+  checkEnum('BAILEYS_AUTH_STORE', ['local', 'postgres']);
+  if (config.BAILEYS_AUTH_STORE === 'postgres') {
+    if (dbType !== 'postgres' || config.DATABASE_SSL !== 'true' || config.DATABASE_SSL_REJECT_UNAUTHORIZED === 'false') {
+      errors.push('BAILEYS_AUTH_STORE=postgres requires PostgreSQL with verified TLS');
+    }
+    if (config.ENGINE_TYPE !== 'baileys') errors.push('BAILEYS_AUTH_STORE=postgres requires ENGINE_TYPE=baileys');
+    if ((str('BAILEYS_AUTH_ENCRYPTION_KEY')?.length ?? 0) < 32) {
+      errors.push('BAILEYS_AUTH_ENCRYPTION_KEY must be a stable random secret of at least 32 characters');
+    }
+  }
   // The S3 key root. A prefix that is absolute, traverses, or is only slashes would put this
   // deployment's objects (and its orphan sweeps' deletes) at the bucket root or outside its own root;
   // one with an empty or '.' segment builds keys an S3-compatible store refuses on every write.
