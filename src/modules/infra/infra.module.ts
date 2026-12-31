@@ -1,3 +1,7 @@
+import { MessageModule } from '../message/message.module';
+import { OutboxService } from './outbox.service';
+import { OutboxController } from './outbox.controller';
+import { OperationsController } from './operations.controller';
 import { Module, DynamicModule, Type } from '@nestjs/common';
 import { InfraStatusController } from './infra-status.controller';
 import { InfraConfigController } from './infra-config.controller';
@@ -20,8 +24,15 @@ if (process.env.QUEUE_ENABLED === 'true') {
 @Module({
   // SessionModule gives InfraDataService the live-engine registry for the import pre-flight
   // orphan check. Its own imports (WebhookModule, StatusStoreModule) never point back here — no cycle.
-  imports: [EngineModule, DockerModule, SessionModule, ...queueModules],
-  controllers: [InfraStatusController, InfraConfigController, InfraDataController, InfraStorageController],
-  providers: [InfraDataService],
+  imports: [MessageModule, EngineModule, DockerModule, SessionModule, ...queueModules],
+  controllers: [
+    OutboxController,
+    OperationsController,
+    InfraStatusController,
+    InfraConfigController,
+    InfraDataController,
+    InfraStorageController,
+  ],
+  providers: [InfraDataService, OutboxService],
 })
 export class InfraModule {}

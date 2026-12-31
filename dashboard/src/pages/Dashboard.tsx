@@ -1,3 +1,4 @@
+import { Operations } from '../components/Operations';
 import { Suspense } from 'react';
 import { lazyWithRetry as lazy } from '../utils/lazyWithRetry';
 import { useNavigate } from 'react-router-dom';
@@ -142,6 +143,7 @@ export function Dashboard() {
         refreshing={refreshingStats}
       />
 
+      {isAdmin && stats?.occupiedSlots !== undefined && <Operations />}
       <div className="stats-grid">
         {statsCards.map(({ label, value, icon: Icon, detail }) => (
           <div key={label} className="stat-card">

@@ -1510,3 +1510,59 @@ export const statsApi = {
   getOverview: () => request<OverviewStats>('/stats/overview'),
   getMessages: (period: StatsPeriod) => request<MessageStats>(`/stats/messages?period=${period}`),
 };
+
+export interface OperationsSnapshot {
+  outbox?: boolean;
+  at: number;
+  rss: number;
+  heap: number;
+  container: number | null;
+  limit: number | null;
+  pressure: string;
+  cpuPercent: number | null;
+  uptime: number;
+  ready: number | null;
+  stopped: number | null;
+  attention: number | null;
+  reconnects: number;
+  loops: number;
+  messages: Record<string, number> | null;
+}
+export const operationsApi = {
+  local: (signal: AbortSignal) => request<OperationsSnapshot>('/operations/local', { signal }),
+  control: (id: string, action: 'start' | 'stop' | 'qr') =>
+    request<{ qrCode?: string }>('/operations/peers/' + encodeURIComponent(id) + '/' + action, { method: 'POST' }),
+  peers: (signal: AbortSignal) =>
+    request<{ controllable?: boolean; id: string; at: number | null; rss: number | null; ready: number | null }[]>(
+      '/operations/peers',
+      {
+        signal,
+      },
+    ),
+};
+export type Draft = { route: string; reference: string; text: string; due: string };
+export const workflowsApi = {
+  list: () =>
+    request<{
+      live: boolean;
+      routes: { name: string; workspace: string; version: number }[];
+      jobs: {
+        id: string;
+        route: string;
+        due: string;
+        state: string;
+        attempts: number;
+        reason: string | null;
+        receipt?: string | null;
+      }[];
+    }>('/workflows'),
+  preview: (draft: Draft) =>
+    request<{ body: string; recipient: string; confirm: string; workspace: string; version: number }>(
+      '/workflows/preview',
+      { method: 'POST', body: JSON.stringify(draft) },
+    ),
+  approve: (draft: Draft, confirm: string) =>
+    request<{ id: string }>('/workflows/approve', { method: 'POST', body: JSON.stringify({ ...draft, confirm }) }),
+  change: (id: string, action: 'cancel' | 'retry') =>
+    request('/workflows/' + encodeURIComponent(id) + '/' + action, { method: 'POST' }),
+};

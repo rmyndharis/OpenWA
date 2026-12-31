@@ -1,0 +1,110 @@
+.ops-panel {
+  padding: 1.15rem;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--bg-card);
+  box-shadow: var(--shadow-sm);
+  margin-bottom: 1.25rem;
+}
+.ops-panel header,
+.ops-panel button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.ops-panel header > svg {
+  color: var(--primary-text);
+}
+.ops-panel header small {
+  margin-inline-end: auto;
+}
+.ops-panel small,
+.ops-panel p {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.ops-panel button {
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.78rem;
+  color: var(--primary-text);
+  background: var(--primary-soft);
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-radius: 9px;
+}
+.ops-panel button:disabled {
+  opacity: 0.5;
+}
+.ops-readings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+.ops-readings > div {
+  display: grid;
+  align-content: start;
+  gap: 0.25rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.7rem;
+}
+.ops-warning {
+  color: var(--warning-text);
+}
+.ops-panel p {
+  margin: 0.8rem 0 0;
+}
+.ops-outbox {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+.ops-outbox summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.ops-outbox fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 1rem;
+  min-width: 0;
+  padding: 1rem 0;
+  border: 0;
+}
+.ops-outbox label {
+  display: grid;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  min-width: 0;
+}
+.ops-outbox :is(input, textarea, select, pre) {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: inherit;
+  font: inherit;
+  padding: 0.7rem;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ops-outbox .ops-body {
+  grid-column: 1/-1;
+}
+.ops-job {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border);
+  margin-top: 0.8rem;
+  padding-top: 0.8rem;
+  font-size: 0.84rem;
+}
+.ops-job small {
+  margin-inline-end: auto;
+}
