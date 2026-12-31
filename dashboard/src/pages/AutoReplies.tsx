@@ -128,9 +128,7 @@ export function AutoReplies() {
   const filteredRules = useMemo(() => {
     const query = searchTerm.trim().toLowerCase();
     if (!query) return rules;
-    return rules.filter(rule =>
-      [rule.name, rule.replyText].some(value => value.toLowerCase().includes(query)),
-    );
+    return rules.filter(rule => [rule.name, rule.replyText].some(value => value.toLowerCase().includes(query)));
   }, [searchTerm, rules]);
   const isSaving = createMutation.isPending || updateMutation.isPending;
 
@@ -159,9 +157,7 @@ export function AutoReplies() {
 
   const matchSummary = (rule: AutomationRule): string => {
     const conditions = rule.conditions?.conditions ?? [];
-    const body = conditions.find(
-      c => c.field === 'body' && (c.operator === 'contains' || c.operator === 'equals'),
-    );
+    const body = conditions.find(c => c.field === 'body' && (c.operator === 'contains' || c.operator === 'equals'));
     if (!body || typeof body.value !== 'string') return t('autoReplies.matchAnyShort');
     return body.operator === 'equals'
       ? t('autoReplies.matchEqualsShort', { text: body.value })
@@ -169,7 +165,10 @@ export function AutoReplies() {
   };
 
   const canSave =
-    !!selectedSessionId && !!form.name.trim() && !!form.replyText.trim() && (form.matchMode === 'any' || !!form.matchText.trim());
+    !!selectedSessionId &&
+    !!form.name.trim() &&
+    !!form.replyText.trim() &&
+    (form.matchMode === 'any' || !!form.matchText.trim());
 
   const handleSave = async () => {
     if (!canSave) return;
@@ -417,9 +416,7 @@ export function AutoReplies() {
                 <select
                   id="ar-2"
                   value={form.matchMode}
-                  onChange={event =>
-                    setForm({ ...form, matchMode: event.target.value as MatchMode })
-                  }
+                  onChange={event => setForm({ ...form, matchMode: event.target.value as MatchMode })}
                   disabled={!canWrite}
                 >
                   <option value="any">{t('autoReplies.matchAny')}</option>
@@ -461,9 +458,7 @@ export function AutoReplies() {
                   min={0}
                   max={86400}
                   value={form.cooldownSeconds}
-                  onChange={event =>
-                    setForm({ ...form, cooldownSeconds: Number(event.target.value) })
-                  }
+                  onChange={event => setForm({ ...form, cooldownSeconds: Number(event.target.value) })}
                   disabled={!canWrite}
                 />
                 <p className="autoreplies-hint">{t('autoReplies.cooldownHint')}</p>

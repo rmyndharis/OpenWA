@@ -21,14 +21,19 @@ function ordered<T>(id: string, run: () => Promise<T>): Promise<T> {
   const work = (chains.get(id) ?? Promise.resolve()).then(run);
   const done = work.catch(() => undefined);
   chains.set(id, done);
-  void done.then(() => { if (chains.get(id) === done) chains.delete(id); });
+  void done.then(() => {
+    if (chains.get(id) === done) chains.delete(id);
+  });
   return work;
 }
 
 function getDatabase() {
   if (database) return database;
-  if (process.env.DATABASE_TYPE !== 'postgres' || process.env.DATABASE_SSL !== 'true' ||
-      process.env.DATABASE_SSL_REJECT_UNAUTHORIZED === 'false') {
+  if (
+    process.env.DATABASE_TYPE !== 'postgres' ||
+    process.env.DATABASE_SSL !== 'true' ||
+    process.env.DATABASE_SSL_REJECT_UNAUTHORIZED === 'false'
+  ) {
     throw new Error('Postgres Baileys auth requires DATABASE_TYPE=postgres and verified database TLS');
   }
   const schema = process.env.POSTGRES_SCHEMA || 'public';
@@ -48,7 +53,9 @@ function getDatabase() {
     statement_timeout: 15_000,
     allowExitOnIdle: true,
   });
-  pool.on('error', () => { console.warn('[Baileys auth] Idle database connection failed; the pool will reconnect on demand'); });
+  pool.on('error', () => {
+    console.warn('[Baileys auth] Idle database connection failed; the pool will reconnect on demand');
+  });
   // The optional store is not included in the normal data export (it holds live credentials).
   // The FK guarantees a deleted session cannot retain or recreate its credentials.
   const ready = pool.query(`CREATE TABLE IF NOT EXISTS ${table} (
@@ -68,7 +75,8 @@ function getDatabase() {
 
 function encryptionKey(): Buffer {
   const secret = process.env.BAILEYS_AUTH_ENCRYPTION_KEY;
-  if (!secret || secret.length < 32) throw new Error('BAILEYS_AUTH_ENCRYPTION_KEY must be a stable random secret of at least 32 characters');
+  if (!secret || secret.length < 32)
+    throw new Error('BAILEYS_AUTH_ENCRYPTION_KEY must be a stable random secret of at least 32 characters');
   return createHash('sha256').update(secret, 'utf8').digest();
 }
 
@@ -156,8 +164,12 @@ export async function usePostgresAuthState(
         return lib.initAuthCreds();
       }
       // Wrong encryption key or corruption fails closed rather than replacing the linked identity.
-      const value: unknown = JSON.parse(openAuthValue(key, context(id, 'credentials', 'creds'), result.rows[0].payload), lib.BufferJSON.reviver);
-      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid persisted Baileys credentials');
+      const value: unknown = JSON.parse(
+        openAuthValue(key, context(id, 'credentials', 'creds'), result.rows[0].payload),
+        lib.BufferJSON.reviver,
+      );
+      if (!value || typeof value !== 'object' || Array.isArray(value))
+        throw new Error('Invalid persisted Baileys credentials');
       return value as AuthenticationCreds;
     });
     active.set(id, token);
@@ -173,7 +185,9 @@ export async function usePostgresAuthState(
         creds,
         keys: {
           get: async <T extends keyof SignalDataTypeMap>(category: T, ids: string[]) => {
-            const result: { [keyId: string]: SignalDataTypeMap[T] } = Object.create(null) as { [keyId: string]: SignalDataTypeMap[T] };
+            const result: { [keyId: string]: SignalDataTypeMap[T] } = Object.create(null) as {
+              [keyId: string]: SignalDataTypeMap[T];
+            };
             if (ids.length === 0) return result;
             return run(async (client, table) => {
               const rows = await client.query<{ key_id: string; payload: string }>(
@@ -191,7 +205,7 @@ export async function usePostgresAuthState(
                   if (typeof value !== 'object' || Array.isArray(value)) {
                     throw new Error('Invalid persisted app-state-sync-key');
                   }
-                  value = lib.proto.Message.AppStateSyncKeyData.fromObject(value as Record<string, unknown>);
+                  value = lib.proto.Message.AppStateSyncKeyData.fromObject(value);
                 }
                 result[row.key_id] = value as SignalDataTypeMap[T];
               }
@@ -213,7 +227,9 @@ export async function usePostgresAuthState(
       },
       saveCreds: () => {
         const payload = encode('credentials', 'creds', creds);
-        return run((client, table) => writeEntries(client, table, id, [{ category: 'credentials', key_id: 'creds', payload }]));
+        return run((client, table) =>
+          writeEntries(client, table, id, [{ category: 'credentials', key_id: 'creds', payload }]),
+        );
       },
     };
   });

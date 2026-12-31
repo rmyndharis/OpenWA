@@ -1522,6 +1522,7 @@ export interface OperationsSnapshot {
   cpuPercent: number | null;
   uptime: number;
   ready: number | null;
+  engineReady?: number | null;
   stopped: number | null;
   attention: number | null;
   reconnects: number;
@@ -1533,12 +1534,18 @@ export const operationsApi = {
   control: (id: string, action: 'start' | 'stop' | 'qr') =>
     request<{ qrCode?: string }>('/operations/peers/' + encodeURIComponent(id) + '/' + action, { method: 'POST' }),
   peers: (signal: AbortSignal) =>
-    request<{ controllable?: boolean; id: string; at: number | null; rss: number | null; ready: number | null }[]>(
-      '/operations/peers',
+    request<
       {
-        signal,
-      },
-    ),
+        controllable?: boolean;
+        id: string;
+        at: number | null;
+        rss: number | null;
+        ready: number | null;
+        engineReady?: number | null;
+      }[]
+    >('/operations/peers', {
+      signal,
+    }),
 };
 export type Draft = { route: string; reference: string; text: string; due: string };
 export const workflowsApi = {

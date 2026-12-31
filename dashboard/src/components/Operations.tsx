@@ -1,3 +1,4 @@
+import { retryDashboardQuery } from '../utils/gatewayRetry';
 import { useState, useEffect } from 'react';
 import { Outbox } from './Outbox';
 import { useQuery } from '@tanstack/react-query';
@@ -57,7 +58,7 @@ export function Operations() {
   const local = useQuery({
     queryKey: ['operations', 'local'],
     queryFn: ({ signal }) => operationsApi.local(signal),
-    retry: false,
+    retry: retryDashboardQuery,
     refetchInterval: 60000,
     refetchIntervalInBackground: false,
     gcTime: 0,
@@ -69,7 +70,7 @@ export function Operations() {
     retry: false,
     gcTime: 0,
   });
-  const s = local.data;
+  const s = local.isError ? undefined : local.data;
   const m = s?.messages;
   const healthy = s?.pressure === 'normal';
   return (
@@ -79,7 +80,7 @@ export function Operations() {
         <strong>Gateway health</strong>
         <small>
           {local.isError
-            ? 'Unavailable · previous values may be stale'
+            ? 'Gateway unavailable · refresh to check again'
             : s
               ? new Date(s.at).toLocaleTimeString()
               : 'Checking…'}
@@ -110,11 +111,16 @@ export function Operations() {
             </small>
           </div>
           <div>
-            <small>WhatsApp · saved state</small>
+            <small>WhatsApp · local engine</small>
             <b>
-              {s.ready ?? '—'} ready · {s.stopped ?? '—'} stopped
+              {s.engineReady ?? '—'} ready · {s.stopped ?? '—'} stopped
             </b>
             <small>
+              {s.ready != null && s.engineReady != null && s.ready !== s.engineReady && (
+                <span className="ops-warning" role="status">
+                  Saved and live counts differ. Check Sessions.{' '}
+                </span>
+              )}
               {s.attention ?? '—'} need review · {s.reconnects} retries / {s.loops} loop alerts since boot
             </small>
           </div>
@@ -140,7 +146,7 @@ export function Operations() {
               <strong>{p.id}</strong> ·{' '}
               {p.at === null
                 ? 'Unavailable'
-                : p.rss + ' MiB RSS · ' + (p.ready ?? '—') + ' ready · ' + new Date(p.at).toLocaleString()}
+                : p.rss + ' MiB RSS · ' + (p.engineReady ?? '—') + ' live · ' + new Date(p.at).toLocaleString()}
             </p>
             {p.controllable && <PeerActions id={p.id} refresh={() => void fleet.refetch()} />}
           </div>

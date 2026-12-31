@@ -31,7 +31,18 @@ async function main() {
     'https://sample.onrender.com@other.com',
   ])
     assert.throws(() => ops.peers(JSON.stringify([{ ...peer, origin }])));
-  const gateway = new ops.OperationsController(db);
+  const engines = { isLocalEngineReady: id => id === 'active' };
+  const gateway = new ops.OperationsController(db, engines);
+  const saved = [
+    { id: 'active', status: 'ready' },
+    { id: 'stale', status: 'ready' },
+  ];
+  const sample = new ops.OperationsController({ ...db, getRepository: () => ({ find: async () => saved }) }, engines);
+  const counts = await sample.sample();
+  assert.equal(counts.ready, 2);
+  assert.equal(counts.engineReady, 1);
+  saved[0].desiredState = 'stopped';
+  assert.equal((await sample.sample()).engineReady, 0);
   const guard = require('../dist/common/security/ssrf-guard');
   const session = '00000000-0000-4000-8000-000000000001';
   process.env.OPENWA_PEERS_JSON = JSON.stringify([peer]);
@@ -98,6 +109,7 @@ async function main() {
   process.env.OPENWA_LIVE_SEND = 'false';
   const submit = () => service.submit(draft(), 'test-admin');
   const job = await submit();
+  assert.match(job.id, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
   assert.deepEqual(await submit(), job);
   await assert.rejects(service.submit({ ...draft(), text: 'tampered' }, 'admin'));
   await service.dispatch();

@@ -1,3 +1,4 @@
+import { createLogger } from '../../common/services/logger.service';
 import { Controller, Get, Req, ServiceUnavailableException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { HealthCheckResponseDto, LivenessResponseDto, ReadinessResponseDto } from './dto/health-response.dto';
@@ -51,6 +52,10 @@ export class HealthController {
     // cap a key-probing flood would turn the audit trail into the flood's storage.
     this.authFailureAuditLimiter = new SlidingWindowLimiter(10, 60_000);
   }
+
+  private readonly logger = createLogger('HealthController');
+  private lastFailure = '';
+  private readonly probes = new Map<DataSource, Promise<unknown>>();
 
   private readonly authFailureAuditLimiter: SlidingWindowLimiter;
 
@@ -139,7 +144,13 @@ export class HealthController {
       dataDatabase: { status: data },
     };
 
-    if (main === 'down' || data === 'down') {
+    const failure = main === 'down' || data === 'down' ? 'main=' + main + ' data=' + data : '';
+    if (failure !== this.lastFailure) {
+      this.lastFailure = failure;
+      if (failure) this.logger.warn('Database readiness failed: ' + failure);
+      else this.logger.log('Database readiness recovered');
+    }
+    if (failure) {
       // 503 so orchestrators/LBs stop routing traffic to a node with a dead DB.
       throw new ServiceUnavailableException({ status: 'error', details });
     }
@@ -149,7 +160,14 @@ export class HealthController {
 
   private async probeDatabase(dataSource: DataSource): Promise<'up' | 'down'> {
     try {
-      await this.withTimeout(dataSource.query('SELECT 1'), READINESS_PROBE_TIMEOUT_MS);
+      // A timed out caller does not cancel its SQL. Share the actual query until it
+      // settles, including across timeouts. Never cache a previous success.
+      let work = this.probes.get(dataSource);
+      if (!work) {
+        work = dataSource.query('SELECT 1').finally(() => this.probes.delete(dataSource));
+        this.probes.set(dataSource, work);
+      }
+      await this.withTimeout(work, READINESS_PROBE_TIMEOUT_MS);
       return 'up';
     } catch {
       return 'down';

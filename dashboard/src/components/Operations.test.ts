@@ -18,6 +18,7 @@ test('health and worker status are independent, preview precedes approval', asyn
         outbox: true,
         at: Date.now(),
         rss: 211,
+        engineReady: 0,
         container: null,
         limit: null,
         pressure: 'normal',
@@ -48,6 +49,7 @@ test('health and worker status are independent, preview precedes approval', asyn
   try {
     rtl.render(createElement(QueryClientProvider, { client }, createElement(Operations)));
     await rtl.screen.findByText('5 delivered or read');
+    await rtl.screen.findByText(/0 ready ·/);
     assert.equal(
       paths.some(p => p.endsWith('peers')),
       false,

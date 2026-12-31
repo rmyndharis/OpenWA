@@ -1074,7 +1074,9 @@ describe('SessionService', () => {
         if (key === 'sessions.maxConcurrent') return 1;
         return def as T;
       });
-      (repository.findOne as jest.Mock).mockImplementation(async ({ where: { id } }) => createMockSession({ id }));
+      (repository.findOne as jest.Mock).mockImplementation(({ where: { id } }: { where: { id: string } }) =>
+        Promise.resolve(createMockSession({ id })),
+      );
       (repository.update as jest.Mock).mockResolvedValue({ affected: 1 });
       (engineFactory.create as jest.Mock).mockClear().mockReturnValue(mockEngine);
 
@@ -1082,7 +1084,8 @@ describe('SessionService', () => {
       expect(first.status).toBe('fulfilled');
       expect(second.status).toBe('rejected');
       if (second.status === 'rejected') {
-        expect(second.reason.getResponse()).toMatchObject({ code: 'SESSION_CAPACITY_REACHED' });
+        expect(second.reason).toBeInstanceOf(HttpException);
+        expect((second.reason as HttpException).getResponse()).toMatchObject({ code: 'SESSION_CAPACITY_REACHED' });
       }
       expect(engineFactory.create).toHaveBeenCalledTimes(1);
       expect(service.getActiveSessionIds()).toEqual(['sess-uuid-1']);

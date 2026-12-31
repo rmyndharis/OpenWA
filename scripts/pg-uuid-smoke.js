@@ -13,7 +13,8 @@ const { DataSource } = require('typeorm');
 
 // @PrimaryColumn tables: their `id` is supplied by the application, so it legitimately has NO DB default.
 // Everything else with an `id` column is expected to be a generated-uuid PK that MUST carry a default.
-const APP_GENERATED_ID_TABLES = ['ingress_events', 'plugin_instances'];
+// OutboxService.submit also supplies a randomUUID on every insert, covered by the outbox integration test.
+const APP_GENERATED_ID_TABLES = ['ingress_events', 'plugin_instances', 'openwa_outbox'];
 
 async function main() {
   // Mirror the migration CLI (data-source.ts): a non-public POSTGRES_SCHEMA sets the session

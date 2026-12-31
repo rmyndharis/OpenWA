@@ -44,7 +44,7 @@ jobs:
           trap 'docker rm -f openwa-render-pg >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
           openssl req -x509 -nodes -days 1 -newkey rsa:2048 -keyout "$dir/server.key" -out "$dir/server.crt" -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' -addext 'basicConstraints=critical,CA:TRUE'
           docker run -d --name openwa-render-pg -p 127.0.0.1::5432 -e POSTGRES_USER=openwa -e POSTGRES_PASSWORD=local-disposable-test -e POSTGRES_DB=openwa postgres:16-alpine
-          for attempt in $(seq 1 60); do docker exec openwa-render-pg pg_isready -h 127.0.0.1 -U openwa -d openwa && break; sleep 1; done
+          for _ in $(seq 1 60); do docker exec openwa-render-pg pg_isready -h 127.0.0.1 -U openwa -d openwa && break; sleep 1; done
           docker exec openwa-render-pg pg_isready -h 127.0.0.1 -U openwa -d openwa
           docker cp "$dir/server.key" openwa-render-pg:/tmp/server.key
           docker cp "$dir/server.crt" openwa-render-pg:/tmp/server.crt
@@ -53,9 +53,10 @@ jobs:
             docker exec openwa-render-pg psql -U openwa -d openwa -v ON_ERROR_STOP=1 -c "$sql"
           done
           docker restart openwa-render-pg
-          for attempt in $(seq 1 60); do docker exec openwa-render-pg pg_isready -h 127.0.0.1 -U openwa -d openwa && break; sleep 1; done
+          for _ in $(seq 1 60); do docker exec openwa-render-pg pg_isready -h 127.0.0.1 -U openwa -d openwa && break; sleep 1; done
           docker exec openwa-render-pg pg_isready -h 127.0.0.1 -U openwa -d openwa
           export OPENWA_RENDER_PG_TEST=1 DATABASE_HOST=127.0.0.1 DATABASE_NAME=openwa DATABASE_USERNAME=openwa DATABASE_PASSWORD=local-disposable-test DATABASE_SSL=true DATABASE_SSL_REJECT_UNAUTHORIZED=true
-          export DATABASE_PORT="$(docker port openwa-render-pg 5432/tcp | awk -F: '{print $NF}')"
+          export DATABASE_PORT
+          DATABASE_PORT="$(docker port openwa-render-pg 5432/tcp | awk -F: '{print $NF}')"
           export NODE_EXTRA_CA_CERTS="$dir/server.crt"
           node --experimental-strip-types scripts/render-free-auth-pg-test.mjs

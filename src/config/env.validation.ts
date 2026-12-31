@@ -103,7 +103,11 @@ export function validateEnv(config: EnvConfig): EnvConfig {
   }
   checkEnum('BAILEYS_AUTH_STORE', ['local', 'postgres']);
   if (config.BAILEYS_AUTH_STORE === 'postgres') {
-    if (dbType !== 'postgres' || config.DATABASE_SSL !== 'true' || config.DATABASE_SSL_REJECT_UNAUTHORIZED === 'false') {
+    if (
+      dbType !== 'postgres' ||
+      config.DATABASE_SSL !== 'true' ||
+      config.DATABASE_SSL_REJECT_UNAUTHORIZED === 'false'
+    ) {
       errors.push('BAILEYS_AUTH_STORE=postgres requires PostgreSQL with verified TLS');
     }
     if (config.ENGINE_TYPE !== 'baileys') errors.push('BAILEYS_AUTH_STORE=postgres requires ENGINE_TYPE=baileys');

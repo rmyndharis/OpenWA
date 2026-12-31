@@ -21,7 +21,9 @@ describe('validateEnv', () => {
 
   it('requires S3 when durable media is explicitly selected', () => {
     expect(() => validateEnv({ STORAGE_REQUIRE_S3: 'true' })).toThrow(/requires STORAGE_TYPE=s3/);
-    expect(() => validateEnv({ STORAGE_TYPE: 'local', STORAGE_REQUIRE_S3: 'true' })).toThrow(/requires STORAGE_TYPE=s3/);
+    expect(() => validateEnv({ STORAGE_TYPE: 'local', STORAGE_REQUIRE_S3: 'true' })).toThrow(
+      /requires STORAGE_TYPE=s3/,
+    );
     expect(() => validateEnv({ STORAGE_TYPE: 's3', STORAGE_REQUIRE_S3: 'true' })).not.toThrow();
     expect(() => validateEnv({ STORAGE_TYPE: 's3', STORAGE_REQUIRE_S3: 'yes' })).toThrow(/STORAGE_REQUIRE_S3/);
   });

@@ -1,4 +1,4 @@
-import { applyHttpTimeouts, HttpTimeoutSink, resolveRequestTimeoutMs } from './http-timeouts';
+import { applyHttpTimeouts, HttpTimeoutSink, resolveKeepAliveMs, resolveRequestTimeoutMs } from './http-timeouts';
 
 describe('resolveRequestTimeoutMs', () => {
   it("defaults to Node's 300 s and honours REQUEST_TIMEOUT_MS", () => {
@@ -42,4 +42,16 @@ describe('applyHttpTimeouts', () => {
     expect(report.keepAliveTimeoutMs).toBe(5000);
     expect(report.headersTimeoutMs).toBeGreaterThan(report.keepAliveTimeoutMs);
   });
+});
+
+it('gives Render pooled sockets more time and preserves explicit overrides', () => {
+  expect(resolveKeepAliveMs(undefined, undefined)).toBe(5000);
+  expect(resolveKeepAliveMs('15000', 'true')).toBe(15000);
+  const sink = { requestTimeout: 0, headersTimeout: 0, keepAliveTimeout: 0 };
+  applyHttpTimeouts(sink, {
+    requestTimeoutMs: 300000,
+    headersTimeoutMs: 65000,
+    keepAliveTimeoutMs: resolveKeepAliveMs(undefined, 'true'),
+  });
+  expect(sink).toEqual({ requestTimeout: 300000, headersTimeout: 66000, keepAliveTimeout: 65000 });
 });

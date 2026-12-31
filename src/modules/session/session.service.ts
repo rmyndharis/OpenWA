@@ -50,7 +50,7 @@ import { SessionOwnershipService } from './session-ownership.service';
 import { paginate, ListOptions, resolveListWindow } from '../../common/utils/paginate';
 import { isTransientDbError, isUniqueViolation } from '../../common/utils/db-errors';
 import { resolveFeatureFlags } from '../../config/feature-flags';
-import { IWhatsAppEngine, ChatSummary, ChatState } from '../../engine/interfaces/whatsapp-engine.interface';
+import { EngineStatus, IWhatsAppEngine, ChatSummary, ChatState } from '../../engine/interfaces/whatsapp-engine.interface';
 import { createLogger } from '../../common/services/logger.service';
 import { HookManager } from '../../core/hooks';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
@@ -786,6 +786,10 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
 
     const pairingCode = await engine.requestPairingCode(phoneNumber);
     return { pairingCode, status: session.status };
+  }
+
+  isLocalEngineReady(id: string): boolean {
+    return this.engines.get(id)?.getStatus() === EngineStatus.READY;
   }
 
   getEngine(id: string): IWhatsAppEngine | undefined {

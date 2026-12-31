@@ -216,6 +216,37 @@ describe('HealthController', () => {
   });
 
   describe('readiness', () => {
+    it('shares pending queries without hiding failures, then probes afresh after recovery', async () => {
+      dataQuery.mockRejectedValueOnce(new Error('offline'));
+      const calls = await Promise.allSettled(Array.from({ length: 20 }, () => controller.readiness()));
+      expect(calls.every(c => c.status === 'rejected' && c.reason instanceof ServiceUnavailableException)).toBe(true);
+      expect(mainQuery).toHaveBeenCalledTimes(1);
+      expect(dataQuery).toHaveBeenCalledTimes(1);
+      await expect(controller.readiness()).resolves.toMatchObject({ status: 'ok' });
+      expect(dataQuery).toHaveBeenCalledTimes(2);
+    });
+    it('does not accumulate database queries when a probe times out', async () => {
+      jest.useFakeTimers();
+      try {
+        let release!: () => void;
+        dataQuery.mockReturnValueOnce(
+          new Promise<void>(resolve => {
+            release = resolve;
+          }),
+        );
+        for (let i = 0; i < 2; i++) {
+          const failed = expect(controller.readiness()).rejects.toBeInstanceOf(ServiceUnavailableException);
+          await jest.advanceTimersByTimeAsync(3100);
+          await failed;
+        }
+        expect(dataQuery).toHaveBeenCalledTimes(1);
+        release();
+        await jest.advanceTimersByTimeAsync(1);
+        await expect(controller.readiness()).resolves.toMatchObject({ status: 'ok' });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
     it('returns ok when both databases respond', async () => {
       const result = await controller.readiness();
       expect(result.status).toBe('ok');

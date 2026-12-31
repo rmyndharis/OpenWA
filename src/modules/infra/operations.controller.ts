@@ -22,6 +22,7 @@ import {
   getSessionReconnectAttemptsTotal,
   getSessionReconnectLoopAlertsTotal,
 } from '../../common/metrics/session-reconnect-metrics';
+import { SessionService } from '../session/session.service';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Message, MessageDirection } from '../message/entities/message.entity';
 
@@ -129,12 +130,24 @@ async function remote(row: ReturnType<typeof peers>[number]) {
           !Number.isSafeInteger(data.rss) ||
           data.rss < 0 ||
           data.rss > 1000000 ||
+          !(
+            data.engineReady === undefined ||
+            data.engineReady === null ||
+            (Number.isSafeInteger(data.engineReady) && data.engineReady >= 0 && data.engineReady <= 100)
+          ) ||
           !(data.ready === null || (Number.isSafeInteger(data.ready) && data.ready >= 0)) ||
           !Number.isFinite(data.at) ||
           Math.abs(Date.now() - data.at) > 120000
         )
           throw Error();
-        return { controllable: !!control(row), id: row.id, rss: data.rss, ready: data.ready, at: data.at };
+        return {
+          controllable: !!control(row),
+          id: row.id,
+          rss: data.rss,
+          ready: data.ready,
+          engineReady: data.engineReady ?? null,
+          at: data.at,
+        };
       },
     );
   } catch {
@@ -145,7 +158,10 @@ type Snapshot = Awaited<ReturnType<OperationsController['sample']>>;
 @Controller('operations')
 @RequireUnscopedKey()
 export class OperationsController {
-  constructor(@InjectDataSource('data') private readonly db: DataSource) {}
+  constructor(
+    @InjectDataSource('data') private readonly db: DataSource,
+    private readonly engines: SessionService,
+  ) {}
   private previous = { time: performance.now(), cpu: process.cpuUsage() };
   private cached?: { until: number; value: Promise<Snapshot> };
   private snapshot() {
@@ -166,15 +182,21 @@ export class OperationsController {
           ) / 10;
     if (elapsed >= 500) this.previous = { time: now, cpu };
     const memory = await memoryReading();
-    let ready: number | null = null,
+    let engineReady: number | null = null,
+      ready: number | null = null,
       stopped: number | null = null,
       attention: number | null = null;
     let messages: Record<string, number> | null;
     try {
       const sessions = await this.db
         .getRepository(Session)
-        .find({ select: { status: true, desiredState: true }, take: 101 });
+        .find({ select: { id: true, status: true, desiredState: true }, take: 101 });
       if (sessions.length <= 100) {
+        // Stored status can survive the process that owned it. Count engines locally
+        // without starting a session, probing a contact or disclosing an identity.
+        engineReady = sessions.filter(
+          s => s.desiredState !== 'stopped' && this.engines.isLocalEngineReady(s.id),
+        ).length;
         ready = sessions.filter(s => s.status === SessionStatus.READY && s.desiredState !== 'stopped').length;
         stopped = sessions.filter(s => s.desiredState === 'stopped').length;
         attention = sessions.filter(
@@ -211,6 +233,7 @@ export class OperationsController {
       cpuPercent,
       uptime: Math.floor(process.uptime()),
       ready,
+      engineReady,
       stopped,
       attention,
       messages,

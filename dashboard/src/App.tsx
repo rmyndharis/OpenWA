@@ -1,3 +1,4 @@
+import { retryDashboardQuery } from './utils/gatewayRetry';
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { lazyWithRetry as lazy } from './utils/lazyWithRetry';
@@ -29,7 +30,7 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 30_000,
-      retry: 1,
+      retry: retryDashboardQuery,
       refetchOnWindowFocus: true,
     },
   },

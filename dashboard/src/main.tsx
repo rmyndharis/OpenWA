@@ -31,3 +31,10 @@ const render = () =>
   );
 
 void i18nReady.then(render, render);
+
+// Protect future full-page navigations on the bundled Render dashboard, even before React loads.
+if (import.meta.env.PROD && location.hostname.endsWith('.onrender.com') && 'serviceWorker' in navigator) {
+  void navigator.serviceWorker.register('/openwa-recovery.js', { updateViaCache: 'none' }).catch(() => {
+    // Registration is optional in restricted browsers.
+  });
+}
