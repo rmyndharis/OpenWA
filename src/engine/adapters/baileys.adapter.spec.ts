@@ -13033,7 +13033,7 @@ describe('BaileysAdapter catalog (#905)', () => {
     id: 'p1',
     name: 'Coffee',
     description: 'Beans',
-    price: 1500,
+    price: 1_500_000,
     currency: 'USD',
     imageUrls: { requested: 'https://img.example/x.jpg' },
     reviewStatus: { whatsapp: 'approved' },
@@ -13155,7 +13155,7 @@ describe('BaileysAdapter catalog (#905)', () => {
   it('getProducts omits currency and formats a bare price for a product without a currency', async () => {
     const adapter = await ready();
     fakeSock.getCatalog.mockResolvedValue({
-      products: [baileysProduct({ price: 85000, currency: '' })],
+      products: [baileysProduct({ price: 85_000_000, currency: '' })],
       nextPageCursor: undefined,
     });
 

@@ -13,6 +13,8 @@ import { EngineThrottledError } from '../../common/errors/engine-throttled.error
  */
 
 type SockStub = {
+  createOwnCollection: jest.Mock;
+  createOwnCatalog: jest.Mock;
   getCollections: jest.Mock;
   productCreate: jest.Mock;
   productUpdate: jest.Mock;
@@ -220,19 +222,68 @@ describe('BaileysCatalog server refusals', () => {
 });
 
 describe('native catalog mutation', () => {
-  const input = { name: 'Mug', price: 50, currency: 'MAD', images: [Buffer.from('photo')] };
-  it('creates on the linked socket, passing binary images without sending a chat message', async () => {
-    const productCreate = jest.fn().mockResolvedValue(product('created'));
-    const { catalog } = build({ productCreate }, 500);
-    await expect(catalog.createProduct(input)).resolves.toMatchObject({ id: 'created' });
-    expect(productCreate).toHaveBeenCalledWith(expect.objectContaining(input));
+  it('creates a collection only when every selected product belongs to the linked business', async () => {
+    const getCatalog = jest.fn().mockResolvedValue({ products: [product('one'), product('two')] });
+    const createOwnCollection = jest.fn().mockResolvedValueOnce('c1').mockResolvedValueOnce(undefined);
+    const { catalog } = build({ getCatalog, createOwnCollection }, 500);
+    await expect(catalog.createCatalogCollection('Set', ['one', 'foreign'])).rejects.toMatchObject({ status: 404 });
+    expect(createOwnCollection).not.toHaveBeenCalled();
+    await expect(catalog.createCatalogCollection('Set', ['two', 'one'])).resolves.toEqual({ id: 'c1', name: 'Set' });
+    expect(createOwnCollection).toHaveBeenCalledWith('Set', ['two', 'one'], expect.stringMatching(/^\d+$/));
+    await expect(catalog.createCatalogCollection('Other', ['one'])).rejects.toBeInstanceOf(EngineTransportError);
   });
+
+  const input = { name: 'Mug', price: 50, currency: 'MAD', images: [Buffer.from('photo')] };
+  it('round-trips 100 MAD through WhatsApp integer thousandths', async () => {
+    const productCreate = jest.fn().mockResolvedValue({ ...product('created'), price: 100_000, currency: 'MAD' });
+    const getCatalog = jest.fn().mockResolvedValue({ products: [] });
+    const { catalog } = build({ getCatalog, productCreate }, 500);
+    await expect(catalog.createProduct({ ...input, price: 100 })).resolves.toMatchObject({
+      id: 'created',
+      price: 100,
+      currency: 'MAD',
+    });
+    expect(productCreate).toHaveBeenCalledWith(expect.objectContaining({ ...input, price: 100_000 }));
+  });
+  const missing = new Boom('missing', { data: { httpStatus: 200, errors: [{ code: 2498052 }] } });
+  it('initializes a missing catalog before submitting the first product exactly once', async () => {
+    const getCatalog = jest.fn().mockRejectedValue(missing);
+    const createOwnCatalog = jest.fn().mockResolvedValue(true);
+    const productCreate = jest.fn().mockResolvedValue(product('first'));
+    const { catalog } = build({ getCatalog, createOwnCatalog, productCreate }, 500);
+    await expect(catalog.createProduct(input)).resolves.toMatchObject({ id: 'first' });
+    expect(createOwnCatalog).toHaveBeenCalledTimes(1);
+    expect(productCreate).toHaveBeenCalledTimes(1);
+  });
+  it('does not upload a product without confirmation or initialize on a generic 404', async () => {
+    const getCatalog = jest.fn().mockRejectedValueOnce(missing).mockRejectedValueOnce(new Boom('404', { data: 404 }));
+    const createOwnCatalog = jest.fn().mockResolvedValue(false);
+    const productCreate = jest.fn();
+    const { catalog } = build({ getCatalog, createOwnCatalog, productCreate }, 500);
+    await expect(catalog.createProduct(input)).rejects.toBeInstanceOf(EngineTransportError);
+    await expect(catalog.createProduct(input)).rejects.toBeInstanceOf(EngineRefusedError);
+    expect(createOwnCatalog).toHaveBeenCalledTimes(1);
+    expect(productCreate).not.toHaveBeenCalled();
+  });
+  it('retains the complete photo set and refuses to save an incomplete set', async () => {
+    const originalImageUrls = ['https://cdn.example/one', 'https://cdn.example/two'];
+    const getCatalog = jest.fn()
+      .mockResolvedValueOnce({ products: [{ ...product('id'), originalImageUrls }] })
+      .mockResolvedValueOnce({ products: [{ ...product('id'), originalImageUrls: [originalImageUrls[0], null] }] });
+    const productUpdate = jest.fn().mockResolvedValue(product('id'));
+    const { catalog } = build({ getCatalog, productUpdate }, 500);
+    await catalog.updateProduct('id', { ...input, images: [] });
+    expect(productUpdate).toHaveBeenCalledWith('id', expect.objectContaining({ originalImageUrls }));
+    await expect(catalog.updateProduct('id', { ...input, images: [] })).rejects.toMatchObject({ status: 409 });
+    expect(productUpdate).toHaveBeenCalledTimes(1);
+  });
+
   it('updates only an existing own-account product, preserving visibility', async () => {
     const productUpdate = jest.fn().mockResolvedValue(product('id'));
     const getCatalog = jest.fn().mockResolvedValue({ products: [{ ...product('id'), isHidden: true }] });
     const { catalog } = build({ getCatalog, productUpdate }, 500);
-    await expect(catalog.updateProduct('id', input)).resolves.toMatchObject({ id: 'id' });
-    expect(productUpdate).toHaveBeenCalledWith('id', expect.objectContaining({ ...input, isHidden: true }));
+    await expect(catalog.updateProduct('id', { ...input, price: 1.005 })).resolves.toMatchObject({ id: 'id' });
+    expect(productUpdate).toHaveBeenCalledWith('id', expect.objectContaining({ ...input, price: 1005, isHidden: true }));
     await expect(catalog.updateProduct('other', input)).rejects.toMatchObject({ status: 404 });
     expect(productUpdate).toHaveBeenCalledTimes(1);
   });
@@ -248,7 +299,7 @@ describe('native catalog mutation', () => {
   });
   it('does not retry a timed-out create or permit an overlapping mutation', async () => {
     const productCreate = jest.fn(never);
-    const { catalog } = build({ productCreate }, 20);
+    const { catalog } = build({ productCreate, getCatalog: jest.fn().mockResolvedValue({ products: [] }) }, 20);
     await expect(catalog.createProduct(input)).rejects.toBeInstanceOf(EngineTransportError);
     await expect(catalog.createProduct(input)).rejects.toMatchObject({ status: 409 });
     expect(productCreate).toHaveBeenCalledTimes(1);

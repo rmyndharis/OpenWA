@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { EngineRegistry } from '../../engine/engine-registry.service';
+import { CreateCollectionDto } from './dto/create-collection.dto';
 import type {
   Catalog,
   Product,
@@ -21,6 +22,14 @@ export class CatalogService {
     private readonly pacing: SendPacingService,
     private readonly hookManager: HookManager,
   ) {}
+
+  getCollections(sessionId: string) {
+    return this.engines.require(sessionId).getCatalogCollections();
+  }
+
+  createCollection(sessionId: string, dto: CreateCollectionDto) {
+    return this.engines.require(sessionId).createCatalogCollection(dto.name.trim(), dto.productIds);
+  }
 
   async getCatalog(sessionId: string): Promise<Catalog | null> {
     const engine = this.engines.require(
@@ -48,7 +57,8 @@ export class CatalogService {
 
   private productInput(dto: CreateProductDto | UpdateProductDto) {
     const { imagesBase64, ...fields } = dto;
-    const images = imagesBase64.map(encoded => {
+    // An omitted set on PUT is represented internally by an empty array. The DTO rejects explicit [].
+    const images = (imagesBase64 ?? []).map(encoded => {
       const data = Buffer.from(encoded, 'base64');
       const jpeg = data.length > 4 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
       const png = data.length > 8 && data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));

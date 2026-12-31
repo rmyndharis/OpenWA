@@ -2,6 +2,7 @@ import { Controller, Get, Post, Put, Delete, HttpCode, Param, Body, Query } from
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { CreateProductDto, UpdateProductDto } from './dto/create-product.dto';
 import { CatalogService } from './catalog.service';
+import { CatalogCollectionDto, CreateCollectionDto } from './dto/create-collection.dto';
 import { SendProductDto, ProductQueryDto } from './dto/send-product.dto';
 import { Capability, ChatScoped, RequireRole } from '../auth/decorators/auth.decorators';
 import { ApiKeyCapability } from '../auth/api-key-permissions';
@@ -21,6 +22,24 @@ const CATALOG_REFUSED_403 = 'WhatsApp refused the catalog query.';
 @Controller('sessions/:sessionId')
 export class CatalogController {
   constructor(private readonly catalogService: CatalogService) {}
+
+  @Capability(ApiKeyCapability.CATALOG_READ)
+  @Get('catalog/collections')
+  @ApiOperation({ summary: 'List collections in the linked business catalog (Baileys only)' })
+  @ApiResponse({ status: 200, type: [CatalogCollectionDto] })
+  getCollections(@Param('sessionId') sessionId: string) {
+    return this.catalogService.getCollections(sessionId);
+  }
+
+  @Capability(ApiKeyCapability.CATALOG_WRITE, ApiKeyCapability.CATALOG_READ)
+  @Post('catalog/collections')
+  @RequireRole(ApiKeyRole.OPERATOR)
+  @ApiOperation({ summary: 'Create a collection from products in the linked business catalog (Baileys only)' })
+  @ApiResponse({ status: 201, type: CatalogCollectionDto })
+  @ApiResponse({ status: 503, description: 'Refresh and check collections before retrying.' })
+  createCollection(@Param('sessionId') sessionId: string, @Body() dto: CreateCollectionDto) {
+    return this.catalogService.createCollection(sessionId, dto);
+  }
 
   @Capability(ApiKeyCapability.CATALOG_READ)
   @Get('catalog')
@@ -105,7 +124,7 @@ export class CatalogController {
   @Capability(ApiKeyCapability.CATALOG_WRITE, ApiKeyCapability.CATALOG_READ)
   @Put('catalog/products/:productId')
   @RequireRole(ApiKeyRole.OPERATOR)
-  @ApiOperation({ summary: 'Update the product with a complete replacement image set (Baileys only)' })
+  @ApiOperation({ summary: 'Update the product; omit imagesBase64 to keep all photos (Baileys only)' })
   @ApiResponse({ status: 200, description: 'WhatsApp returned the updated product.', type: ProductDto })
   @ApiResponse({ status: 400, description: 'Invalid product fields or images.' })
   @ApiResponse({ status: 403, description: CATALOG_REFUSED_403 })

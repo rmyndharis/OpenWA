@@ -11,6 +11,14 @@ const errors = (value: object) =>
 
 describe('catalog write DTO', () => {
   it('accepts a bounded body', async () => expect(await errors(valid)).toEqual([]));
+  it('allows omitted photos only for edits and rejects empty or null replacement sets', async () => {
+    const fields = { name: 'Mug', price: 100, currency: 'MAD' };
+    expect(await errors(fields)).not.toEqual([]);
+    expect(await validate(plainToInstance(UpdateProductDto, fields))).toEqual([]);
+    for (const imagesBase64 of [[], null]) {
+      expect(await validate(plainToInstance(UpdateProductDto, { ...fields, imagesBase64 }))).not.toEqual([]);
+    }
+  });
   it.each([
     { name: '   ' },
     { price: -1 },

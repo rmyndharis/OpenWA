@@ -7,10 +7,11 @@
  * queries to Facebook's GraphQL API with the business's access token, which the library already does for the
  * catalog mutations, so the two reads take that route here. A read of another business keeps the library's request.
  *
- * Two files. The edit of `business-graphql.js` changes nothing on its own, so a run cut between them is finished by
+ * The edit of `business-graphql.js` changes nothing on its own, so a run cut between files is finished by
  * the next one. Exact and self-disabling like the other patchers: an unknown shape fails before anything is written.
  *
- * **RETIRE THIS** once a release carries WhiskeySockets/Baileys#3257, merged after 7.3.0.
+ * Retire the read patches after WhiskeySockets/Baileys#3257 ships. Keep createOwnCatalog until
+ * Baileys exposes the separate first-product initialization mutation.
  */
 'use strict';
 
@@ -75,6 +76,40 @@ const COLLECTIONS_REPLACE = `    const getCollections = async (jid, limit = 51) 
         }
         const response = await executeWMexQuery({`;
 
+const CREATE_FIND = `        getCatalog,`;
+const CREATE_REPLACE = `        // WAWebBizCatalogManagementCreateCatalogMutation, always for the linked business.
+        createOwnCatalog: async () => {
+            const result = await businessGraphQL.executeCatalogMutation('29232780583035464', {
+                product_catalog: { biz_jid: catalogJid() },
+                platform: 'WEB'
+            });
+            return result.xfb_whatsapp_catalog_create?.success === true;
+        },
+        getCatalog,`;
+
+const COLLECTION_CREATE_FIND = `        getCollections,`;
+const COLLECTION_CREATE_REPLACE = `        // WAWebBizCatalogManagementCreateCollectionMutation
+        createOwnCollection: async (name, productIds, sessionId) => {
+            const result = await businessGraphQL.executeCatalogMutation('29361942130088470', {
+                collection: { name, product_ids: productIds, biz_jid: catalogJid(), catalog_session_id: sessionId }
+            });
+            return result.xfb_whatsapp_catalog_create_collection?.collection?.id;
+        },
+        getCollections,`;
+
+// The native parser keeps only the thumbnail and original of the first image. Retain the
+// ordered originals for edits, including missing entries so an incomplete set fails closed.
+const MEDIA_FIND = `    const image = product.media?.images?.[0];
+    return {`;
+const MEDIA_REPLACE = `${MEDIA_FIND}
+        originalImageUrls: product.media?.images?.map(item => item?.original_image_url),`;
+
+// Reuse CDN references from the linked catalog without downloading or re-uploading them.
+const UPDATE_FIND = `        update = await uploadingNecessaryImagesOfProduct(update, waUploadToServer);`;
+const UPDATE_REPLACE = `        update = update.originalImageUrls
+            ? { ...update, images: update.originalImageUrls.map(url => ({ url })) }
+            : await uploadingNecessaryImagesOfProduct(update, waUploadToServer);`;
+
 /** Each file with its edits, in the order they are written. */
 const FILES = [
   [path.join('lib', 'Socket', 'business-graphql.js'), [['request', SEND_FIND, SEND_REPLACE]]],
@@ -83,8 +118,12 @@ const FILES = [
     [
       ['catalog', CATALOG_FIND, CATALOG_REPLACE],
       ['collections', COLLECTIONS_FIND, COLLECTIONS_REPLACE],
+      ['create', CREATE_FIND, CREATE_REPLACE],
+      ['createCollection', COLLECTION_CREATE_FIND, COLLECTION_CREATE_REPLACE],
+      ['reuseImages', UPDATE_FIND, UPDATE_REPLACE],
     ],
   ],
+  [path.join('lib', 'Utils', 'business.js'), [['originalImages', MEDIA_FIND, MEDIA_REPLACE]]],
 ];
 
 const occurrences = (source, text) => source.split(text).length - 1;
@@ -99,6 +138,8 @@ function applyOwnCatalogPatch(baileysDir = DEFAULT_BAILEYS) {
     let source = fs.readFileSync(file, 'utf8');
     if (isCurrent(source, edits)) continue;
     for (const [label, find, replace] of edits) {
+      // Upgrade installations that already have just the two read patches.
+      if (occurrences(source, replace) === 1 && occurrences(source.replace(replace, ''), find) === 0) continue;
       const found = occurrences(source, find);
       if (found !== 1) {
         throw new Error(

@@ -570,10 +570,20 @@ test(
     t.after(() => {
       globalThis.fetch = realFetch;
     });
-    const product = { id: 'p1', name: 'Coffee' };
+    const originals = ['https://cdn.example/one.jpg', 'https://cdn.example/two.jpg'];
+    const product = {
+      id: 'p1',
+      name: 'Coffee',
+      media: { images: originals.map(original_image_url => ({ original_image_url })) },
+    };
     globalThis.fetch = async (url, { body }) => {
       const { access_token, doc_id, variables } = JSON.parse(body);
       sent.push([String(url), access_token, doc_id, variables]);
+      if (variables.input?.product) return Response.json({ data: { xfb_whatsapp_catalog_edit_product: { product } } });
+      if (variables.input?.collection) {
+        return Response.json({ data: { xfb_whatsapp_catalog_create_collection: { collection: { id: 'c2' } } } });
+      }
+      if (variables.input) return Response.json({ data: { xfb_whatsapp_catalog_create: { success: true } } });
       return Response.json({
         data: variables.request.product_catalog
           ? { xfb_whatsapp_catalog: { product_catalog: { products: [product], paging: { after: 'next' } } } }
@@ -583,11 +593,11 @@ test(
 
     const page = await sock.getCatalog({ jid: '6280000000000@s.whatsapp.net', limit: 50, cursor: 'here' });
     assert.equal(page.nextPageCursor, 'next');
-    // How the library writes a product with no price and no image, which the adapter leaves out (mapProduct).
+    // The preview uses the first photo, but a metadata edit needs every original in order.
     const [{ id, price, currency, imageUrls }] = page.products;
     assert.deepEqual(
       { id, price, currency, imageUrls },
-      { id: 'p1', price: 0, currency: '', imageUrls: { requested: '', original: '' } },
+      { id: 'p1', price: 0, currency: '', imageUrls: { requested: '', original: originals[0] } },
     );
     const { collections } = await sock.getCollections('99999999999999@lid');
     assert.deepEqual(
@@ -597,6 +607,8 @@ test(
 
     const size = { width: '100', height: '100' };
     const own = '99999999999999@lid';
+    assert.equal(await sock.createOwnCatalog(), true);
+    assert.equal(await sock.createOwnCollection('New', ['p1'], '123'), 'c2');
     assert.deepEqual(sent, [
       [
         'https://graph.facebook.com/graphql',
@@ -615,7 +627,26 @@ test(
         '9687699931342731',
         { request: { collections: { biz_jid: own, collection_limit: '51', item_limit: '51', ...size } } },
       ],
+      [
+        'https://graph.facebook.com/graphql',
+        'fixture-token',
+        '29232780583035464',
+        { input: { product_catalog: { biz_jid: own }, platform: 'WEB', actor_id: 'fixture-actor' } },
+      ],
+      [
+        'https://graph.facebook.com/graphql',
+        'fixture-token',
+        '29361942130088470',
+        {
+          input: {
+            collection: { name: 'New', product_ids: ['p1'], biz_jid: own, catalog_session_id: '123' },
+            actor_id: 'fixture-actor',
+          },
+        },
+      ],
     ]);
+    await sock.productUpdate('p1', { name: 'Tea', images: [], originalImageUrls: page.products[0].originalImageUrls });
+    assert.deepEqual(sent.at(-1)[3].input.product.product_info.media.image, originals.map(url => ({ url })));
     // One token for both reads. Another business is still asked about over the library's own request.
     assert.deepEqual(asked, ['118', '104']);
     sock.getCatalog({ jid: '6281111111111@s.whatsapp.net' }).catch(() => undefined);

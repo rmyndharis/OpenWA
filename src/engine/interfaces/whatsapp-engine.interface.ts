@@ -2004,6 +2004,8 @@ export interface StatusCapability {
  */
 export interface CatalogCapability {
   getCatalog(): Promise<Catalog | null>;
+  getCatalogCollections(): Promise<{ id: string; name: string }[]>;
+  createCatalogCollection(name: string, productIds: string[]): Promise<{ id: string; name: string }>;
 
   getProducts(options?: ProductQueryOptions): Promise<PaginatedProducts>;
 

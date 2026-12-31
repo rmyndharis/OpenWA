@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, IntersectionType, OmitType, PartialType, PickType } from '@nestjs/swagger';
 import {
   ArrayMaxSize,
   ArrayMinSize,
@@ -89,5 +89,8 @@ export class CreateProductDto {
   imagesBase64!: string[];
 }
 
-/** Editing replaces all images explicitly; the country of origin is not editable by Baileys. */
-export class UpdateProductDto extends OmitType(CreateProductDto, ['originCountryCode'] as const) {}
+/** Omit imagesBase64 to keep every existing photo. If supplied, validate the full replacement set. */
+export class UpdateProductDto extends IntersectionType(
+  OmitType(CreateProductDto, ['originCountryCode', 'imagesBase64'] as const),
+  PartialType(PickType(CreateProductDto, ['imagesBase64'] as const), { skipNullProperties: false }),
+) {}

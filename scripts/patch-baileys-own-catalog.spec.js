@@ -18,8 +18,8 @@ const { applyOwnCatalogPatch, isApplied, FILES } = require('./patch-baileys-own-
 function fakeBaileys(t, change = (_file, text) => text) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-own-catalog-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  fs.mkdirSync(path.join(dir, 'lib', 'Socket'), { recursive: true });
   for (const [file, edits] of FILES) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     const text = `// fixture\n${edits.map(([, find]) => find).join('\n')}\n`;
     fs.writeFileSync(path.join(dir, file), change(file, text));
   }

@@ -4387,7 +4387,11 @@ Body: `name` (1–150 chars), `price` (number in currency units, 0–99999999, u
 
 #### PUT /api/sessions/:sessionId/catalog/products/:productId
 
-Update the exact product in the linked account, with `catalog:read` and `catalog:write`. Same body except `originCountryCode` is not supported on update. Provide the complete replacement set of images: the Baileys read API exposes only the first image, so the gateway cannot safely preserve an unobserved collection of photos. Existing visibility is retained. Optional fields omitted in the provider mutation may be retained by WhatsApp. Returns 200 and the updated product.
+Update the exact product in the linked account, with `catalog:read` and `catalog:write`. Same body except `originCountryCode` is not supported on update. Omit `imagesBase64` to reuse all original photos, or supply the complete replacement set. An empty array is invalid. If the original photo references are incomplete, the gateway rejects the edit with 409 before submitting it. Existing visibility is retained. Optional fields omitted in the provider mutation may be retained by WhatsApp. Returns 200 and the updated product.
+
+### Catalog collections
+
+`GET /api/sessions/:sessionId/catalog/collections` lists collection IDs and names. `POST` to the same route with `{"name":"Summer","productIds":["123","456"]}` creates a collection using products from the linked business. The name is limited to 30 characters. Creation requires OPERATOR, `catalog:read` and `catalog:write`, and returns 201 with the collection ID and name.
 
 **Errors:** `400` invalid fields · `403` rejected or unauthorized · `404` session or product not found · `409` not ready or pending mutation · `429` rate limited · `501` unsupported engine · `503` unknown outcome; reload before retrying.
 

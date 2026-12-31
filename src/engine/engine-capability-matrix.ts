@@ -156,6 +156,16 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     evidence:
       'wwjs Message.edit(content,options?) (index.d.ts; MessageEditOptions), whose answer is null for a message that cannot be edited any more and carries isSendFailure when the edit was not sent; baileys Editable.edit?: WAMessageKey on the text content variant (Types/Message.d.ts, AnyRegularMessageContent) via sendMessage(jid,{text,edit:key})',
   },
+  getCatalogCollections: {
+    wwjs: { status: 'not-available', rootCause: 'library-limitation' },
+    baileys: { status: 'supported' },
+    evidence: 'Baileys getCollections in Socket/business.d.ts returns the linked business collections.',
+  },
+  createCatalogCollection: {
+    wwjs: { status: 'not-available', rootCause: 'library-limitation' },
+    baileys: { status: 'supported' },
+    evidence: 'scripts/patch-baileys-own-catalog.js adds the own-business create collection mutation.',
+  },
   createProduct: {
     wwjs: { status: 'not-available', rootCause: 'library-limitation' },
     baileys: { status: 'supported' },

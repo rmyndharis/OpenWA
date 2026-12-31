@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import type { Product as BaileysProduct, WASocket } from '@whiskeysockets/baileys';
 import {
   Catalog,
@@ -31,6 +32,9 @@ export interface BaileysCatalogHost {
 /** Fetch page size for the catalog walk; larger pages mean fewer round trips to WhatsApp. */
 const CATALOG_PAGE_SIZE = 50;
 
+// Baileys passes WhatsApp's integer thousandths through unchanged. OpenWA uses currency units.
+const PRICE_SCALE = 1000;
+
 /**
  * Whole-request budget for a catalog read, spent across every page of the walk rather than
  * per query. Anchored to MEDIA_DOWNLOAD_TIMEOUT_MS (inbound-media-cap.ts), this repo's existing
@@ -43,6 +47,11 @@ export const CATALOG_QUERY_BUDGET_MS = 30_000;
 /** GraphQL's "Item not found": the account has no catalog. */
 const NO_CATALOG = 2498052;
 
+function missingCatalog(error: unknown): boolean {
+  const errors = (error as { data?: { errors?: Array<{ code?: number }> } } | null)?.data?.errors;
+  return Array.isArray(errors) && errors.length > 0 && errors.every(e => e?.code === NO_CATALOG);
+}
+
 /**
  * The code a catalog read was refused with, or undefined for a failure to ask. The library asks WhatsApp for the
  * business's access token first and then reads over Facebook's GraphQL API (Socket/business-graphql.js), so a refusal is
@@ -54,7 +63,7 @@ function catalogRefusalCode(error: unknown): number | undefined {
     data?: { httpStatus?: number; errors?: Array<{ code?: number }>; email?: string } | null;
     output?: { statusCode?: number };
   };
-  if (data?.errors?.length && data.errors.every(({ code }) => code === NO_CATALOG)) return 404;
+  if (missingCatalog(error)) return 404;
   return data?.httpStatus !== undefined || data?.email !== undefined ? output?.statusCode : wmexRefusalCode(error);
 }
 
@@ -117,12 +126,36 @@ export class BaileysCatalog {
    * getCollections sends one limit (default 51) as both collection_limit and item_limit, so
    * productCount counts at most 51 products. Raising it would also raise the collection count fetched.
    */
-  async getCatalog(): Promise<Catalog | null> {
+  private async readCollections() {
     this.host.ensureReady();
     const jid = this.host.normalizedSelfJid();
     const { collections } = await this.bounded(() => this.sock().getCollections(jid), Date.now() + this.budgetMs, {
       collections: [],
     });
+    return { collections, jid };
+  }
+
+  async getCatalogCollections() {
+    const { collections } = await this.readCollections();
+    return collections.map(({ id, name }) => ({ id, name }));
+  }
+
+  createCatalogCollection(name: string, productIds: string[]) {
+    return this.mutate('Creating the catalog collection', async (socket, deadline) => {
+      const owned = new Set((await this.fetchAllProducts(socket, deadline)).map(product => product.id));
+      if (productIds.some(id => !owned.has(id))) throw new NotFoundException('Product not found in this catalog');
+      if (Date.now() >= deadline) throw new EngineTransportError('Catalog lookup exceeded the request budget');
+      const current = this.sock(socket) as WASocket & {
+        createOwnCollection(name: string, ids: string[], session: string): Promise<unknown>;
+      };
+      const id = await current.createOwnCollection(name, productIds, String(randomInt(2 ** 31)));
+      if (typeof id !== 'string' || !id) throw new EngineTransportError('WhatsApp did not confirm collection creation');
+      return { id, name };
+    });
+  }
+
+  async getCatalog(): Promise<Catalog | null> {
+    const { collections, jid } = await this.readCollections();
     const first = collections[0];
     if (!first) {
       return null;
@@ -188,37 +221,55 @@ export class BaileysCatalog {
   }
 
   createProduct(input: CatalogProductCreate): Promise<Product> {
-    return this.mutate('Creating the catalog product', async socket =>
-      this.confirmedProduct(
-        await socket.productCreate({
+    return this.mutate('Creating the catalog product', async (socket, deadline) => {
+      // Probe before uploading. An empty page is an existing catalog, and a generic 404
+      // is not evidence that we should create one. Never replay a product mutation.
+      const current = () => {
+        if (Date.now() >= deadline) throw new EngineTransportError('Catalog setup exceeded the request budget');
+        return this.sock(socket) as WASocket & { createOwnCatalog(): Promise<boolean> };
+      };
+      try {
+        await current().getCatalog({ jid: this.host.normalizedSelfJid(), limit: 1 });
+      } catch (error) {
+        if (!missingCatalog(error)) throw error;
+        if (!(await current().createOwnCatalog())) {
+          throw new EngineTransportError('WhatsApp did not confirm catalog creation; refresh before trying again');
+        }
+      }
+      return this.confirmedProduct(
+        await current().productCreate({
           name: input.name,
           description: input.description ?? '',
-          price: input.price,
+          price: Math.round(input.price * PRICE_SCALE),
           currency: input.currency,
           retailerId: input.retailerId,
           url: input.url,
           originCountryCode: input.originCountryCode,
           images: input.images,
         }),
-      ),
-    );
+      );
+    });
   }
 
   updateProduct(id: string, input: Omit<CatalogProductCreate, 'originCountryCode'>): Promise<Product> {
     return this.mutate('Updating the catalog product', async (socket, deadline) => {
       const existing = await this.ownProduct(socket, id, deadline);
-      // Baileys' read parser exposes only the first image, so never reuse a truncated
-      // image list: the caller explicitly supplies the full replacement set.
+      // These references come exclusively from the fresh own-account read, never the request.
+      const { originalImageUrls } = existing as BaileysProduct & { originalImageUrls?: unknown[] };
+      if (!input.images.length && (!originalImageUrls?.length || originalImageUrls.some(url => typeof url !== 'string' || !url))) {
+        throw new ConflictException('Could not retain all product photos. Refresh or provide replacement photos.');
+      }
       return this.confirmedProduct(
         await socket.productUpdate(id, {
           name: input.name,
           description: input.description ?? '',
-          price: input.price,
+          price: Math.round(input.price * PRICE_SCALE),
           currency: input.currency,
           retailerId: input.retailerId,
           url: input.url,
           isHidden: existing.isHidden,
           images: input.images,
+          ...(!input.images.length && { originalImageUrls }),
         }),
       );
     });
@@ -279,12 +330,13 @@ export class BaileysCatalog {
  * availability is the library's 'in stock' literal.
  */
 function mapProduct(p: BaileysProduct): Product {
+  const price = p.price / PRICE_SCALE;
   return {
     id: p.id,
     name: p.name,
     description: p.description || undefined,
     // The library reads a product without a price as 0 with no currency.
-    ...((p.price || p.currency) && { price: p.price, priceFormatted: formatPrice(p.price, p.currency) }),
+    ...((p.price || p.currency) && { price, priceFormatted: formatPrice(price, p.currency) }),
     ...(p.currency && { currency: p.currency }),
     imageUrl: Object.values(p.imageUrls ?? {})[0] || undefined,
     url: p.url ?? '',

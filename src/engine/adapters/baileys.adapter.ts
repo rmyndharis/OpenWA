@@ -1022,6 +1022,14 @@ export class BaileysAdapter implements IWhatsAppEngine {
   getProduct(productId: string): Promise<Product | null> {
     return this.catalog.getProduct(productId);
   }
+  getCatalogCollections() {
+    return this.catalog.getCatalogCollections();
+  }
+
+  createCatalogCollection(name: string, productIds: string[]) {
+    return this.catalog.createCatalogCollection(name, productIds);
+  }
+
   createProduct(input: CatalogProductCreate): Promise<Product> {
     return this.catalog.createProduct(input);
   }
