@@ -94,7 +94,9 @@ describe('Webhook controllers (secret leak + read authz)', () => {
     expect(result.source).toBe('process-local-sample');
     expect(JSON.stringify(result)).not.toContain('s3cr3t');
     expect(JSON.stringify(result)).not.toContain('https://example.com');
-    expect(reflector.get<ApiKeyRole>(REQUIRED_ROLE_KEY, controller.monitoring)).toBe(ApiKeyRole.OPERATOR);
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- reading route metadata, not invoking
+    const role = reflector.get<ApiKeyRole>(REQUIRED_ROLE_KEY, controller.monitoring);
+    expect(role).toBe(ApiKeyRole.OPERATOR);
     (service.findOne as jest.Mock).mockRejectedValue(new Error('not found'));
     await expect(controller.monitoring('foreign-sess', 'wh-uuid-1')).rejects.toThrow('not found');
   });
