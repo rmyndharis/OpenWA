@@ -2468,7 +2468,20 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
         );
         // A retry gives way once its replay's owner or shutdown has stopped, even when the backoff ended first.
         if (attempt > 1) backoffSignal.throwIfAborted();
-        await postWebhookPayload(current.url, body, headers, this.configService.get<number>('webhook.timeout', 10000));
+        await postWebhookPayload(
+          current.url,
+          body,
+          headers,
+          this.configService.get<number>('webhook.timeout', 10000),
+          undefined,
+          {
+            sessionId: payload.sessionId,
+            webhookId: webhook.id,
+            deliveryId: payload.deliveryId,
+            attempt,
+            maxAttempts: options.singleAttempt ? 1 : current.retryCount,
+          },
+        );
         this.failingWebhooks.delete(webhook.id);
 
         // The receiver already answered 2xx: the delivery SUCCEEDED. A bookkeeping failure here (e.g.

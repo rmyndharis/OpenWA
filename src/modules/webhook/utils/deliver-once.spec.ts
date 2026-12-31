@@ -1,4 +1,5 @@
 import { Headers } from 'undici';
+import { webhookMonitoring } from './webhook-monitoring';
 import {
   buildDeliveryHeaders,
   generateSignature,
@@ -51,6 +52,36 @@ describe('postWebhookPayload', () => {
     await expect(postWebhookPayload('https://r/hook', '{}', {}, 5000, mock as never)).rejects.toThrow(
       'HTTP 502: Bad Gateway',
     );
+  });
+
+  it('records receiver metadata without retaining content or changing retry semantics', async () => {
+    const observation = {
+      sessionId: 'monitor-s',
+      webhookId: 'monitor-h',
+      deliveryId: 'monitor-d',
+      attempt: 1,
+      maxAttempts: 2,
+    };
+    const { mock } = makeFetch(503);
+    await expect(
+      postWebhookPayload(
+        'https://r/secret-path',
+        '{"secret":"payload"}',
+        { Authorization: 'secret' },
+        5000,
+        mock as never,
+        observation,
+      ),
+    ).rejects.toThrow('HTTP 503');
+    const next = { ...observation, attempt: 2 };
+    mock.mockResolvedValue({ ok: true, status: 204, statusText: 'OK' });
+    await expect(
+      postWebhookPayload('https://r/secret-path', '{"secret":"payload"}', {}, 5000, mock as never, next),
+    ).resolves.toMatchObject({ status: 204 });
+    const report = webhookMonitoring.report('monitor-s', 'monitor-h');
+    expect(report.summary).toMatchObject({ deliveries: 1, delivered: 1, retryAttempts: 1, httpErrors: 1 });
+    expect(JSON.stringify(report)).not.toContain('secret');
+    expect(JSON.stringify(report)).not.toContain('monitor-d');
   });
 });
 

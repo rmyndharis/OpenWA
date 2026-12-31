@@ -5,6 +5,7 @@ import { type LoggerService } from '../../../common/services/logger.service';
 import { WebhookDeliveryFailure } from '../entities/webhook-delivery-failure.entity';
 import { recordWebhookDeliveryFailure, statusCodeFromError } from './record-delivery-failure';
 import { subscriptionCoversEvent } from '../../../common/utils/wildcard-events';
+import { webhookMonitoring, type WebhookAttemptIdentity } from './webhook-monitoring';
 
 /**
  * Drop operator-supplied custom headers that target the names the system sets (Content-Type,
@@ -95,20 +96,37 @@ export async function postWebhookPayload(
   headers: Record<string, string>,
   timeoutMs: number,
   fetch: typeof withSafeFetch = withSafeFetch,
+  observation?: WebhookAttemptIdentity,
 ): Promise<{ status: number; statusText: string }> {
-  const { ok, status, statusText } = await fetch(
-    url,
-    {
-      method: 'POST',
-      headers,
-      body,
-      signal: AbortSignal.timeout(timeoutMs),
-    },
-    response => ({ ok: response.ok, status: response.status, statusText: response.statusText }),
-    { guard: isSsrfProtectionEnabled() },
-  );
-  if (!ok) throw new Error(`HTTP ${status}: ${statusText}`);
-  return { status, statusText };
+  const started = performance.now();
+  let statusCode: number | null = null;
+  let success = false;
+  try {
+    const { ok, status, statusText } = await fetch(
+      url,
+      {
+        method: 'POST',
+        headers,
+        body,
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      response => ({ ok: response.ok, status: response.status, statusText: response.statusText }),
+      { guard: isSsrfProtectionEnabled() },
+    );
+    statusCode = status;
+    if (!ok) throw new Error(`HTTP ${status}: ${statusText}`);
+    success = true;
+    return { status, statusText };
+  } finally {
+    // Monitoring cannot change delivery behavior or cause a successful POST to be retried.
+    if (observation) {
+      try {
+        webhookMonitoring.record(observation, statusCode, performance.now() - started, success);
+      } catch {
+        // Ignore telemetry failure; never log receiver data in the monitor.
+      }
+    }
+  }
 }
 
 /**

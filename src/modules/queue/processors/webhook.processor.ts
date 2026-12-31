@@ -367,6 +367,14 @@ export class WebhookProcessor extends WorkerHost {
       requestHeaders,
       // Honor WEBHOOK_TIMEOUT on the queued path too, as the direct path does.
       this.configService.get<number>('webhook.timeout', 10000),
+      undefined,
+      {
+        sessionId: ctx.sessionId,
+        webhookId: ctx.webhookId,
+        deliveryId: ctx.payload.deliveryId,
+        attempt: ctx.job.attemptsMade + 1,
+        maxAttempts: ctx.maxRetries,
+      },
     );
 
     const responseTime = Date.now() - startTime;
