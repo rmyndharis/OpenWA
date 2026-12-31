@@ -15,7 +15,7 @@
 .plugins-page .plugin-card {
   background: var(--bg-white);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--card-radius);
   overflow: hidden;
   transition:
     transform 0.2s,

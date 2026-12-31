@@ -57,7 +57,20 @@
     "mode": "模式",
     "toggleTo": "切换到{{value}}"
   },
+  "capacity": {
+    "title": "会话容量",
+    "full": "容量已满",
+    "available": "有可用槽位",
+    "stopToFree": "停止正在运行的会话以释放槽位。停止会保留已保存的连接；取消关联和删除则不会。",
+    "contactOperator": "操作员必须先停止一个正在运行的会话，才能启动另一个。",
+    "localLimit": "此网关的并发引擎和待启动会话。",
+    "running": "运行中的会话",
+    "manage": "管理会话"
+  },
   "nav": {
+    "workspace": "工作区",
+    "automation": "自动化",
+    "administration": "管理",
     "dashboard": "仪表盘",
     "sessions": "会话",
     "chats": "聊天",

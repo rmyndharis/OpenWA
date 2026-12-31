@@ -26,7 +26,7 @@
   grid-template-columns: minmax(260px, 340px) minmax(420px, 1fr);
   min-height: calc(100vh - 180px);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--card-radius);
   background: var(--bg-white);
   box-shadow: var(--shadow-sm);
   overflow: hidden;

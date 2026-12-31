@@ -59,7 +59,20 @@
     "mode": "Modalità",
     "toggleTo": "Passa a {{value}}"
   },
+  "capacity": {
+    "title": "Capacità sessioni",
+    "full": "Capacità esaurita",
+    "available": "Slot disponibili",
+    "stopToFree": "Arresta una sessione in esecuzione per liberare uno slot. L’arresto conserva il collegamento; scollegamento ed eliminazione no.",
+    "contactOperator": "Un operatore deve arrestare una sessione in esecuzione prima di avviarne un’altra.",
+    "localLimit": "Motori contemporanei e avvii in attesa su questo gateway.",
+    "running": "Sessioni in esecuzione",
+    "manage": "Gestisci sessioni"
+  },
   "nav": {
+    "workspace": "Area di lavoro",
+    "automation": "Automazione",
+    "administration": "Amministrazione",
     "dashboard": "Dashboard",
     "sessions": "Sessioni",
     "chats": "Chat",

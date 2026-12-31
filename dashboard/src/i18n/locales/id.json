@@ -57,7 +57,20 @@
     "mode": "Mode",
     "toggleTo": "Ganti ke {{value}}"
   },
+  "capacity": {
+    "title": "Kapasitas sesi",
+    "full": "Kapasitas penuh",
+    "available": "Slot tersedia",
+    "stopToFree": "Hentikan sesi yang berjalan untuk mengosongkan slot. Menghentikan sesi mempertahankan tautan; melepas tautan dan menghapus tidak.",
+    "contactOperator": "Operator harus menghentikan sesi yang berjalan sebelum memulai sesi lain.",
+    "localLimit": "Mesin serentak dan proses mulai tertunda pada gateway ini.",
+    "running": "Sesi berjalan",
+    "manage": "Kelola sesi"
+  },
   "nav": {
+    "workspace": "Ruang kerja",
+    "automation": "Otomasi",
+    "administration": "Administrasi",
     "dashboard": "Dasbor",
     "sessions": "Sesi",
     "chats": "Obrolan",

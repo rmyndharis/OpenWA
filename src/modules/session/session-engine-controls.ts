@@ -195,10 +195,24 @@ export class SessionEngineControls {
         // start()'s finally), so summing the two sizes would double-count it; and `id` itself is
         // already reserved in `initializingSessions` (added at entry), so it must not count
         // against the cap it is being checked against.
-        const activeIds = new Set<string>(this.engines.activeIds());
+        // A reservation is inserted synchronously before requireSession() awaits. Admit in
+        // reservation order: every running engine and every EARLIER reservation occupies a slot.
+        // Counting later reservations as well can make two simultaneous starts both refuse each
+        // other at cap=1, leaving an idle gateway. The ordered Set prevents that deadlock while
+        // preserving the hard limit and never evicting an existing engine.
+        const activeIds = new Set<string>(this.engines.keys());
+        for (const reserved of this.initializingSessions) {
+          if (reserved === id) break;
+          activeIds.add(reserved);
+        }
         activeIds.delete(id);
         if (activeIds.size >= maxConcurrentSessions) {
-          throw new BadRequestException(`Maximum concurrent sessions reached (${maxConcurrentSessions})`);
+          throw new BadRequestException({
+            statusCode: HttpStatus.BAD_REQUEST,
+            message: `Maximum concurrent sessions reached (${maxConcurrentSessions}). Stop a running session before starting another.`,
+            error: 'Bad Request',
+            code: 'SESSION_CAPACITY_REACHED',
+          });
         }
       }
 

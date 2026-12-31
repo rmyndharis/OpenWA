@@ -127,6 +127,9 @@ export interface SessionStats {
   disconnected: number;
   byStatus: Record<string, number>;
   memoryUsage: { heapUsed: number; heapTotal: number; rss: number };
+  /** Local capacity information is omitted for session-scoped keys and older gateways. */
+  maxConcurrentSessions?: number | null;
+  occupiedSlots?: number;
 }
 
 export type WebhookFilterOperator = 'is' | 'isNot' | 'contains' | 'equals';
@@ -977,8 +980,7 @@ export interface AutomationRulePayload {
 }
 
 export const automationApi = {
-  list: (sessionId: string) =>
-    request<AutomationRule[]>(`/sessions/${sessionId}/automation-rules`),
+  list: (sessionId: string) => request<AutomationRule[]>(`/sessions/${sessionId}/automation-rules`),
   create: (sessionId: string, data: AutomationRulePayload) =>
     request<AutomationRule>(`/sessions/${sessionId}/automation-rules`, {
       method: 'POST',

@@ -904,3 +904,114 @@
   font-size: 0.9375rem;
   box-sizing: border-box;
 }
+
+.sessions-page {
+  padding: var(--shell-padding);
+}
+.sessions-page .sessions-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  gap: 1.15rem;
+  align-items: stretch;
+}
+.sessions-page .session-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 1.25rem;
+  border-radius: var(--card-radius);
+  overflow: hidden;
+}
+.sessions-page .session-card.session-running {
+  border-block-start: 3px solid var(--primary);
+  padding-block-start: calc(1.25rem - 2px);
+}
+.sessions-page .card-header {
+  gap: 0.5rem;
+  margin-bottom: 1.1rem;
+}
+.sessions-page .card-header h3 {
+  max-width: none;
+  min-width: 0;
+  font-size: 1.07rem;
+  font-weight: 750;
+}
+.sessions-page .card-header .status-pill {
+  flex-shrink: 0;
+}
+.sessions-page .session-info {
+  flex: 1;
+}
+.sessions-page .qr-placeholder {
+  flex: 1;
+  min-height: 145px;
+  padding: 1.25rem;
+  background: var(--bg-light);
+}
+.sessions-page .qr-icon {
+  width: 54px;
+  height: 54px;
+  color: var(--primary-text);
+}
+.sessions-page .info-row {
+  gap: 0.55rem;
+  align-items: baseline;
+}
+.sessions-page .info-label {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.78rem;
+}
+.sessions-page .info-value {
+  overflow-wrap: anywhere;
+  min-width: 0;
+  text-align: end;
+}
+.sessions-page .slot-note {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.79rem;
+  color: var(--warning-text);
+  margin: 0 0 0.65rem;
+}
+.sessions-page .card-actions {
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--border);
+  margin-top: auto;
+}
+.sessions-page .btn-action {
+  min-height: 38px;
+  border-radius: 10px;
+  font-weight: 600;
+}
+.sessions-page .btn-action.primary-action:not(:disabled) {
+  background: var(--primary-soft);
+  border-color: var(--primary-text);
+  color: var(--primary-text);
+}
+.sessions-page .filters-bar {
+  flex-wrap: wrap;
+}
+.sessions-page .search-input {
+  min-width: min(100%, 220px);
+}
+.sessions-page .search-input input {
+  min-width: 0;
+  width: 100%;
+}
+@media (min-width: 1480px) {
+  .sessions-page .sessions-grid {
+    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .sessions-page {
+    padding: 1rem;
+  }
+  .sessions-page .sessions-grid {
+    grid-template-columns: 1fr;
+  }
+  .sessions-page .filters-bar {
+    gap: 0.65rem;
+  }
+}

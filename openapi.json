@@ -1178,7 +1178,7 @@
             }
           },
           "400": {
-            "description": "Session already started",
+            "description": "Session already started, or local session capacity reached (code: SESSION_CAPACITY_REACHED).",
             "content": {
               "application/json": {
                 "schema": {
@@ -18129,6 +18129,17 @@
                 "$ref": "#/components/schemas/SessionMemoryUsageDto"
               }
             ]
+          },
+          "maxConcurrentSessions": {
+            "type": "number",
+            "nullable": true,
+            "description": "Concurrent session limit in this process; null means unlimited. Omitted for session-scoped keys.",
+            "example": 1
+          },
+          "occupiedSlots": {
+            "type": "number",
+            "description": "Live engines plus start reservations in this process, counted once per session. Omitted for session-scoped keys.",
+            "example": 1
           }
         },
         "required": [

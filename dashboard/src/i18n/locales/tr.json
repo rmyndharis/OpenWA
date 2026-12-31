@@ -57,7 +57,20 @@
     "mode": "Mod",
     "toggleTo": "{{value}} moduna geç"
   },
+  "capacity": {
+    "title": "Oturum kapasitesi",
+    "full": "Kapasite dolu",
+    "available": "Kullanılabilir yuvalar",
+    "stopToFree": "Yer açmak için çalışan bir oturumu durdurun. Durdurmak bağlantıyı korur; bağlantıyı kaldırmak ve silmek korumaz.",
+    "contactOperator": "Başka bir oturum başlatılmadan önce operatör çalışan bir oturumu durdurmalıdır.",
+    "localLimit": "Bu ağ geçidindeki eşzamanlı motorlar ve bekleyen başlatmalar.",
+    "running": "Çalışan oturumlar",
+    "manage": "Oturumları yönet"
+  },
   "nav": {
+    "workspace": "Çalışma alanı",
+    "automation": "Otomasyon",
+    "administration": "Yönetim",
     "dashboard": "Kontrol Paneli",
     "sessions": "Oturumlar",
     "chats": "Sohbetler",

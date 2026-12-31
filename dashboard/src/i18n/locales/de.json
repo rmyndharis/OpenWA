@@ -57,7 +57,20 @@
     "mode": "Modus",
     "toggleTo": "Zu {{value}} wechseln"
   },
+  "capacity": {
+    "title": "Sitzungskapazität",
+    "full": "Kapazität erreicht",
+    "available": "Plätze verfügbar",
+    "stopToFree": "Stoppe eine laufende Sitzung, um einen Platz freizugeben. Stoppen erhält die Verknüpfung; Trennen und Löschen nicht.",
+    "contactOperator": "Ein Operator muss eine laufende Sitzung stoppen, bevor eine weitere gestartet werden kann.",
+    "localLimit": "Gleichzeitige Engines und ausstehende Starts auf diesem Gateway.",
+    "running": "Laufende Sitzungen",
+    "manage": "Sitzungen verwalten"
+  },
   "nav": {
+    "workspace": "Arbeitsbereich",
+    "automation": "Automatisierung",
+    "administration": "Verwaltung",
     "dashboard": "Dashboard",
     "sessions": "Sitzungen",
     "chats": "Chats",

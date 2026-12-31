@@ -15,6 +15,8 @@ import {
 } from '../hooks/queries';
 import { PageHeader } from '../components/PageHeader';
 import { isSessionStarted } from '../utils/sessionActions';
+import { finiteSessionCapacity } from '../utils/sessionCapacity';
+import { SessionCapacity } from '../components/SessionCapacity';
 import './Dashboard.css';
 
 // recharts is heavy (~116 kB gzip); load the analytics section on demand so it never bloats the
@@ -33,7 +35,12 @@ export function Dashboard() {
     error: sessionsError,
     isLoadingError: sessionsNeverLoaded,
   } = useSessionsQuery();
-  const { data: stats } = useSessionStatsQuery();
+  const {
+    data: stats,
+    refetch: refreshStats,
+    isFetching: refreshingStats,
+    isError: statsFailed,
+  } = useSessionStatsQuery();
   // GET /webhooks is OPERATOR-only and /stats/overview ADMIN-only. A key without the role is not sent
   // them, since the gateway audits every refusal as a failed authentication; their cards show the
   // unavailable placeholder.
@@ -69,7 +76,7 @@ export function Dashboard() {
       // it overstates what an operator reads as "connected". READY is the only status where the
       // session can actually send and receive.
       label: t('dashboard.stats.activeSessions'),
-      value: stats?.ready ?? 0,
+      value: stats?.ready ?? unavailable,
       icon: MessageSquare,
       detail: stats ? t('dashboard.stats.sessionsDetail', { running: stats.active, total: stats.total }) : undefined,
     },
@@ -119,9 +126,20 @@ export function Dashboard() {
         subtitle={t('dashboard.subtitle')}
         badge={
           <span className={`status-badge ${stats && stats.ready > 0 ? 'connected' : 'disconnected'}`}>
-            {stats && stats.ready > 0 ? t('common.connected') : t('common.disconnected')}
+            {!stats ? unavailable : stats.ready > 0 ? t('common.connected') : t('common.disconnected')}
           </span>
         }
+      />
+
+      <SessionCapacity
+        capacity={statsFailed ? null : finiteSessionCapacity(stats)}
+        runningNames={sessions.filter(isSessionStarted).map(session => session.name)}
+        canWrite={canWrite}
+        onManage={() => navigate('/sessions')}
+        onRefresh={() => {
+          void refreshStats();
+        }}
+        refreshing={refreshingStats}
       />
 
       <div className="stats-grid">
@@ -137,12 +155,6 @@ export function Dashboard() {
           </div>
         ))}
       </div>
-
-      {isAdmin && (
-        <Suspense fallback={null}>
-          <DashboardCharts />
-        </Suspense>
-      )}
 
       <section className="sessions-section">
         <div className="section-header">
@@ -192,6 +204,11 @@ export function Dashboard() {
           )}
         </div>
       </section>
+      {isAdmin && (
+        <Suspense fallback={null}>
+          <DashboardCharts />
+        </Suspense>
+      )}
     </div>
   );
 }

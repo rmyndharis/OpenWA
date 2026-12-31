@@ -69,7 +69,7 @@
 
 .logs-page .logs-table-container {
   background: var(--bg-white);
-  border-radius: 12px;
+  border-radius: var(--card-radius);
   box-shadow: var(--shadow-sm);
   border: 1px solid var(--border);
   overflow-x: auto;

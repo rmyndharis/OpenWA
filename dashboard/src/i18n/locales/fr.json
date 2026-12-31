@@ -59,7 +59,20 @@
     "mode": "Mode",
     "toggleTo": "Passer à {{value}}"
   },
+  "capacity": {
+    "title": "Capacité des sessions",
+    "full": "Capacité atteinte",
+    "available": "Places disponibles",
+    "stopToFree": "Arrêtez une session en cours pour libérer une place. L’arrêt conserve la liaison, contrairement à la dissociation et à la suppression.",
+    "contactOperator": "Un opérateur doit arrêter une session en cours avant d’en démarrer une autre.",
+    "localLimit": "Moteurs simultanés et démarrages en attente sur cette passerelle.",
+    "running": "Sessions en cours",
+    "manage": "Gérer les sessions"
+  },
   "nav": {
+    "workspace": "Espace de travail",
+    "automation": "Automatisation",
+    "administration": "Administration",
     "dashboard": "Tableau de bord",
     "sessions": "Sessions",
     "chats": "Discussions",

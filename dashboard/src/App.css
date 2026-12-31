@@ -1,35 +1,30 @@
 :root {
-  --primary: #25d366;
-  /* The brand green as FOREGROUND is 1.98:1 on white, far under the 4.5:1 AA needs for text.
-     It stays the fill colour; anything rendering it as text or an icon uses --primary-text, the same
-     hue darkened until it clears 4.5:1 on all three light backgrounds it lands on: 4.95:1 on white,
-     4.73:1 on --bg-light, and 4.53:1 on --primary-soft, which is the tightest of the three and the
-     one the active sidebar item uses. */
-  --primary-text: #17813e;
-  --primary-hover: #1da851;
-  --primary-soft: rgba(37, 211, 102, 0.12);
-  --bg-light: #f8fafc;
+  --primary: #43dba0;
+  /* Use a dark foreground green on light surfaces and mint fills for controls. */
+  --primary-text: #14664b;
+  --primary-hover: #27c58a;
+  --primary-soft: rgba(22, 148, 102, 0.1);
+  --bg-light: #f1f5f3;
   --bg-white: #ffffff;
   --bg-card: #ffffff;
-  --text-primary: #0f172a; /* Slate 900 */
-  --text-secondary: #475569; /* Slate 600 */
-  --text-muted: #64748b; /* Slate 500; 4.76:1 on white (AA) */
-  --border: #e2e8f0; /* Slate 200 */
-  --error: #ef4444;
+  --text-primary: #10231f;
+  --text-secondary: #405954;
+  --text-muted: #536a64;
+  --border: #dce6e1;
+  --error: #d13c53;
   --success: #22c55e;
   --warning: #f59e0b;
-  /* Status colours as FOREGROUND fail AA on light: error 3.76:1, success 2.28:1, warning 2.15:1.
-     They stay the fill/border colours; text and icons use these darkened twins. Each clears 4.5:1
-     against the darkest surface it actually lands on, which is not white but the 10-20% tint of its
-     own hue that the badges and callouts paint behind it. */
-  --error-text: #c63838;
-  --success-text: #157c3b;
-  --warning-text: #986207;
-  --info: #2563eb; /* Blue 600 — info/permission/log badges + qr-ready pill */
-  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
-  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  /* Separate status text colors from decorative fills for legibility. */
+  --error-text: #a92035;
+  --success-text: #136b43;
+  --warning-text: #805009;
+  --info: #2257aa;
+  --shadow-sm: 0 2px 3px rgb(16 35 31 / 0.03), 0 8px 20px rgb(16 35 31 / 0.035);
+  --shadow-md: 0 8px 24px rgb(16 35 31 / 0.08);
   --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
-  --radius: 10px;
+  --radius: 12px;
+  --card-radius: 18px;
+  --shell-padding: clamp(1.15rem, 3vw, 2.1rem);
 }
 
 /* Dark Mode */
@@ -38,22 +33,21 @@
      app theme, not just the OS preference — otherwise toggling dark while the OS is light left
      native dropdowns rendered in the light scheme (#249). */
   color-scheme: dark;
-  --bg-light: #0f172a; /* Slate 900 */
-  --bg-white: #1e293b; /* Slate 800 */
-  --bg-card: #1e293b;
-  --text-primary: #f1f5f9; /* Slate 100 */
-  --text-secondary: #cbd5e1; /* Slate 300 */
-  --text-muted: #94a3b8; /* Slate 400; 5.71:1 on Slate 800 (AA) */
-  --border: #334155; /* Slate 700 */
-  --info: #60a5fa; /* Blue 400 — lighter so it reads over the dark translucent-blue tints */
-  /* On the dark surfaces success and warning already clear AA (6.42:1 and 6.81:1), so they
-     keep their base value; error is 4.06:1 there and is lightened instead. */
-  --error-text: #f15e5e;
+  --bg-light: #0e1a17;
+  --bg-white: #172823;
+  --bg-card: #172823;
+  --text-primary: #f1f8f5;
+  --text-secondary: #c4d8d0;
+  --text-muted: #99b2a8;
+  --border: #2e443b;
+  --info: #8bbaff;
+  /* Status foregrounds for dark surfaces. */
+  --error-text: #ff8190;
   --success-text: var(--success);
   --warning-text: var(--warning);
 
   --primary-soft: color-mix(in srgb, var(--primary) 18%, transparent);
-  /* On Slate 800 the brand green already measures 7.38:1, so dark keeps it for text too. */
+  /* Mint foreground reads clearly on the darker surfaces. */
   --primary-text: var(--primary);
   --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.3);
   --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.3), 0 2px 4px -2px rgb(0 0 0 / 0.3);
@@ -73,22 +67,20 @@
        has no data-theme and relies solely on this block: without an explicit color-scheme the popup
        rendered light, leaving the light option text illegible (#249). */
     color-scheme: dark;
-    --bg-light: #0f172a;
-    --bg-white: #1e293b;
-    --bg-card: #1e293b;
-    --text-primary: #f1f5f9;
-    --text-secondary: #cbd5e1;
-    --text-muted: #94a3b8;
-    --border: #334155;
-    --info: #60a5fa;
-    /* On the dark surfaces success and warning already clear AA (6.42:1 and 6.81:1), so they
-       keep their base value; error is 4.06:1 there and is lightened instead. */
-    --error-text: #f15e5e;
+    --bg-light: #0e1a17;
+    --bg-white: #172823;
+    --bg-card: #172823;
+    --text-primary: #f1f8f5;
+    --text-secondary: #c4d8d0;
+    --text-muted: #99b2a8;
+    --border: #2e443b;
+    --info: #8bbaff;
+    /* Status foregrounds for dark surfaces. */
+    --error-text: #ff8190;
     --success-text: var(--success);
     --warning-text: var(--warning);
     --primary-soft: color-mix(in srgb, var(--primary) 18%, transparent);
-    /* Must be restated here, not inherited: the light value (#17813e) measures 2.96:1 on Slate 800
-       and would fail worse than the brand green it replaced. On dark the brand green is 7.38:1. */
+    /* Restate the dark-mode foreground instead of inheriting the light one. */
     --primary-text: var(--primary);
     --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.3);
     --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.3), 0 2px 4px -2px rgb(0 0 0 / 0.3);

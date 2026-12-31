@@ -57,7 +57,20 @@
     "mode": "模式",
     "toggleTo": "切換到{{value}}"
   },
+  "capacity": {
+    "title": "工作階段容量",
+    "full": "容量已滿",
+    "available": "有可用名額",
+    "stopToFree": "停止運行中的工作階段以釋放名額。停止會保留已儲存的連結；解除連結和刪除則不會。",
+    "contactOperator": "操作員必須先停止一個運行中的工作階段，才能啟動另一個。",
+    "localLimit": "此閘道的並行引擎及等待啟動的工作階段。",
+    "running": "運行中的工作階段",
+    "manage": "管理工作階段"
+  },
   "nav": {
+    "workspace": "工作區",
+    "automation": "自動化",
+    "administration": "管理",
     "dashboard": "控制面板",
     "sessions": "工作階段",
     "chats": "聊天",

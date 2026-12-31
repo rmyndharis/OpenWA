@@ -36,7 +36,7 @@ body {
 }
 
 h1 {
-  font-size: 1.875rem;
+  font-size: clamp(1.65rem, 2.4vw, 2.18rem);
   font-weight: 700;
   color: var(--text-primary);
   margin: 0;
@@ -101,8 +101,8 @@ html {
   /* Guarded with :not([data-theme='dark']): when the OS prefers light but the user explicitly
      picked the dark theme, the app's own choice must win (otherwise the root is force-whitened). */
   :root:not([data-theme='dark']) {
-    color: #213547;
-    background-color: #ffffff;
+    color: var(--text-primary);
+    background-color: var(--bg-light);
   }
 }
 
@@ -170,7 +170,7 @@ select:disabled {
 /* Modal Card */
 .modal {
   background: var(--bg-white, #fff);
-  border-radius: 16px;
+  border-radius: var(--card-radius, 18px);
   box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
   width: 90%;
   max-width: 480px;
@@ -511,5 +511,45 @@ code {
     border-radius: 16px 16px 0 0;
     /* max-height + body scroll already come from the base .modal rule; the bottom-sheet only
        changes width/anchoring. (Scrolling lives on .modal-body to avoid a double scrollbar.) */
+  }
+}
+
+/* Shared control rhythm and reduced-motion support; no runtime package or external font added. */
+.btn-primary,
+.btn-secondary,
+.btn-danger {
+  min-height: 42px;
+  border-radius: var(--radius);
+  font-weight: 700;
+}
+.btn-primary {
+  color: #10231f;
+  box-shadow: 0 2px 6px rgb(16 35 31 / 0.08);
+}
+.btn-primary:disabled,
+.btn-secondary:disabled,
+.btn-danger:disabled {
+  box-shadow: none;
+}
+.btn-danger {
+  background: #a92035;
+}
+.modal-header {
+  background: var(--bg-card);
+}
+.modal-footer {
+  border-top: 1px solid var(--border);
+}
+:focus-visible {
+  scroll-margin: 1rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

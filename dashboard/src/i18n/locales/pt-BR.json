@@ -59,7 +59,20 @@
     "mode": "Modo",
     "toggleTo": "Mudar para {{value}}"
   },
+  "capacity": {
+    "title": "Capacidade de sessões",
+    "full": "Capacidade atingida",
+    "available": "Vagas disponíveis",
+    "stopToFree": "Pare uma sessão em execução para liberar uma vaga. Parar mantém o vínculo; desvincular e excluir não.",
+    "contactOperator": "Um operador precisa parar uma sessão em execução antes de iniciar outra.",
+    "localLimit": "Motores simultâneos e inicializações pendentes neste gateway.",
+    "running": "Sessões em execução",
+    "manage": "Gerenciar sessões"
+  },
   "nav": {
+    "workspace": "Área de trabalho",
+    "automation": "Automação",
+    "administration": "Administração",
     "dashboard": "Painel",
     "sessions": "Sessões",
     "chats": "Chats",

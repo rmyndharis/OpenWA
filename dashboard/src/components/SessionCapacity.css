@@ -1,0 +1,116 @@
+.capacity-panel {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 1rem;
+  align-items: start;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 1.25rem;
+  margin-block-end: 1.5rem;
+  box-shadow: var(--shadow-sm);
+}
+.capacity-panel .capacity-icon {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  background: var(--primary-soft);
+  color: var(--primary-text);
+  border-radius: 14px;
+}
+.capacity-panel.capacity-full .capacity-icon {
+  background: color-mix(in srgb, var(--warning) 15%, transparent);
+  color: var(--warning-text);
+}
+.capacity-panel .capacity-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.capacity-panel .capacity-heading h2 {
+  font-size: 1.04rem;
+}
+.capacity-panel .capacity-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--primary-text);
+  background: var(--primary-soft);
+  border-radius: 999px;
+  padding: 0.15rem 0.6rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+.capacity-panel.capacity-full .capacity-state {
+  color: var(--warning-text);
+  background: color-mix(in srgb, var(--warning) 13%, transparent);
+}
+.capacity-panel .capacity-meter {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-block: 0.7rem;
+}
+.capacity-panel progress {
+  accent-color: var(--primary);
+  flex: 1;
+  min-width: 0;
+  max-width: 320px;
+  height: 0.55rem;
+  border-radius: 99px;
+  overflow: hidden;
+}
+.capacity-panel.capacity-full progress {
+  accent-color: var(--warning);
+}
+.capacity-panel .capacity-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+.capacity-panel p {
+  margin: 0.45rem 0 0;
+  color: var(--text-secondary);
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
+}
+.capacity-panel .capacity-running {
+  color: var(--text-primary);
+}
+.capacity-panel .capacity-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  padding-block-start: 0.25rem;
+}
+.capacity-panel .capacity-actions button {
+  font-size: 0.81rem;
+  padding: 0.6rem 0.8rem;
+  white-space: normal;
+}
+@media (max-width: 1050px) {
+  .capacity-panel {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .capacity-panel .capacity-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+}
+@media (max-width: 480px) {
+  .capacity-panel {
+    gap: 0.8rem;
+    padding: 1rem;
+  }
+  .capacity-panel .capacity-actions {
+    grid-column: 1 / -1;
+  }
+  .capacity-panel .capacity-actions button {
+    flex: 1;
+    justify-content: center;
+  }
+}

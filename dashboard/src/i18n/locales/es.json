@@ -59,7 +59,20 @@
     "mode": "Modo",
     "toggleTo": "Cambiar a {{value}}"
   },
+  "capacity": {
+    "title": "Capacidad de sesiones",
+    "full": "Capacidad completa",
+    "available": "Plazas disponibles",
+    "stopToFree": "Detén una sesión en ejecución para liberar una plaza. Detener conserva la vinculación; desvincular y eliminar no.",
+    "contactOperator": "Un operador debe detener una sesión en ejecución antes de iniciar otra.",
+    "localLimit": "Motores simultáneos e inicios pendientes en esta pasarela.",
+    "running": "Sesiones en ejecución",
+    "manage": "Gestionar sesiones"
+  },
   "nav": {
+    "workspace": "Espacio de trabajo",
+    "automation": "Automatización",
+    "administration": "Administración",
     "dashboard": "Panel",
     "sessions": "Sesiones",
     "chats": "Chats",

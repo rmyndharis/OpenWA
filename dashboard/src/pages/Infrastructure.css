@@ -19,7 +19,7 @@
 
 .infrastructure-page .infra-card {
   background: var(--bg-white);
-  border-radius: 12px;
+  border-radius: var(--card-radius);
   padding: 1.5rem;
   box-shadow: var(--shadow-sm);
   border: 1px solid var(--border);
@@ -614,7 +614,7 @@
   padding: 2.5rem;
   text-align: center;
   background: var(--bg-light);
-  border-radius: 12px;
+  border-radius: var(--card-radius);
   border: 1px dashed var(--border);
   margin-top: 1rem;
 }

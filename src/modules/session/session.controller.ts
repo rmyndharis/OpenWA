@@ -297,7 +297,10 @@ export class SessionController {
     description: 'Session started',
     type: SessionResponseDto,
   })
-  @ApiResponse({ status: 400, description: 'Session already started' })
+  @ApiResponse({
+    status: 400,
+    description: 'Session already started, or local session capacity reached (code: SESSION_CAPACITY_REACHED).',
+  })
   @ApiResponse({ status: 404, description: 'Session not found' })
   @ApiResponse({
     status: 409,
@@ -919,6 +922,8 @@ export class SessionController {
     disconnected: number;
     byStatus: Record<string, number>;
     memoryUsage: { heapUsed: number; heapTotal: number; rss: number };
+    maxConcurrentSessions?: number | null;
+    occupiedSlots?: number;
   }> {
     // Scope aggregate stats to the key's allowedSessions so a session-restricted key cannot enumerate
     // global session counts/status (the route carries no :sessionId for the guard to scope against).

@@ -24,7 +24,7 @@ import {
   type SessionProxy,
   type AccountRestriction,
 } from '../services/api';
-import { queryKeys } from '../hooks/queries';
+import { queryKeys, useSessionStatsQuery } from '../hooks/queries';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import {
   awaitsPairing,
@@ -51,6 +51,8 @@ import { useSessionCreateForm } from '../hooks/useSessionCreateForm';
 import { PageHeader } from '../components/PageHeader';
 import { CustomSelect } from '../components/CustomSelect';
 import { Modal } from '../components/Modal';
+import { SessionCapacity } from '../components/SessionCapacity';
+import { finiteSessionCapacity, isSessionCapacityError } from '../utils/sessionCapacity';
 import './Sessions.css';
 
 /**
@@ -72,6 +74,9 @@ export function Sessions() {
   const toast = useToast();
   const { canWrite, isAdmin } = useRole();
   const queryClient = useQueryClient();
+  const { data: sessionStats, isFetching: refreshingCapacity, isError: capacityError } = useSessionStatsQuery();
+  const capacity = capacityError ? null : finiteSessionCapacity(sessionStats);
+  const [capacityRefused, setCapacityRefused] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [loading, setLoading] = useState(true);
   // The full-page spinner belongs to the FIRST load only (see fetchSessions).
@@ -372,7 +377,15 @@ export function Sessions() {
   // Start and Reconnect only render for a card with no engine behind it, so they always call the
   // gateway. A leftover `initializing` or `qr_ready` status (a node that died mid-pairing) is no reason
   // to open the QR modal instead: GET /qr answers 400 until something starts the session.
+  const startingRef = useRef(new Set<string>());
   const handleStart = async (id: string) => {
+    if (startingRef.current.has(id)) return;
+    if (capacity?.full) {
+      setCapacityRefused(true);
+      return;
+    }
+    startingRef.current.add(id);
+    setCapacityRefused(false);
     setStartingIds(current => new Set(current).add(id));
     try {
       // Use the authoritative response instead of fabricating a status. The old code wrote a local
@@ -401,6 +414,12 @@ export function Sessions() {
       // that cannot arrive, so it would spin until closed, over the card's error row or, for a refusal that
       // records nothing (the concurrency cap), with the reason only in the console.
       const code = (err as { code?: string } | null | undefined)?.code;
+      if (isSessionCapacityError(err)) {
+        setCapacityRefused(true);
+        toast.warning(t('capacity.full'), t('capacity.stopToFree'));
+        await fetchSessions();
+        return;
+      }
       if (code === 'SESSION_NAME_TEARDOWN_PENDING') {
         const msg = err instanceof Error && err.message ? err.message : t('sessions.start.teardownPending');
         toast.warning(t('sessions.start.teardownPendingTitle'), msg);
@@ -420,6 +439,7 @@ export function Sessions() {
         err instanceof Error && err.message ? err.message : t('common.unknownError'),
       );
     } finally {
+      startingRef.current.delete(id);
       setStartingIds(current => {
         const next = new Set(current);
         next.delete(id);
@@ -620,7 +640,12 @@ export function Sessions() {
 
   const formatStatus = (status: string) => t(`sessionStatus.${status}`, { defaultValue: status });
 
-  const filteredSessions = filterSessions(sessions, searchQuery, statusFilter);
+  const runningSessions = sessions.filter(isSessionStarted);
+  const filteredSessions = filterSessions(
+    sessions,
+    searchQuery,
+    statusFilter === 'running' ? 'all' : statusFilter,
+  ).filter(session => statusFilter !== 'running' || isSessionStarted(session));
   const existingSessionNames = sessions.map(s => s.name);
   // Empty is a disabled button, not a message: the form stays quiet until the user types something.
   const nameIssues = newSessionName ? sessionNameIssues(newSessionName, existingSessionNames) : [];
@@ -657,6 +682,26 @@ export function Sessions() {
         }
       />
 
+      <SessionCapacity
+        capacity={capacity}
+        refused={capacityRefused && !capacity}
+        runningNames={runningSessions.map(session => session.name)}
+        canWrite={canWrite}
+        refreshing={refreshingCapacity}
+        onRefresh={() => {
+          void fetchSessions();
+        }}
+        onManage={
+          runningSessions.length && (capacity?.full || capacityRefused)
+            ? () => {
+                setSearchQuery('');
+                setStatusFilter('running');
+              }
+            : undefined
+        }
+        manageLabel={t('capacity.running')}
+      />
+
       {/* The live feed is dead until the operator retries: the socket exhausted its attempts, or the
           server closed it. Without this the cards freeze on their last pushed status and a session
           that has since dropped is indistinguishable from a healthy idle page. */}
@@ -688,6 +733,7 @@ export function Sessions() {
             onChange={setStatusFilter}
             options={[
               { value: 'all', label: t('sessions.filter.all') },
+              { value: 'running', label: t('capacity.running') },
               { value: 'active', label: t('sessions.filter.active') },
               { value: 'inactive', label: t('sessions.filter.inactive') },
               { value: 'connecting', label: t('sessions.filter.connecting') },
@@ -1196,7 +1242,7 @@ export function Sessions() {
           </div>
         ) : (
           filteredSessions.map(session => (
-            <div key={session.id} className="session-card">
+            <div key={session.id} className={`session-card ${isSessionStarted(session) ? 'session-running' : ''}`}>
               <div className="card-header">
                 <h3 title={session.name}>{session.name}</h3>
                 <span className={`status-pill ${session.status}`}>{formatStatus(session.status)}</span>
@@ -1254,6 +1300,12 @@ export function Sessions() {
                 </div>
               )}
 
+              {canWrite && !isSessionStarted(session) && capacity?.full && (
+                <p className="slot-note">
+                  <AlertCircle size={15} aria-hidden="true" />
+                  {t('capacity.full')}
+                </p>
+              )}
               <div className="card-actions">
                 <button className="btn-action" onClick={() => setSelectedSessionId(session.id)}>
                   <Eye size={16} />
@@ -1270,18 +1322,20 @@ export function Sessions() {
                   </button>
                 ) : canWrite && (session.status === 'created' || session.status === 'disconnected') ? (
                   <button
-                    className="btn-action"
+                    className="btn-action primary-action"
                     onClick={() => handleStart(session.id)}
-                    disabled={startingIds.has(session.id)}
+                    disabled={startingIds.has(session.id) || Boolean(capacity?.full)}
+                    title={capacity?.full ? t('capacity.stopToFree') : undefined}
                   >
                     <Play size={16} />
                     {t('sessions.actions.start')}
                   </button>
                 ) : canWrite ? (
                   <button
-                    className="btn-action"
+                    className="btn-action primary-action"
                     onClick={() => handleStart(session.id)}
-                    disabled={startingIds.has(session.id)}
+                    disabled={startingIds.has(session.id) || Boolean(capacity?.full)}
+                    title={capacity?.full ? t('capacity.stopToFree') : undefined}
                   >
                     <RefreshCw size={16} />
                     {t('sessions.actions.reconnect')}

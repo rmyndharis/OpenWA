@@ -57,7 +57,20 @@
     "mode": "Mode",
     "toggleTo": "Switch to {{value}}"
   },
+  "capacity": {
+    "title": "Session capacity",
+    "full": "Capacity full",
+    "available": "Slots available",
+    "stopToFree": "Stop a running session to free a slot. Stop preserves the saved link; unlink and delete do not.",
+    "contactOperator": "An operator must stop a running session before another can start.",
+    "localLimit": "Concurrent engines and pending starts on this gateway.",
+    "running": "Running sessions",
+    "manage": "Manage sessions"
+  },
   "nav": {
+    "workspace": "Workspace",
+    "automation": "Automation",
+    "administration": "Administration",
     "dashboard": "Dashboard",
     "sessions": "Sessions",
     "chats": "Chats",

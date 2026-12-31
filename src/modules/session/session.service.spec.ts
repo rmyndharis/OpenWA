@@ -1069,6 +1069,25 @@ describe('SessionService', () => {
       expect(service.getActiveSessionIds()).toContain('sess-uuid-1');
     });
 
+    it('admits the first of two concurrent distinct starts at cap=1 without evicting it', async () => {
+      (configService.get as jest.Mock).mockImplementation(<T>(key: string, def?: T): T | number => {
+        if (key === 'sessions.maxConcurrent') return 1;
+        return def as T;
+      });
+      (repository.findOne as jest.Mock).mockImplementation(async ({ where: { id } }) => createMockSession({ id }));
+      (repository.update as jest.Mock).mockResolvedValue({ affected: 1 });
+      (engineFactory.create as jest.Mock).mockClear().mockReturnValue(mockEngine);
+
+      const [first, second] = await Promise.allSettled([service.start('sess-uuid-1'), service.start('sess-uuid-2')]);
+      expect(first.status).toBe('fulfilled');
+      expect(second.status).toBe('rejected');
+      if (second.status === 'rejected') {
+        expect(second.reason.getResponse()).toMatchObject({ code: 'SESSION_CAPACITY_REACHED' });
+      }
+      expect(engineFactory.create).toHaveBeenCalledTimes(1);
+      expect(service.getActiveSessionIds()).toEqual(['sess-uuid-1']);
+    });
+
     it('evicts and tears down the engine when engine.initialize() fails (no orphan wedging the session)', async () => {
       (repository.findOne as jest.Mock).mockResolvedValue(createMockSession());
       (repository.update as jest.Mock).mockResolvedValue({ affected: 1 });
@@ -6925,6 +6944,27 @@ describe('SessionService', () => {
       expect(stats.memoryUsage).toBeDefined();
     });
 
+    it('reports the local capacity limit and counts each occupied slot once for unscoped keys', async () => {
+      (configService.get as jest.Mock).mockImplementation(<T>(key: string, def?: T): T | number => {
+        if (key === 'sessions.maxConcurrent') return 1;
+        return def as T;
+      });
+      (repository.createQueryBuilder as jest.Mock) = jest.fn().mockReturnValue(makeStatsQb([]));
+      const engines = (service as unknown as { engines: Map<string, unknown> }).engines;
+      const initializing = (lifecycle as unknown as { initializingSessions: Set<string> }).initializingSessions;
+      engines.set('running', {});
+      initializing.add('running');
+      initializing.add('reserved');
+      try {
+        const stats = await service.getStats();
+        expect(stats.maxConcurrentSessions).toBe(1);
+        expect(stats.occupiedSlots).toBe(2);
+      } finally {
+        engines.clear();
+        initializing.clear();
+      }
+    });
+
     it('counts every session via a grouped COUNT, not the bounded findAll (no undercount past the cap)', async () => {
       const findSpy = repository.find as jest.Mock;
       findSpy.mockClear();
@@ -6952,6 +6992,8 @@ describe('SessionService', () => {
       expect(qb.where).toHaveBeenCalledWith('session.id IN (:...scope)', { scope: ['sess-A'] });
       expect(stats.total).toBe(1);
       expect(stats.active).toBe(1); // not 2 (global engines.size)
+      expect(stats).not.toHaveProperty('maxConcurrentSessions');
+      expect(stats).not.toHaveProperty('occupiedSlots');
       engines.clear();
     });
   });

@@ -98,6 +98,7 @@ function resetFetchCalls(): void {
   sessionListFailures = 0;
   distinctFailureMessages = false;
   startFailure = null;
+  testCapacityLimit = undefined;
   startGate = null;
   startResult = null;
   stopFailure = null;
@@ -129,6 +130,7 @@ let distinctFailureMessages = false;
 // When set, POST .../start answers with this error, first applying `leaves` to the session's row: the
 // state the gateway was left in, which is what the page reads back after the failure.
 let startFailure: { status: number; message: string; leaves?: Partial<Session> } | null = null;
+let testCapacityLimit: number | undefined;
 // When set, a successful POST .../start answers with the session's row merged with `answer`, and applies
 // `leaves` (by default `answer` itself) to the row the page reads back, instead of answering a stopped row.
 let startResult: { answer: Partial<Session>; leaves?: Partial<Session> } | null = null;
@@ -175,6 +177,22 @@ function installFetchStub(): void {
     }
     fetchCalls.push({ method, path, body });
 
+    if (method === 'GET' && path === '/api/sessions/stats/overview') {
+      const occupied = SESSIONS.filter(s => s.engineLoaded).length;
+      return Promise.resolve(
+        jsonResponse({
+          total: SESSIONS.length,
+          active: occupied,
+          ready: SESSIONS.filter(s => s.status === 'ready').length,
+          disconnected: 0,
+          byStatus: {},
+          memoryUsage: { heapUsed: 30, heapTotal: 50, rss: 100 },
+          ...(testCapacityLimit === undefined
+            ? {}
+            : { maxConcurrentSessions: testCapacityLimit, occupiedSlots: occupied }),
+        }),
+      );
+    }
     if (method === 'GET' && path === '/api/sessions') {
       if (sessionListFailures > 0) {
         sessionListFailures -= 1;
@@ -802,6 +820,44 @@ test('a start whose re-read fails still opens the QR modal', async () => {
   }
 });
 
+test('a full slot prevents another start until the operator explicitly stops the running session', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  resetFetchCalls();
+  testCapacityLimit = 1;
+  const running = { ...SESSION_TIMELOCKED, name: 'current-session', restriction: null };
+  const saved: Session = {
+    ...SESSION_QR,
+    id: 'saved-session-id',
+    name: 'saved-session',
+    status: 'created',
+    engineLoaded: false,
+  };
+  const before = SESSIONS.splice(0, SESSIONS.length, running, saved);
+  try {
+    renderSessions();
+    const panel = await screen.findByRole('region', { name: 'Session capacity' });
+    within(panel).getByText('1 / 1');
+    const savedCard = (await screen.findByText('saved-session')).closest('.session-card') as HTMLElement;
+    const startButton = within(savedCard).getByRole('button', { name: 'Start' }) as HTMLButtonElement;
+    assert.equal(startButton.disabled, true);
+    fireEvent.click(startButton);
+    assert.equal(findFetchCall('POST', '/api/sessions/saved-session-id/start'), undefined);
+    // The mock's engine actually stops when the operator invokes Stop; never unlink or delete.
+    const runningCard = screen
+      .getAllByText('current-session')
+      .find(e => e.closest('.session-card'))!
+      .closest('.session-card') as HTMLElement;
+    running.engineLoaded = false;
+    fireEvent.click(within(runningCard).getByRole('button', { name: 'Stop' }));
+    await waitFor(() => assert.equal(startButton.disabled, false));
+    within(panel).getByText('0 / 1');
+    assert.ok(findFetchCall('POST', `/api/sessions/${running.id}/stop`));
+    assert.ok(!fetchCalls.some(c => c.method === 'DELETE' || c.path.endsWith('/logout')));
+  } finally {
+    SESSIONS.splice(0, SESSIONS.length, ...before);
+  }
+});
+
 // A start refused before any engine exists (the concurrency cap) leaves no engine behind. A QR modal
 // opened over that session can only spin, since its poll waits for a qr_ready that never comes, and the
 // refusal itself is recorded nowhere the operator could find it.
@@ -817,9 +873,10 @@ test('a start refused without an engine shows the error instead of a QR modal', 
     fireEvent.click(within(card).getByRole('button', { name: 'Start' }));
 
     const alert = await screen.findByRole('alert');
-    assert.ok(alert.classList.contains('toast-error'), 'the start failure was not shown as an error toast');
-    within(alert).getByText('Start Failed');
-    within(alert).getByText('Maximum concurrent sessions reached (1)');
+    assert.ok(alert.classList.contains('toast-warning'), 'capacity refusal needs a recovery warning');
+    within(alert).getByText('Capacity full');
+    within(alert).getByText(/Stop a running session to free a slot/);
+    await screen.findByRole('region', { name: 'Session capacity' });
     await waitFor(() => {
       assert.ok(findFetchCall('POST', '/api/sessions/sess-capped-1/start'));
     });

@@ -63,6 +63,11 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
   });
 
   const navItems = allNavItems.filter(item => !item.adminOnly || userRole === 'admin');
+  const groups = [
+    { label: 'workspace', routes: ['/', '/sessions', '/chats', '/message-tester'] },
+    { label: 'automation', routes: ['/webhooks', '/templates', '/auto-replies'] },
+    { label: 'administration', routes: ['/api-keys', '/infrastructure', '/plugins', '/logs'] },
+  ] as const;
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
@@ -81,6 +86,7 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
       const mobile = window.innerWidth < 768;
       setIsMobile(mobile);
       if (!mobile) setIsMobileOpen(false);
+      if (mobile) setIsCollapsed(false);
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
@@ -217,26 +223,42 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
           </button>
         )}
 
-        <nav className="sidebar-nav">
-          {navItems.map(({ to, icon: Icon, key }) => {
-            const label = t(`nav.${key}`);
+        <nav className="sidebar-nav" aria-label={t('nav.workspace')}>
+          {groups.map(group => {
+            const items = navItems.filter(item => (group.routes as readonly string[]).includes(item.to));
+            if (!items.length) return null;
             return (
-              <NavLink
-                key={to}
-                to={to}
-                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
-                end={to === '/'}
-                onClick={handleNavClick}
-                title={isCollapsed ? label : undefined}
-              >
-                <Icon size={20} />
-                {!isCollapsed && <span>{label}</span>}
-              </NavLink>
+              <div key={group.label} className="nav-group" aria-label={t(`nav.${group.label}`)}>
+                {!isCollapsed && <div className="nav-group-label">{t(`nav.${group.label}`)}</div>}
+                {items.map(({ to, icon: Icon, key }) => {
+                  const label = t(`nav.${key}`);
+                  return (
+                    <NavLink
+                      key={to}
+                      to={to}
+                      className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+                      end={to === '/'}
+                      onClick={handleNavClick}
+                      title={isCollapsed ? label : undefined}
+                      aria-label={label}
+                    >
+                      <Icon size={19} aria-hidden="true" />
+                      {!isCollapsed && <span>{label}</span>}
+                    </NavLink>
+                  );
+                })}
+              </div>
             );
           })}
         </nav>
 
         <div className="sidebar-footer">
+          {userRole && !isCollapsed && (
+            <div className="sidebar-role">
+              <span>{t('common.role')}</span>
+              <strong>{t(`apiKeys.roles.${userRole}`)}</strong>
+            </div>
+          )}
           <div className="language-menu" ref={languageMenuRef}>
             <button
               className="theme-toggle-btn"

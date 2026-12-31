@@ -24,7 +24,7 @@
 .message-tester .compose-panel,
 .message-tester .response-panel {
   background: var(--bg-white);
-  border-radius: 12px;
+  border-radius: var(--card-radius);
   padding: 1.5rem;
   box-shadow: var(--shadow-sm);
   border: 1px solid var(--border);

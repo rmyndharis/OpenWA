@@ -235,3 +235,59 @@
     font-size: 0.8125rem;
   }
 }
+
+.login-container {
+  background: radial-gradient(ellipse at 16% 15%, var(--primary-soft), transparent 50%), var(--bg-light);
+  overflow-y: auto;
+}
+.login-container .login-card {
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  max-width: 455px;
+  padding: clamp(1.5rem, 5vw, 2.65rem);
+  box-shadow: var(--shadow-md);
+}
+.login-container .login-logo {
+  gap: 0.65rem;
+  margin-bottom: 1.65rem;
+}
+.login-container .logo-icon {
+  width: 72px;
+  height: 72px;
+  border-radius: 18px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-light);
+}
+.login-container .login-logo h1 {
+  font-size: 1.75rem;
+  font-weight: 800;
+}
+.login-container .login-language {
+  background: var(--bg-light);
+}
+.login-container .input-wrapper input {
+  min-height: 48px;
+  padding-inline-end: 3rem;
+}
+.login-container .toggle-visibility {
+  right: auto;
+  inset-inline-end: 0.75rem;
+}
+.login-container .connect-btn {
+  min-height: 47px;
+  color: #10231f;
+  font-weight: 750;
+}
+.login-container .login-help {
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--border);
+}
+@media (max-height: 640px) {
+  .login-container {
+    justify-content: flex-start;
+  }
+  .login-container .login-card {
+    flex-shrink: 0;
+  }
+}

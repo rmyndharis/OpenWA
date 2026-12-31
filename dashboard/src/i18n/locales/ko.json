@@ -57,7 +57,20 @@
     "mode": "모드",
     "toggleTo": "{{value}}(으)로 전환"
   },
+  "capacity": {
+    "title": "세션 용량",
+    "full": "용량 한도 도달",
+    "available": "사용 가능한 슬롯",
+    "stopToFree": "슬롯을 확보하려면 실행 중인 세션을 중지하세요. 중지는 연결을 유지하지만 연결 해제와 삭제는 그렇지 않습니다.",
+    "contactOperator": "다른 세션을 시작하려면 운영자가 실행 중인 세션을 중지해야 합니다.",
+    "localLimit": "이 게이트웨이의 동시 엔진 및 시작 대기 상태입니다.",
+    "running": "실행 중인 세션",
+    "manage": "세션 관리"
+  },
   "nav": {
+    "workspace": "작업 공간",
+    "automation": "자동화",
+    "administration": "관리",
     "dashboard": "대시보드",
     "sessions": "세션",
     "chats": "채팅",

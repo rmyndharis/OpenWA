@@ -65,4 +65,19 @@ export class SessionsOverviewResponseDto {
 
   @ApiProperty({ type: SessionMemoryUsageDto, description: 'Process memory usage of this gateway.' })
   memoryUsage!: SessionMemoryUsageDto;
+
+  @ApiPropertyOptional({
+    type: Number,
+    nullable: true,
+    description: 'Concurrent session limit in this process; null means unlimited. Omitted for session-scoped keys.',
+    example: 1,
+  })
+  maxConcurrentSessions?: number | null;
+
+  @ApiPropertyOptional({
+    description:
+      'Live engines plus start reservations in this process, counted once per session. Omitted for session-scoped keys.',
+    example: 1,
+  })
+  occupiedSlots?: number;
 }
