@@ -331,6 +331,17 @@ public final class OpenApiSchemas {
         List<String> participants
     ) {}
 
+    public record CreateProductDto(
+        String name,
+        String description,
+        Double price,
+        String currency,
+        String retailerId,
+        String url,
+        String originCountryCode,
+        List<String> imagesBase64
+    ) {}
+
     public record CreateSessionDto(
         String name,
         Map<String, Object> config,
@@ -1036,6 +1047,16 @@ public final class OpenApiSchemas {
     public record UnpinMessageDto(
         String chatId,
         String messageId
+    ) {}
+
+    public record UpdateProductDto(
+        String name,
+        String description,
+        Double price,
+        String currency,
+        String retailerId,
+        String url,
+        List<String> imagesBase64
     ) {}
 
     public record UpdateSessionConfigDto(

@@ -233,6 +233,7 @@ export const API_KEY_CAPABILITIES = [
   'labels:write',
   'profile:write',
   'catalog:read',
+  'catalog:write',
   'catalog:send',
   'templates:read',
   'templates:write',

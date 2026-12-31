@@ -9,6 +9,7 @@ export type ApiKeyCapability =
   | 'calls:manage'
   | 'catalog:read'
   | 'catalog:send'
+  | 'catalog:write'
   | 'channels:read'
   | 'channels:write'
   | 'chats:manage'
@@ -461,6 +462,17 @@ export interface CreateChannelDto {
 export interface CreateGroupDto {
   name: string;
   participants: string[];
+}
+
+export interface CreateProductDto {
+  name: string;
+  description?: string;
+  price: number;
+  currency: string;
+  retailerId?: string;
+  url?: string;
+  originCountryCode?: string;
+  imagesBase64: string[];
 }
 
 export interface CreateSessionDto {
@@ -1170,6 +1182,16 @@ export interface UnpinMessageDto {
   messageId: string;
 }
 
+export interface UpdateProductDto {
+  name: string;
+  description?: string;
+  price: number;
+  currency: string;
+  retailerId?: string;
+  url?: string;
+  imagesBase64: string[];
+}
+
 export interface UpdateSessionConfigDto {
   autoRejectCalls?: boolean | null;
   maxReconnectAttempts?: number | null;
@@ -1218,7 +1240,7 @@ export interface ValidateApiKeyResponseDto {
   role?: 'admin' | 'operator' | 'viewer';
   engineType?: string;
   scoped?: boolean;
-  deniedPermissions?: ('messages:read' | 'messages:send' | 'messages:edit' | 'messages:delete' | 'messages:moderate' | 'chats:read' | 'chats:manage' | 'contacts:read' | 'contacts:write' | 'groups:read' | 'groups:manage' | 'groups:invite' | 'sessions:read' | 'sessions:create' | 'sessions:lifecycle' | 'sessions:pair' | 'sessions:config' | 'sessions:proxy' | 'labels:read' | 'labels:write' | 'profile:write' | 'catalog:read' | 'catalog:send' | 'templates:read' | 'templates:write' | 'webhooks:read' | 'webhooks:write' | 'automation:read' | 'automation:write' | 'channels:read' | 'channels:write' | 'status:read' | 'status:send' | 'status:delete' | 'media:convert' | 'calls:manage' | 'search:read' | 'events:read' | 'audit:read' | 'stats:read' | 'settings:read' | 'infra:read' | 'infra:write' | 'plugins:read' | 'plugins:write' | 'integrations:manage' | 'apikeys:manage')[];
+  deniedPermissions?: ('messages:read' | 'messages:send' | 'messages:edit' | 'messages:delete' | 'messages:moderate' | 'chats:read' | 'chats:manage' | 'contacts:read' | 'contacts:write' | 'groups:read' | 'groups:manage' | 'groups:invite' | 'sessions:read' | 'sessions:create' | 'sessions:lifecycle' | 'sessions:pair' | 'sessions:config' | 'sessions:proxy' | 'labels:read' | 'labels:write' | 'profile:write' | 'catalog:read' | 'catalog:write' | 'catalog:send' | 'templates:read' | 'templates:write' | 'webhooks:read' | 'webhooks:write' | 'automation:read' | 'automation:write' | 'channels:read' | 'channels:write' | 'status:read' | 'status:send' | 'status:delete' | 'media:convert' | 'calls:manage' | 'search:read' | 'events:read' | 'audit:read' | 'stats:read' | 'settings:read' | 'infra:read' | 'infra:write' | 'plugins:read' | 'plugins:write' | 'integrations:manage' | 'apikeys:manage')[];
 }
 
 export interface VotePollDto {

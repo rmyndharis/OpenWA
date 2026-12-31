@@ -94,6 +94,8 @@ namespace OpenWA\Generated;
  * @psalm-type CreateChannelDto = array{name: string, description?: string}
  * @phpstan-type CreateGroupDto array{name: string, participants: list<string>}
  * @psalm-type CreateGroupDto = array{name: string, participants: list<string>}
+ * @phpstan-type CreateProductDto array{name: string, description?: string, price: int|float, currency: string, retailerId?: string, url?: string, originCountryCode?: string, imagesBase64: list<string>}
+ * @psalm-type CreateProductDto = array{name: string, description?: string, price: int|float, currency: string, retailerId?: string, url?: string, originCountryCode?: string, imagesBase64: list<string>}
  * @phpstan-type CreateSessionDto array{name: string, config?: array<string, mixed>, proxyUrl?: string, proxyType?: 'http'|'https'|'socks4'|'socks5'}
  * @psalm-type CreateSessionDto = array{name: string, config?: array<string, mixed>, proxyUrl?: string, proxyType?: 'http'|'https'|'socks4'|'socks5'}
  * @phpstan-type CreateTemplateDto array{name: string, body: string, header?: string, footer?: string, type?: 'text'|'image', mediaUrl?: string}
@@ -312,6 +314,8 @@ namespace OpenWA\Generated;
  * @psalm-type TransferChannelOwnershipDto = array{newOwnerId: string}
  * @phpstan-type UnpinMessageDto array{chatId: string, messageId: string}
  * @psalm-type UnpinMessageDto = array{chatId: string, messageId: string}
+ * @phpstan-type UpdateProductDto array{name: string, description?: string, price: int|float, currency: string, retailerId?: string, url?: string, imagesBase64: list<string>}
+ * @psalm-type UpdateProductDto = array{name: string, description?: string, price: int|float, currency: string, retailerId?: string, url?: string, imagesBase64: list<string>}
  * @phpstan-type UpdateSessionConfigDto array{autoRejectCalls?: bool|null, maxReconnectAttempts?: int|null, reconnectBaseDelay?: int|null, linkPreview?: bool|null, quietHours?: QuietHoursSettingDto|false|null, minGapMs?: int|null, maxPerHour?: int|null}
  * @psalm-type UpdateSessionConfigDto = array{autoRejectCalls?: bool|null, maxReconnectAttempts?: int|null, reconnectBaseDelay?: int|null, linkPreview?: bool|null, quietHours?: QuietHoursSettingDto|false|null, minGapMs?: int|null, maxPerHour?: int|null}
  * @phpstan-type UpdateSessionProxyDto array{proxyUrl?: string|null}
@@ -324,8 +328,8 @@ namespace OpenWA\Generated;
  * @psalm-type UpsertContactDto = array{firstName: string, lastName?: string}
  * @phpstan-type UpsertLabelDto array{name?: string, color?: int}
  * @psalm-type UpsertLabelDto = array{name?: string, color?: int}
- * @phpstan-type ValidateApiKeyResponseDto array{valid: bool, role?: 'admin'|'operator'|'viewer', engineType?: string, scoped?: bool, deniedPermissions?: list<'messages:read'|'messages:send'|'messages:edit'|'messages:delete'|'messages:moderate'|'chats:read'|'chats:manage'|'contacts:read'|'contacts:write'|'groups:read'|'groups:manage'|'groups:invite'|'sessions:read'|'sessions:create'|'sessions:lifecycle'|'sessions:pair'|'sessions:config'|'sessions:proxy'|'labels:read'|'labels:write'|'profile:write'|'catalog:read'|'catalog:send'|'templates:read'|'templates:write'|'webhooks:read'|'webhooks:write'|'automation:read'|'automation:write'|'channels:read'|'channels:write'|'status:read'|'status:send'|'status:delete'|'media:convert'|'calls:manage'|'search:read'|'events:read'|'audit:read'|'stats:read'|'settings:read'|'infra:read'|'infra:write'|'plugins:read'|'plugins:write'|'integrations:manage'|'apikeys:manage'>}
- * @psalm-type ValidateApiKeyResponseDto = array{valid: bool, role?: 'admin'|'operator'|'viewer', engineType?: string, scoped?: bool, deniedPermissions?: list<'messages:read'|'messages:send'|'messages:edit'|'messages:delete'|'messages:moderate'|'chats:read'|'chats:manage'|'contacts:read'|'contacts:write'|'groups:read'|'groups:manage'|'groups:invite'|'sessions:read'|'sessions:create'|'sessions:lifecycle'|'sessions:pair'|'sessions:config'|'sessions:proxy'|'labels:read'|'labels:write'|'profile:write'|'catalog:read'|'catalog:send'|'templates:read'|'templates:write'|'webhooks:read'|'webhooks:write'|'automation:read'|'automation:write'|'channels:read'|'channels:write'|'status:read'|'status:send'|'status:delete'|'media:convert'|'calls:manage'|'search:read'|'events:read'|'audit:read'|'stats:read'|'settings:read'|'infra:read'|'infra:write'|'plugins:read'|'plugins:write'|'integrations:manage'|'apikeys:manage'>}
+ * @phpstan-type ValidateApiKeyResponseDto array{valid: bool, role?: 'admin'|'operator'|'viewer', engineType?: string, scoped?: bool, deniedPermissions?: list<'messages:read'|'messages:send'|'messages:edit'|'messages:delete'|'messages:moderate'|'chats:read'|'chats:manage'|'contacts:read'|'contacts:write'|'groups:read'|'groups:manage'|'groups:invite'|'sessions:read'|'sessions:create'|'sessions:lifecycle'|'sessions:pair'|'sessions:config'|'sessions:proxy'|'labels:read'|'labels:write'|'profile:write'|'catalog:read'|'catalog:write'|'catalog:send'|'templates:read'|'templates:write'|'webhooks:read'|'webhooks:write'|'automation:read'|'automation:write'|'channels:read'|'channels:write'|'status:read'|'status:send'|'status:delete'|'media:convert'|'calls:manage'|'search:read'|'events:read'|'audit:read'|'stats:read'|'settings:read'|'infra:read'|'infra:write'|'plugins:read'|'plugins:write'|'integrations:manage'|'apikeys:manage'>}
+ * @psalm-type ValidateApiKeyResponseDto = array{valid: bool, role?: 'admin'|'operator'|'viewer', engineType?: string, scoped?: bool, deniedPermissions?: list<'messages:read'|'messages:send'|'messages:edit'|'messages:delete'|'messages:moderate'|'chats:read'|'chats:manage'|'contacts:read'|'contacts:write'|'groups:read'|'groups:manage'|'groups:invite'|'sessions:read'|'sessions:create'|'sessions:lifecycle'|'sessions:pair'|'sessions:config'|'sessions:proxy'|'labels:read'|'labels:write'|'profile:write'|'catalog:read'|'catalog:write'|'catalog:send'|'templates:read'|'templates:write'|'webhooks:read'|'webhooks:write'|'automation:read'|'automation:write'|'channels:read'|'channels:write'|'status:read'|'status:send'|'status:delete'|'media:convert'|'calls:manage'|'search:read'|'events:read'|'audit:read'|'stats:read'|'settings:read'|'infra:read'|'infra:write'|'plugins:read'|'plugins:write'|'integrations:manage'|'apikeys:manage'>}
  * @phpstan-type VotePollDto array{chatId: string, pollMessageId: string, options: list<string>}
  * @psalm-type VotePollDto = array{chatId: string, pollMessageId: string, options: list<string>}
  * @phpstan-type WebhookDeliveryFailureDto array{id: string, webhookId: string, sessionId: string, event: string, url: string, idempotencyKey?: string|null, deliveryId?: string|null, attempts: int|float, lastStatusCode?: int|float|null, lastError: string, createdAt: string, replayable: bool}
@@ -351,6 +355,7 @@ final class OpenApiSchemas
         'calls:manage',
         'catalog:read',
         'catalog:send',
+        'catalog:write',
         'channels:read',
         'channels:write',
         'chats:manage',

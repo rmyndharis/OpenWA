@@ -14,6 +14,9 @@ import { EngineThrottledError } from '../../common/errors/engine-throttled.error
 
 type SockStub = {
   getCollections: jest.Mock;
+  productCreate: jest.Mock;
+  productUpdate: jest.Mock;
+  productDelete: jest.Mock;
   getCatalog: jest.Mock;
 };
 
@@ -213,5 +216,41 @@ describe('BaileysCatalog server refusals', () => {
   it('answers a rate limit with the throttled 503', async () => {
     const { catalog } = build({ getCatalog: jest.fn().mockRejectedValue(graphQl(429)) }, 500);
     await expect(catalog.getProducts()).rejects.toBeInstanceOf(EngineThrottledError);
+  });
+});
+
+describe('native catalog mutation', () => {
+  const input = { name: 'Mug', price: 50, currency: 'MAD', images: [Buffer.from('photo')] };
+  it('creates on the linked socket, passing binary images without sending a chat message', async () => {
+    const productCreate = jest.fn().mockResolvedValue(product('created'));
+    const { catalog } = build({ productCreate }, 500);
+    await expect(catalog.createProduct(input)).resolves.toMatchObject({ id: 'created' });
+    expect(productCreate).toHaveBeenCalledWith(expect.objectContaining(input));
+  });
+  it('updates only an existing own-account product, preserving visibility', async () => {
+    const productUpdate = jest.fn().mockResolvedValue(product('id'));
+    const getCatalog = jest.fn().mockResolvedValue({ products: [{ ...product('id'), isHidden: true }] });
+    const { catalog } = build({ getCatalog, productUpdate }, 500);
+    await expect(catalog.updateProduct('id', input)).resolves.toMatchObject({ id: 'id' });
+    expect(productUpdate).toHaveBeenCalledWith('id', expect.objectContaining({ ...input, isHidden: true }));
+    await expect(catalog.updateProduct('other', input)).rejects.toMatchObject({ status: 404 });
+    expect(productUpdate).toHaveBeenCalledTimes(1);
+  });
+  it('deletes exactly one owned product and requires explicit confirmation from WhatsApp', async () => {
+    const productDelete = jest.fn().mockResolvedValueOnce({ deleted: 1 }).mockResolvedValueOnce({ deleted: 0 });
+    const getCatalog = jest.fn().mockResolvedValue({ products: [product('id')] });
+    const { catalog } = build({ getCatalog, productDelete }, 500);
+    await expect(catalog.deleteProduct('other')).rejects.toMatchObject({ status: 404 });
+    expect(productDelete).not.toHaveBeenCalled();
+    await expect(catalog.deleteProduct('id')).resolves.toBeUndefined();
+    expect(productDelete).toHaveBeenCalledWith(['id']);
+    await expect(catalog.deleteProduct('id')).rejects.toBeInstanceOf(EngineTransportError);
+  });
+  it('does not retry a timed-out create or permit an overlapping mutation', async () => {
+    const productCreate = jest.fn(never);
+    const { catalog } = build({ productCreate }, 20);
+    await expect(catalog.createProduct(input)).rejects.toBeInstanceOf(EngineTransportError);
+    await expect(catalog.createProduct(input)).rejects.toMatchObject({ status: 409 });
+    expect(productCreate).toHaveBeenCalledTimes(1);
   });
 });

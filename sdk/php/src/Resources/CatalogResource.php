@@ -61,6 +61,29 @@ class CatalogResource
     }
 
     /**
+     * @param array<string,mixed> $body
+     * @return array<string,mixed>
+     */
+    public function createProduct(string $sessionId, array $body): array
+    {
+        return $this->http->requestArray('POST', "/api/sessions/{$this->http->encodeSegment($sessionId)}/catalog/products", [], $body);
+    }
+
+    /**
+     * @param array<string,mixed> $body
+     * @return array<string,mixed>
+     */
+    public function updateProduct(string $sessionId, string $productId, array $body): array
+    {
+        return $this->http->requestArray('PUT', "/api/sessions/{$this->http->encodeSegment($sessionId)}/catalog/products/{$this->http->encodeSegment($productId)}", [], $body);
+    }
+
+    public function deleteProduct(string $sessionId, string $productId): void
+    {
+        $this->http->request('DELETE', "/api/sessions/{$this->http->encodeSegment($sessionId)}/catalog/products/{$this->http->encodeSegment($productId)}");
+    }
+
+    /**
      * Send a product message. Requires an OPERATOR-level key. Shares the messages path.
      * Baileys only; whatsapp-web.js answers 501.
      *

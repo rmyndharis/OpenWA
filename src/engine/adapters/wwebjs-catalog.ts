@@ -1,5 +1,6 @@
 import {
   Catalog,
+  CatalogProductCreate,
   MessageResult,
   Product,
   ProductQueryOptions,
@@ -31,6 +32,21 @@ export class WwebjsCatalog {
   async getProduct(_productId: string): Promise<Product | null> {
     this.host.ensureReady();
     throw new EngineNotSupportedError('getProduct');
+  }
+
+  async createProduct(_input: CatalogProductCreate): Promise<Product> {
+    this.host.ensureReady();
+    throw new EngineNotSupportedError('createProduct');
+  }
+
+  async updateProduct(_id: string, _input: Omit<CatalogProductCreate, 'originCountryCode'>): Promise<Product> {
+    this.host.ensureReady();
+    throw new EngineNotSupportedError('updateProduct');
+  }
+
+  async deleteProduct(_id: string): Promise<void> {
+    this.host.ensureReady();
+    throw new EngineNotSupportedError('deleteProduct');
   }
 
   async sendProduct(_chatId: string, _productId: string, _body?: string): Promise<MessageResult> {

@@ -26,6 +26,7 @@ export type ApiKeyCapability =
   | 'calls:manage'
   | 'catalog:read'
   | 'catalog:send'
+  | 'catalog:write'
   | 'channels:read'
   | 'channels:write'
   | 'chats:manage'
@@ -1728,6 +1729,27 @@ export interface ProductMessageResponse {
   id: string;
   /** Unix SECONDS the engine stamped on the outgoing message. */
   timestamp: number;
+}
+
+export interface UpdateCatalogProductRequest {
+  name: string;
+  price: number;
+  currency: string;
+  imagesBase64: string[];
+  description?: string;
+  retailerId?: string;
+  url?: string;
+}
+
+export interface CreateCatalogProductRequest {
+  name: string;
+  price: number;
+  currency: string;
+  imagesBase64: string[];
+  description?: string;
+  retailerId?: string;
+  url?: string;
+  originCountryCode?: string;
 }
 
 export interface SendProductRequest {

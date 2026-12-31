@@ -17573,6 +17573,125 @@
         "tags": [
           "catalog"
         ]
+      },
+      "post": {
+        "operationId": "CatalogController_createProduct",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProductDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "WhatsApp returned the created catalog product; review or visibility may still be pending.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid product fields or image files.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is missing, unknown, revoked, or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "WhatsApp refused the product mutation, or the API key is not authorized. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No session is running under that id — it was never started, was stopped, or does not exist. These routes report an unstarted session as `404`, where the message and group routes report it as `400`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Engine not ready or a product creation is already running.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "WhatsApp rate limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The active engine does not support catalog creation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Creation outcome unknown. Refresh the catalog before retrying.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Create a product in the connected WhatsApp Business catalog (Baileys only)",
+        "tags": [
+          "catalog"
+        ]
       }
     },
     "/api/sessions/{sessionId}/catalog/products/{productId}": {
@@ -17669,6 +17788,243 @@
           }
         },
         "summary": "Get a specific product (Baileys engine only)",
+        "tags": [
+          "catalog"
+        ]
+      },
+      "put": {
+        "operationId": "CatalogController_updateProduct",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "productId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProductDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WhatsApp returned the updated product.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid product fields or images.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is missing, unknown, revoked, or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "WhatsApp refused the catalog query. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found in the session catalog. No session is running under that id — it was never started, was stopped, or does not exist. These routes report an unstarted session as `404`, where the message and group routes report it as `400`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Engine not ready or catalog mutation in progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "WhatsApp rate limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Unsupported engine.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Outcome unknown; refresh the catalog before retrying.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Update the product with a complete replacement image set (Baileys only)",
+        "tags": [
+          "catalog"
+        ]
+      },
+      "delete": {
+        "operationId": "CatalogController_deleteProduct",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "productId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "WhatsApp confirmed deletion."
+          },
+          "400": {
+            "description": "Invalid product id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is missing, unknown, revoked, or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "WhatsApp refused the catalog query. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found in the session catalog. No session is running under that id — it was never started, was stopped, or does not exist. These routes report an unstarted session as `404`, where the message and group routes report it as `400`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Engine not ready or catalog mutation in progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "WhatsApp rate limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Unsupported engine.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Outcome unknown; refresh the catalog before retrying.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Delete a single product from the connected WhatsApp Business catalog (Baileys only)",
         "tags": [
           "catalog"
         ]
@@ -20424,7 +20780,7 @@
             "example": [
               "messages:read"
             ],
-            "maxItems": 47,
+            "maxItems": 48,
             "items": {
               "type": "string",
               "enum": [
@@ -20450,6 +20806,7 @@
                 "labels:write",
                 "profile:write",
                 "catalog:read",
+                "catalog:write",
                 "catalog:send",
                 "templates:read",
                 "templates:write",
@@ -20555,6 +20912,7 @@
                 "labels:write",
                 "profile:write",
                 "catalog:read",
+                "catalog:write",
                 "catalog:send",
                 "templates:read",
                 "templates:write",
@@ -20685,6 +21043,7 @@
                 "labels:write",
                 "profile:write",
                 "catalog:read",
+                "catalog:write",
                 "catalog:send",
                 "templates:read",
                 "templates:write",
@@ -20782,7 +21141,7 @@
           "deniedPermissions": {
             "type": "array",
             "description": "Capabilities this key is blocked from; an empty array clears the blocklist.",
-            "maxItems": 47,
+            "maxItems": 48,
             "items": {
               "type": "string",
               "enum": [
@@ -20808,6 +21167,7 @@
                 "labels:write",
                 "profile:write",
                 "catalog:read",
+                "catalog:write",
                 "catalog:send",
                 "templates:read",
                 "templates:write",
@@ -20898,6 +21258,7 @@
                 "labels:write",
                 "profile:write",
                 "catalog:read",
+                "catalog:write",
                 "catalog:send",
                 "templates:read",
                 "templates:write",
@@ -20986,6 +21347,7 @@
                 "labels:write",
                 "profile:write",
                 "catalog:read",
+                "catalog:write",
                 "catalog:send",
                 "templates:read",
                 "templates:write",
@@ -28215,6 +28577,125 @@
         "required": [
           "products",
           "pagination"
+        ]
+      },
+      "CreateProductDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "example": "Ceramic mug",
+            "maxLength": 150
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1000,
+            "example": "Handmade ceramic mug"
+          },
+          "price": {
+            "type": "number",
+            "description": "Price in currency units (not cents).",
+            "example": 120,
+            "minimum": 0,
+            "maximum": 99999999
+          },
+          "currency": {
+            "type": "string",
+            "example": "MAD",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "retailerId": {
+            "type": "string",
+            "description": "Merchant product code / SKU.",
+            "maxLength": 100,
+            "example": "MUG-01"
+          },
+          "url": {
+            "type": "string",
+            "description": "HTTPS product website (link only, never downloaded).",
+            "maxLength": 2048,
+            "example": "https://example.com/mug"
+          },
+          "originCountryCode": {
+            "type": "string",
+            "description": "ISO two-letter country of origin, when applicable.",
+            "example": "MA"
+          },
+          "imagesBase64": {
+            "description": "One to three raw base64 JPEG/PNG files, max 1 MiB decoded each; no URLs or data URI prefixes.",
+            "minItems": 1,
+            "maxItems": 3,
+            "example": [
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3kAAAAASUVORK5CYII="
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "price",
+          "currency",
+          "imagesBase64"
+        ]
+      },
+      "UpdateProductDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "example": "Ceramic mug",
+            "maxLength": 150
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1000,
+            "example": "Handmade ceramic mug"
+          },
+          "price": {
+            "type": "number",
+            "description": "Price in currency units (not cents).",
+            "example": 120,
+            "minimum": 0,
+            "maximum": 99999999
+          },
+          "currency": {
+            "type": "string",
+            "example": "MAD",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "retailerId": {
+            "type": "string",
+            "description": "Merchant product code / SKU.",
+            "maxLength": 100,
+            "example": "MUG-01"
+          },
+          "url": {
+            "type": "string",
+            "description": "HTTPS product website (link only, never downloaded).",
+            "maxLength": 2048,
+            "example": "https://example.com/mug"
+          },
+          "imagesBase64": {
+            "description": "One to three raw base64 JPEG/PNG files, max 1 MiB decoded each; no URLs or data URI prefixes.",
+            "minItems": 1,
+            "maxItems": 3,
+            "example": [
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3kAAAAASUVORK5CYII="
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "price",
+          "currency",
+          "imagesBase64"
         ]
       },
       "SendProductDto": {

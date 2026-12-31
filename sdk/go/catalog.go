@@ -48,3 +48,25 @@ func (s *CatalogService) SendProduct(ctx context.Context, sessionID string, body
 	}
 	return &out, nil
 }
+
+func (s *CatalogService) CreateProduct(ctx context.Context, sessionID string, body CreateCatalogProductRequest) (*CatalogProduct, error) {
+	var out CatalogProduct
+	err := s.client.do(ctx, "POST", s.sessionBase(sessionID)+"/catalog/products", nil, body, &out)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *CatalogService) UpdateProduct(ctx context.Context, sessionID, productID string, body UpdateCatalogProductRequest) (*CatalogProduct, error) {
+	var out CatalogProduct
+	err := s.client.do(ctx, "PUT", s.sessionBase(sessionID)+"/catalog/products/"+pathEscape(productID), nil, body, &out)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *CatalogService) DeleteProduct(ctx context.Context, sessionID, productID string) error {
+	return s.client.do(ctx, "DELETE", s.sessionBase(sessionID)+"/catalog/products/"+pathEscape(productID), nil, nil, nil)
+}

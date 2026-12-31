@@ -2345,6 +2345,22 @@ class TestLabelsChannelsCatalog:
         assert "/messages/send-product" in backend.calls[-1].url
         assert backend.calls[-1].body == {"chatId": "a@c.us", "productId": "p1", "body": "x"}
 
+    def test_catalog_crud(self):
+        backend = MockBackend()
+        backend.on("POST", "/catalog/products", body={"id": "p1"})
+        backend.on("PUT", "/catalog/products/p1", body={"id": "p1"})
+        backend.on("DELETE", "/catalog/products/p1", body=None)
+        client = make_client(backend)
+        client.catalog.create_product("s", {"name": "Mug", "price": 120, "currency": "MAD", "imagesBase64": ["aGVsbG8="]})
+        assert backend.calls[-1].method == "POST"
+        assert backend.calls[-1].body["price"] == 120
+        client.catalog.update_product("s", "p1", {"name": "Mug", "price": 150, "currency": "MAD", "imagesBase64": ["aGVsbG8="]})
+        assert backend.calls[-1].method == "PUT"
+        assert backend.calls[-1].body["price"] == 150
+        client.catalog.delete_product("s", "p1")
+        assert backend.calls[-1].method == "DELETE"
+        assert backend.calls[-1].url.endswith("/catalog/products/p1")
+
     def test_catalog_reads_return_none_on_an_empty_body(self):
         # The gateway answers 200 with an empty body when there is no catalog or no such product.
         backend = MockBackend().on("GET", "/catalog", body=None)

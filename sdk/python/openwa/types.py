@@ -34,6 +34,7 @@ ApiKeyCapability = Literal[
     "calls:manage",
     "catalog:read",
     "catalog:send",
+    "catalog:write",
     "channels:read",
     "channels:write",
     "chats:manage",
@@ -1699,6 +1700,27 @@ class ProductMessageResponse(TypedDict):
 
 
 # chatId + productId required; body optional.
+class UpdateCatalogProductRequest(TypedDict):
+    name: str
+    price: float
+    currency: str
+    imagesBase64: list[str]
+    description: NotRequired[str]
+    retailerId: NotRequired[str]
+    url: NotRequired[str]
+
+
+class CreateCatalogProductRequest(TypedDict):
+    name: str
+    price: float
+    currency: str
+    imagesBase64: list[str]
+    description: NotRequired[str]
+    retailerId: NotRequired[str]
+    url: NotRequired[str]
+    originCountryCode: NotRequired[str]
+
+
 class SendProductRequest(TypedDict):
     chatId: Jid
     productId: str

@@ -39,7 +39,7 @@ All five SDKs expose the same fluent surface:
 | `chats`     | list, subscribePresence, getPresence, markRead, markUnread, archive, pin, mute, clearMessages, delete, sendState                                                                                                                                                                                                         |
 | `labels`    | list, get, chats, upsert, delete, forChat, addToChat, removeFromChat _(WhatsApp Business)_                                                                                                                                                                                                                               |
 | `channels`  | list, get, messages, create, delete, mute, subscribe, unsubscribe, demoteAdmin, transferOwnership _(Newsletters)_                                                                                                                                                                                                        |
-| `catalog`   | info, products, product, sendProduct _(WhatsApp Business)_                                                                                                                                                                                                                                                               |
+| `catalog`   | info, products, product, createProduct, updateProduct, deleteProduct, sendProduct _(WhatsApp Business)_                                                                                                                                                                                                                  |
 | `status`    | list, fromContact, media, sendText, sendImage, sendVideo, sendVoice, delete _(Stories)_                                                                                                                                                                                                                                  |
 | `search`    | search                                                                                                                                                                                                                                                                                                                   |
 | `templates` | list, get, create, update, delete                                                                                                                                                                                                                                                                                        |
@@ -296,12 +296,15 @@ Media bodies share the `SendMediaRequest` shape: `{ chatId, url? | base64?, mime
 
 #### `catalog` _(WhatsApp Business)_
 
-| Method        | Signature                       | Description                                                                         |
-| ------------- | ------------------------------- | ----------------------------------------------------------------------------------- |
-| `info`        | `info(sessionId)`               | Get the business catalog info, or null when the account has no catalog.             |
-| `products`    | `products(sessionId, query?)`   | List catalog products; returns `{ products, pagination }`.                          |
-| `product`     | `product(sessionId, productId)` | Get a single product by id, or null when no product in the catalog carries that id. |
-| `sendProduct` | `sendProduct(sessionId, body)`  | Send a product message. **OPERATOR**                                                |
+| Method          | Signature                                   | Description                                                                         |
+| --------------- | ------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `info`          | `info(sessionId)`                           | Get the business catalog info, or null when the account has no catalog.             |
+| `products`      | `products(sessionId, query?)`               | List catalog products; returns `{ products, pagination }`.                          |
+| `product`       | `product(sessionId, productId)`             | Get a single product by id, or null when no product in the catalog carries that id. |
+| `createProduct` | `createProduct(sessionId, body)`            | Create a native product. **OPERATOR**, Baileys only.                                |
+| `updateProduct` | `updateProduct(sessionId, productId, body)` | Update and replace all images. **OPERATOR**, Baileys only.                          |
+| `deleteProduct` | `deleteProduct(sessionId, productId)`       | Delete one own product. **OPERATOR**, Baileys only.                                 |
+| `sendProduct`   | `sendProduct(sessionId, body)`              | Send a product message. **OPERATOR**                                                |
 
 #### `status` _(Stories)_
 
@@ -682,12 +685,15 @@ Resources are accessed as properties on the client (e.g. `client.messages`). All
 
 #### `client.catalog` _(WhatsApp Business)_
 
-| Method         | Signature                                                   | Description                                                                         |
-| -------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `info`         | `info(session_id) -> CatalogInfo \| None`                   | Get catalog info, or None when the account has no catalog.                          |
-| `products`     | `products(session_id, query=None) -> PaginatedProducts`     | List products (paginated).                                                          |
-| `product`      | `product(session_id, product_id) -> CatalogProduct \| None` | Get one product, or None when no product has that id.                               |
-| `send_product` | `send_product(session_id, body) -> ProductMessageResponse`  | Send a product message; the message id is under `id`, not `messageId`. **OPERATOR** |
+| Method           | Signature                                                        | Description                                                                         |
+| ---------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `info`           | `info(session_id) -> CatalogInfo \| None`                        | Get catalog info, or None when the account has no catalog.                          |
+| `products`       | `products(session_id, query=None) -> PaginatedProducts`          | List products (paginated).                                                          |
+| `product`        | `product(session_id, product_id) -> CatalogProduct \| None`      | Get one product, or None when no product has that id.                               |
+| `create_product` | `create_product(session_id, body) -> CatalogProduct`             | Create a native product. **OPERATOR**, Baileys only.                                |
+| `update_product` | `update_product(session_id, product_id, body) -> CatalogProduct` | Update and replace all images. **OPERATOR**, Baileys only.                          |
+| `delete_product` | `delete_product(session_id, product_id) -> None`                 | Delete one own product. **OPERATOR**, Baileys only.                                 |
+| `send_product`   | `send_product(session_id, body) -> ProductMessageResponse`       | Send a product message; the message id is under `id`, not `messageId`. **OPERATOR** |
 
 #### `client.status` _(Stories)_
 
@@ -1043,12 +1049,15 @@ All payloads are associative arrays; all listed methods are synchronous and retu
 
 #### `catalog` _(WhatsApp Business)_
 
-| Method        | Signature                                               | Description                                                   |
-| ------------- | ------------------------------------------------------- | ------------------------------------------------------------- |
-| `info`        | `info(string $sessionId): ?array`                       | Get catalog info, or null when the account has no catalog.    |
-| `products`    | `products(string $sessionId, array $query = []): array` | List products (e.g. `['page' => 1, 'limit' => 20]`).          |
-| `product`     | `product(string $sessionId, string $productId): ?array` | Get one product, or null when no product has that id.         |
-| `sendProduct` | `sendProduct(string $sessionId, array $body): array`    | Send a product message (`chatId` + `productId`). **OPERATOR** |
+| Method          | Signature                                                                 | Description                                                   |
+| --------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `info`          | `info(string $sessionId): ?array`                                         | Get catalog info, or null when the account has no catalog.    |
+| `products`      | `products(string $sessionId, array $query = []): array`                   | List products (e.g. `['page' => 1, 'limit' => 20]`).          |
+| `product`       | `product(string $sessionId, string $productId): ?array`                   | Get one product, or null when no product has that id.         |
+| `createProduct` | `createProduct(string $sessionId, array $body): array`                    | Create a native product. **OPERATOR**, Baileys only.          |
+| `updateProduct` | `updateProduct(string $sessionId, string $productId, array $body): array` | Update and replace all images. **OPERATOR**, Baileys only.    |
+| `deleteProduct` | `deleteProduct(string $sessionId, string $productId): void`               | Delete one own product. **OPERATOR**, Baileys only.           |
+| `sendProduct`   | `sendProduct(string $sessionId, array $body): array`                      | Send a product message (`chatId` + `productId`). **OPERATOR** |
 
 #### `status` _(Stories)_
 

@@ -13,6 +13,9 @@ describe('CatalogController', () => {
     getProducts: jest.fn(),
     getProduct: jest.fn(),
     sendProduct: jest.fn(),
+    createProduct: jest.fn(),
+    updateProduct: jest.fn(),
+    deleteProduct: jest.fn(),
   };
   const controller = new CatalogController(service as unknown as CatalogService);
 
@@ -49,6 +52,16 @@ describe('CatalogController', () => {
     const dto = { chatId: '628123@c.us', productId: 'prod-1', body: 'Back in stock!' };
     await expect(controller.sendProduct('s1', dto)).resolves.toBe(sent);
     expect(service.sendProduct).toHaveBeenCalledWith('s1', '628123@c.us', 'prod-1', 'Back in stock!');
+  });
+
+  it('forwards the write requests to the own-session catalog service', async () => {
+    const dto = { name: 'Mug', price: 50, currency: 'MAD', imagesBase64: ['abc'] };
+    await controller.createProduct('s1', dto);
+    await controller.updateProduct('s1', 'prod-1', dto);
+    await controller.deleteProduct('s1', 'prod-1');
+    expect(service.createProduct).toHaveBeenCalledWith('s1', dto);
+    expect(service.updateProduct).toHaveBeenCalledWith('s1', 'prod-1', dto);
+    expect(service.deleteProduct).toHaveBeenCalledWith('s1', 'prod-1');
   });
 
   const declared = (handler: keyof CatalogController): Record<string, { description?: string }> =>
