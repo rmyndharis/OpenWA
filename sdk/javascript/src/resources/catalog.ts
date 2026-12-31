@@ -18,6 +18,8 @@ import type {
   PaginatedProducts,
   ProductMessageResponse,
   SendProductRequest,
+  CreateCatalogProductRequest,
+  UpdateCatalogProductRequest,
 } from '../types.js';
 
 export class CatalogResource {
@@ -53,6 +55,29 @@ export class CatalogResource {
   product(sessionId: string, productId: string): Promise<CatalogProduct | null> {
     return this.client.request<CatalogProduct | null>({
       method: 'GET',
+      path: `/api/sessions/${encodeSegment(sessionId)}/catalog/products/${encodeSegment(productId)}`,
+    });
+  }
+
+  createProduct(sessionId: string, body: CreateCatalogProductRequest): Promise<CatalogProduct> {
+    return this.client.request<CatalogProduct>({
+      method: 'POST',
+      path: `/api/sessions/${encodeSegment(sessionId)}/catalog/products`,
+      body,
+    });
+  }
+
+  updateProduct(sessionId: string, productId: string, body: UpdateCatalogProductRequest): Promise<CatalogProduct> {
+    return this.client.request<CatalogProduct>({
+      method: 'PUT',
+      path: `/api/sessions/${encodeSegment(sessionId)}/catalog/products/${encodeSegment(productId)}`,
+      body,
+    });
+  }
+
+  deleteProduct(sessionId: string, productId: string): Promise<void> {
+    return this.client.request<void>({
+      method: 'DELETE',
       path: `/api/sessions/${encodeSegment(sessionId)}/catalog/products/${encodeSegment(productId)}`,
     });
   }

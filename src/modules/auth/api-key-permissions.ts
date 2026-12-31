@@ -60,6 +60,8 @@ export enum ApiKeyCapability {
   PROFILE_WRITE = 'profile:write',
   /** Read the product catalog. */
   CATALOG_READ = 'catalog:read',
+  /** Create products in the linked account’s catalog. */
+  CATALOG_WRITE = 'catalog:write',
   /** Send a product message. */
   CATALOG_SEND = 'catalog:send',
   /** Read message templates. */

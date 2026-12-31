@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING
 from .._http import quote_segment
 from ..types import (
     CatalogInfo,
+    CreateCatalogProductRequest,
+    UpdateCatalogProductRequest,
     CatalogProduct,
     CatalogProductsQuery,
     PaginatedProducts,
@@ -46,6 +48,15 @@ class CatalogResource:
         return self._http.request(
             "GET", f"/api/sessions/{quote_segment(session_id)}/catalog/products/{quote_segment(product_id)}"
         )
+
+    def create_product(self, session_id: str, body: CreateCatalogProductRequest) -> CatalogProduct:
+        return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/catalog/products", body=body)
+
+    def update_product(self, session_id: str, product_id: str, body: UpdateCatalogProductRequest) -> CatalogProduct:
+        return self._http.request("PUT", f"/api/sessions/{quote_segment(session_id)}/catalog/products/{quote_segment(product_id)}", body=body)
+
+    def delete_product(self, session_id: str, product_id: str) -> None:
+        self._http.request("DELETE", f"/api/sessions/{quote_segment(session_id)}/catalog/products/{quote_segment(product_id)}")
 
     def send_product(self, session_id: str, body: SendProductRequest) -> ProductMessageResponse:
         """Send a product message. Requires an OPERATOR-level key. Shares the messages path.

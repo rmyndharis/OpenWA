@@ -386,6 +386,17 @@ type OpenAPICreateGroupDto struct {
 	Participants []string `json:"participants"`
 }
 
+type OpenAPICreateProductDto struct {
+	Name              string   `json:"name"`
+	Description       *string  `json:"description,omitempty"`
+	Price             float64  `json:"price"`
+	Currency          string   `json:"currency"`
+	RetailerID        *string  `json:"retailerId,omitempty"`
+	URL               *string  `json:"url,omitempty"`
+	OriginCountryCode *string  `json:"originCountryCode,omitempty"`
+	ImagesBase64      []string `json:"imagesBase64"`
+}
+
 type OpenAPICreateSessionDto struct {
 	Name      string          `json:"name"`
 	Config    *map[string]any `json:"config,omitempty"`
@@ -1091,6 +1102,16 @@ type OpenAPITransferChannelOwnershipDto struct {
 type OpenAPIUnpinMessageDto struct {
 	ChatID    string `json:"chatId"`
 	MessageID string `json:"messageId"`
+}
+
+type OpenAPIUpdateProductDto struct {
+	Name         string   `json:"name"`
+	Description  *string  `json:"description,omitempty"`
+	Price        float64  `json:"price"`
+	Currency     string   `json:"currency"`
+	RetailerID   *string  `json:"retailerId,omitempty"`
+	URL          *string  `json:"url,omitempty"`
+	ImagesBase64 []string `json:"imagesBase64"`
 }
 
 type OpenAPIUpdateSessionConfigDto struct {

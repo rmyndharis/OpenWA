@@ -74,6 +74,24 @@ class LabelsChannelsCatalogTest extends TestCase
         $this->assertSame(['chatId' => 'a@c.us', 'productId' => 'p1', 'body' => 'x'], $backend->calls()[3]['body']);
     }
 
+    public function testCatalogCrud(): void
+    {
+        $backend = new MockBackend();
+        $backend->on(201, ['id' => 'p1']);
+        $backend->on(200, ['id' => 'p1']);
+        $backend->on(204);
+        $client = $backend->makeClient();
+        $body = ['name' => 'Mug', 'price' => 120, 'currency' => 'MAD', 'imagesBase64' => ['aGVsbG8=']];
+        $client->catalog->createProduct('s', $body);
+        $this->assertSame('POST', $backend->lastCall()['method']);
+        $this->assertSame($body, $backend->lastCall()['body']);
+        $client->catalog->updateProduct('s', 'p1', $body);
+        $this->assertSame('PUT', $backend->lastCall()['method']);
+        $this->assertSame('/api/sessions/s/catalog/products/p1', $backend->lastCall()['path']);
+        $client->catalog->deleteProduct('s', 'p1');
+        $this->assertSame('DELETE', $backend->lastCall()['method']);
+    }
+
     public function testCatalogInfoAndProductReturnNullOnAnEmptyBody(): void
     {
         $backend = new MockBackend();

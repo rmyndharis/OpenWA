@@ -88,9 +88,25 @@ describe('CatalogResource — exact paths (note: catalog controller is session-r
     expect(product).toBeNull();
   });
 
-  it('sendProduct shares the messages path', async () => {
+  it('routes native product CRUD without a message send', async () => {
     const t = new MockTransport()
-      .on('POST', /\/messages\/send-product$/, { body: { messageId: 'm', timestamp: 1 } });
+      .on('POST', /\/catalog\/products$/, { status: 201, body: { id: 'p1', name: 'Mug' } })
+      .on('PUT', /\/catalog\/products\/p1$/, { body: { id: 'p1', name: 'Mug' } })
+      .on('DELETE', /\/catalog\/products\/p1$/, { status: 204 });
+    const c = client(t);
+    const body = { name: 'Mug', price: 120, currency: 'MAD', imagesBase64: ['aGVsbG8='] };
+    await c.catalog.createProduct('s', { ...body, originCountryCode: 'MA' });
+    expect(t.lastCall!.url).toBe('http://localhost:2785/api/sessions/s/catalog/products');
+    expect(t.lastCall!.body).toEqual({ ...body, originCountryCode: 'MA' });
+    await c.catalog.updateProduct('s', 'p1', body);
+    expect(t.lastCall!.url).toBe('http://localhost:2785/api/sessions/s/catalog/products/p1');
+    expect(t.lastCall!.body).toEqual(body);
+    await c.catalog.deleteProduct('s', 'p1');
+    expect(t.lastCall!.method).toBe('DELETE');
+  });
+
+  it('sendProduct shares the messages path', async () => {
+    const t = new MockTransport().on('POST', /\/messages\/send-product$/, { body: { messageId: 'm', timestamp: 1 } });
     const c = client(t);
     await c.catalog.sendProduct('s', { chatId: 'a@c.us', productId: 'p1', body: 'see this' });
     expect(t.lastCall!.url).toBe('http://localhost:2785/api/sessions/s/messages/send-product');

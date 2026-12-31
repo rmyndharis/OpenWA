@@ -10,6 +10,9 @@ import com.rmyndharis.openwa.http.HttpMethod;
 import com.rmyndharis.openwa.model.CatalogProductsQuery;
 import com.rmyndharis.openwa.model.PaginatedProducts;
 import com.rmyndharis.openwa.model.SendProductRequest;
+import com.rmyndharis.openwa.model.CreateCatalogProductRequest;
+import com.rmyndharis.openwa.model.UpdateCatalogProductRequest;
+import java.util.List;
 import com.rmyndharis.openwa.support.MockTransport;
 import org.junit.jupiter.api.Test;
 
@@ -65,6 +68,22 @@ class CatalogResourceTest {
         catalog.product("a/b", "p/1");
         assertEquals("http://h/api/sessions/a%2Fb/catalog/products/p%2F1", tx.lastRequest().url());
         assertEquals(HttpMethod.GET, tx.lastRequest().method());
+    }
+
+    @Test
+    void catalogCrudUsesNativeProductPaths() {
+        tx.respond(201, "{\"id\":\"p1\"}");
+        catalog.createProduct("s", new CreateCatalogProductRequest("Mug", 120, "MAD", List.of("aGVsbG8="), null, null, null, "MA"));
+        assertEquals(HttpMethod.POST, tx.lastRequest().method());
+        assertEquals("http://h/api/sessions/s/catalog/products", tx.lastRequest().url());
+        tx.respond(200, "{\"id\":\"p1\"}");
+        catalog.updateProduct("s", "p1", new UpdateCatalogProductRequest("Mug", 150, "MAD", List.of("aGVsbG8="), null, null, null));
+        assertEquals(HttpMethod.PUT, tx.lastRequest().method());
+        assertTrue(tx.lastRequest().body().contains("imagesBase64"));
+        tx.respond(204, "");
+        catalog.deleteProduct("s", "p1");
+        assertEquals(HttpMethod.DELETE, tx.lastRequest().method());
+        assertEquals("http://h/api/sessions/s/catalog/products/p1", tx.lastRequest().url());
     }
 
     @Test

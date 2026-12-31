@@ -162,6 +162,9 @@ func TestRouting(t *testing.T) {
 		{"Catalog.Info", func(c *Client) { c.Catalog.Info(ctx, "s1") }, "GET", "/api/sessions/s1/catalog"},
 		{"Catalog.Products", func(c *Client) { c.Catalog.Products(ctx, "s1", nil) }, "GET", "/api/sessions/s1/catalog/products"},
 		{"Catalog.Product", func(c *Client) { c.Catalog.Product(ctx, "s1", "p1") }, "GET", "/api/sessions/s1/catalog/products/p1"},
+		{"Catalog.CreateProduct", func(c *Client) { c.Catalog.CreateProduct(ctx, "s1", CreateCatalogProductRequest{}) }, "POST", "/api/sessions/s1/catalog/products"},
+		{"Catalog.UpdateProduct", func(c *Client) { c.Catalog.UpdateProduct(ctx, "s1", "p1", UpdateCatalogProductRequest{}) }, "PUT", "/api/sessions/s1/catalog/products/p1"},
+		{"Catalog.DeleteProduct", func(c *Client) { c.Catalog.DeleteProduct(ctx, "s1", "p1") }, "DELETE", "/api/sessions/s1/catalog/products/p1"},
 		{"Catalog.SendProduct", func(c *Client) { c.Catalog.SendProduct(ctx, "s1", SendProductRequest{}) }, "POST", "/api/sessions/s1/messages/send-product"},
 
 		{"Templates.List", func(c *Client) { c.Templates.List(ctx, "s1") }, "GET", "/api/sessions/s1/templates"},

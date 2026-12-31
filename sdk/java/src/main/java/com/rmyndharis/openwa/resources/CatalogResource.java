@@ -5,6 +5,8 @@ import static com.rmyndharis.openwa.http.Http.encodeSegment;
 import com.rmyndharis.openwa.OpenWAClient;
 import com.rmyndharis.openwa.http.HttpMethod;
 import com.rmyndharis.openwa.model.CatalogInfo;
+import com.rmyndharis.openwa.model.CreateCatalogProductRequest;
+import com.rmyndharis.openwa.model.UpdateCatalogProductRequest;
 import com.rmyndharis.openwa.model.CatalogProduct;
 import com.rmyndharis.openwa.model.CatalogProductsQuery;
 import com.rmyndharis.openwa.model.PaginatedProducts;
@@ -59,6 +61,18 @@ public final class CatalogResource {
             null,
             null,
             CatalogProduct.class);
+    }
+
+    public CatalogProduct createProduct(String sessionId, CreateCatalogProductRequest body) {
+        return client.request(HttpMethod.POST, "/api/sessions/" + encodeSegment(sessionId) + "/catalog/products", null, body, CatalogProduct.class);
+    }
+
+    public CatalogProduct updateProduct(String sessionId, String productId, UpdateCatalogProductRequest body) {
+        return client.request(HttpMethod.PUT, "/api/sessions/" + encodeSegment(sessionId) + "/catalog/products/" + encodeSegment(productId), null, body, CatalogProduct.class);
+    }
+
+    public void deleteProduct(String sessionId, String productId) {
+        client.requestVoid(HttpMethod.DELETE, "/api/sessions/" + encodeSegment(sessionId) + "/catalog/products/" + encodeSegment(productId), null, null);
     }
 
     /**

@@ -671,6 +671,17 @@ export interface Product {
   retailerId?: string;
 }
 
+export interface CatalogProductCreate {
+  name: string;
+  description?: string;
+  price: number;
+  currency: string;
+  retailerId?: string;
+  url?: string;
+  originCountryCode?: string;
+  images: Buffer[];
+}
+
 export interface ProductQueryOptions {
   page?: number;
   limit?: number;
@@ -1997,6 +2008,12 @@ export interface CatalogCapability {
   getProducts(options?: ProductQueryOptions): Promise<PaginatedProducts>;
 
   getProduct(productId: string): Promise<Product | null>;
+
+  createProduct(input: CatalogProductCreate): Promise<Product>;
+
+  updateProduct(productId: string, input: Omit<CatalogProductCreate, 'originCountryCode'>): Promise<Product>;
+
+  deleteProduct(productId: string): Promise<void>;
 
   sendProduct(chatId: string, productId: string, body?: string): Promise<MessageResult>;
 

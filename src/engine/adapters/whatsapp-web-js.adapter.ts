@@ -29,6 +29,7 @@ import {
   Catalog,
   Product,
   ProductQueryOptions,
+  CatalogProductCreate,
   PaginatedProducts,
   ChatSummary,
   ChatState,
@@ -1122,6 +1123,15 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     return this.catalog.getProduct(_productId);
   }
 
+  createProduct(input: CatalogProductCreate): Promise<Product> {
+    return this.catalog.createProduct(input);
+  }
+  updateProduct(productId: string, input: Omit<CatalogProductCreate, 'originCountryCode'>): Promise<Product> {
+    return this.catalog.updateProduct(productId, input);
+  }
+  deleteProduct(productId: string): Promise<void> {
+    return this.catalog.deleteProduct(productId);
+  }
   sendProduct(_chatId: string, _productId: string, _body?: string): Promise<MessageResult> {
     return this.catalog.sendProduct(_chatId, _productId, _body);
   }

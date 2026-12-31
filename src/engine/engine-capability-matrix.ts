@@ -156,6 +156,24 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     evidence:
       'wwjs Message.edit(content,options?) (index.d.ts; MessageEditOptions), whose answer is null for a message that cannot be edited any more and carries isSendFailure when the edit was not sent; baileys Editable.edit?: WAMessageKey on the text content variant (Types/Message.d.ts, AnyRegularMessageContent) via sendMessage(jid,{text,edit:key})',
   },
+  createProduct: {
+    wwjs: { status: 'not-available', rootCause: 'library-limitation' },
+    baileys: { status: 'supported' },
+    evidence:
+      'Baileys productCreate in Socket/business.d.ts performs a native own-account catalog mutation; wwjs has no catalog mutation API',
+  },
+  updateProduct: {
+    wwjs: { status: 'not-available', rootCause: 'library-limitation' },
+    baileys: { status: 'supported' },
+    evidence:
+      'Baileys productUpdate in Socket/business.d.ts performs a native own-account catalog mutation; wwjs has no catalog mutation API',
+  },
+  deleteProduct: {
+    wwjs: { status: 'not-available', rootCause: 'library-limitation' },
+    baileys: { status: 'supported' },
+    evidence:
+      'Baileys productDelete in Socket/business.d.ts performs a native own-account catalog mutation; wwjs has no catalog mutation API',
+  },
   getCatalog: {
     wwjs: { status: 'not-available', rootCause: 'library-limitation' },
     baileys: { status: 'supported' },

@@ -10,6 +10,7 @@ import { SendPacingService, countsTowardSendBreaker, sentNothing } from '../mess
 import { wasNeverWritten } from '../../common/errors/engine-not-sent.error';
 import { HookManager, applySendingGate } from '../../core/hooks';
 import { sendChatId } from '../../engine/identity/wa-id';
+import { CreateProductDto, UpdateProductDto, CATALOG_IMAGE_MAX_BYTES } from './dto/create-product.dto';
 import { clientFacingSsrfError } from '../../common/media/client-facing-ssrf-error';
 
 @Injectable()
@@ -43,6 +44,51 @@ export class CatalogService {
       () => new NotFoundException(`Session ${sessionId} not found or not connected`),
     );
     return engine.getProduct(productId);
+  }
+
+  private productInput(dto: CreateProductDto | UpdateProductDto) {
+    const { imagesBase64, ...fields } = dto;
+    const images = imagesBase64.map(encoded => {
+      const data = Buffer.from(encoded, 'base64');
+      const jpeg = data.length > 4 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
+      const png = data.length > 8 && data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+      if (data.length > CATALOG_IMAGE_MAX_BYTES || data.toString('base64') !== encoded || (!jpeg && !png)) {
+        throw new BadRequestException('Images must be canonical base64 JPEG or PNG files, at most 1 MiB each');
+      }
+      return data;
+    });
+    return { ...fields, name: fields.name.trim(), images };
+  }
+
+  async createProduct(sessionId: string, dto: CreateProductDto): Promise<Product> {
+    const input = this.productInput(dto);
+    const engine = this.engines.require(
+      sessionId,
+      () => new NotFoundException(`Session ${sessionId} not found or not connected`),
+    );
+    return engine.createProduct(input);
+  }
+
+  private productId(id: string): string {
+    if (!id || id.length > 255 || !/^[A-Za-z0-9_-]+$/.test(id)) throw new BadRequestException('Invalid product id');
+    return id;
+  }
+
+  async updateProduct(sessionId: string, id: string, dto: UpdateProductDto): Promise<Product> {
+    const input = this.productInput(dto);
+    const engine = this.engines.require(
+      sessionId,
+      () => new NotFoundException(`Session ${sessionId} not found or not connected`),
+    );
+    return engine.updateProduct(this.productId(id), input);
+  }
+
+  async deleteProduct(sessionId: string, id: string): Promise<void> {
+    const engine = this.engines.require(
+      sessionId,
+      () => new NotFoundException(`Session ${sessionId} not found or not connected`),
+    );
+    return engine.deleteProduct(this.productId(id));
   }
 
   /**

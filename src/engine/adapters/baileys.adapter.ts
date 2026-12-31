@@ -49,6 +49,7 @@ import {
   InteractiveButton,
   Product,
   ProductQueryOptions,
+  CatalogProductCreate,
   Status,
   StatusResult,
   ChatSummary,
@@ -1020,6 +1021,15 @@ export class BaileysAdapter implements IWhatsAppEngine {
   }
   getProduct(productId: string): Promise<Product | null> {
     return this.catalog.getProduct(productId);
+  }
+  createProduct(input: CatalogProductCreate): Promise<Product> {
+    return this.catalog.createProduct(input);
+  }
+  updateProduct(productId: string, input: Omit<CatalogProductCreate, 'originCountryCode'>): Promise<Product> {
+    return this.catalog.updateProduct(productId, input);
+  }
+  deleteProduct(productId: string): Promise<void> {
+    return this.catalog.deleteProduct(productId);
   }
   async sendProduct(chatId: string, productId: string, body?: string): Promise<MessageResult> {
     const sock = this.ensureReadySocket();

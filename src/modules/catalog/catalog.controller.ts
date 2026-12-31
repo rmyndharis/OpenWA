@@ -1,5 +1,6 @@
-import { Controller, Get, Post, Param, Body, Query } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, HttpCode, Param, Body, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
+import { CreateProductDto, UpdateProductDto } from './dto/create-product.dto';
 import { CatalogService } from './catalog.service';
 import { SendProductDto, ProductQueryDto } from './dto/send-product.dto';
 import { Capability, ChatScoped, RequireRole } from '../auth/decorators/auth.decorators';
@@ -79,6 +80,63 @@ export class CatalogController {
   @ApiResponse({ status: 404, description: SESSION_NOT_STARTED_404 })
   async getProduct(@Param('sessionId') sessionId: string, @Param('productId') productId: string) {
     return this.catalogService.getProduct(sessionId, productId);
+  }
+
+  @Capability(ApiKeyCapability.CATALOG_WRITE)
+  @Post('catalog/products')
+  @RequireRole(ApiKeyRole.OPERATOR)
+  @ApiOperation({ summary: 'Create a product in the connected WhatsApp Business catalog (Baileys only)' })
+  @ApiResponse({
+    status: 201,
+    description: 'WhatsApp returned the created catalog product; review or visibility may still be pending.',
+    type: ProductDto,
+  })
+  @ApiResponse({ status: 400, description: 'Invalid product fields or image files.' })
+  @ApiResponse({ status: 403, description: 'WhatsApp refused the product mutation, or the API key is not authorized.' })
+  @ApiResponse({ status: 409, description: 'Engine not ready or a product creation is already running.' })
+  @ApiResponse({ status: 404, description: SESSION_NOT_STARTED_404 })
+  @ApiResponse({ status: 429, description: 'WhatsApp rate limit.' })
+  @ApiResponse({ status: 501, description: 'The active engine does not support catalog creation.' })
+  @ApiResponse({ status: 503, description: 'Creation outcome unknown. Refresh the catalog before retrying.' })
+  async createProduct(@Param('sessionId') sessionId: string, @Body() dto: CreateProductDto) {
+    return this.catalogService.createProduct(sessionId, dto);
+  }
+
+  @Capability(ApiKeyCapability.CATALOG_WRITE, ApiKeyCapability.CATALOG_READ)
+  @Put('catalog/products/:productId')
+  @RequireRole(ApiKeyRole.OPERATOR)
+  @ApiOperation({ summary: 'Update the product with a complete replacement image set (Baileys only)' })
+  @ApiResponse({ status: 200, description: 'WhatsApp returned the updated product.', type: ProductDto })
+  @ApiResponse({ status: 400, description: 'Invalid product fields or images.' })
+  @ApiResponse({ status: 403, description: CATALOG_REFUSED_403 })
+  @ApiResponse({ status: 404, description: 'Product not found in the session catalog. ' + SESSION_NOT_STARTED_404 })
+  @ApiResponse({ status: 409, description: 'Engine not ready or catalog mutation in progress.' })
+  @ApiResponse({ status: 429, description: 'WhatsApp rate limit.' })
+  @ApiResponse({ status: 501, description: 'Unsupported engine.' })
+  @ApiResponse({ status: 503, description: 'Outcome unknown; refresh the catalog before retrying.' })
+  async updateProduct(
+    @Param('sessionId') sessionId: string,
+    @Param('productId') id: string,
+    @Body() dto: UpdateProductDto,
+  ) {
+    return this.catalogService.updateProduct(sessionId, id, dto);
+  }
+
+  @Capability(ApiKeyCapability.CATALOG_WRITE, ApiKeyCapability.CATALOG_READ)
+  @Delete('catalog/products/:productId')
+  @RequireRole(ApiKeyRole.OPERATOR)
+  @HttpCode(204)
+  @ApiOperation({ summary: 'Delete a single product from the connected WhatsApp Business catalog (Baileys only)' })
+  @ApiResponse({ status: 204, description: 'WhatsApp confirmed deletion.' })
+  @ApiResponse({ status: 400, description: 'Invalid product id.' })
+  @ApiResponse({ status: 403, description: CATALOG_REFUSED_403 })
+  @ApiResponse({ status: 404, description: 'Product not found in the session catalog. ' + SESSION_NOT_STARTED_404 })
+  @ApiResponse({ status: 409, description: 'Engine not ready or catalog mutation in progress.' })
+  @ApiResponse({ status: 429, description: 'WhatsApp rate limit.' })
+  @ApiResponse({ status: 501, description: 'Unsupported engine.' })
+  @ApiResponse({ status: 503, description: 'Outcome unknown; refresh the catalog before retrying.' })
+  async deleteProduct(@Param('sessionId') sessionId: string, @Param('productId') id: string) {
+    await this.catalogService.deleteProduct(sessionId, id);
   }
 
   @ChatScoped('fenced')

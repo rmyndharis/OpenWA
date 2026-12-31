@@ -1,6 +1,12 @@
 import type { Product as BaileysProduct, WASocket } from '@whiskeysockets/baileys';
-import { Catalog, PaginatedProducts, Product, ProductQueryOptions } from '../interfaces/whatsapp-engine.interface';
-import { HttpException } from '@nestjs/common';
+import {
+  Catalog,
+  CatalogProductCreate,
+  PaginatedProducts,
+  Product,
+  ProductQueryOptions,
+} from '../interfaces/whatsapp-engine.interface';
+import { ConflictException, HttpException, NotFoundException } from '@nestjs/common';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { withQueryDeadline } from './baileys-query-deadline';
@@ -53,6 +59,7 @@ function catalogRefusalCode(error: unknown): number | undefined {
 }
 
 export class BaileysCatalog {
+  private createInFlight = false;
   constructor(
     private readonly host: BaileysCatalogHost,
     private readonly budgetMs: number = CATALOG_QUERY_BUDGET_MS,
@@ -144,6 +151,88 @@ export class BaileysCatalog {
     };
   }
 
+  /** Serialize native writes per linked socket. Hold the gate until even an abandoned request settles. */
+  private async mutate<T>(operation: string, work: (socket: WASocket, deadline: number) => Promise<T>): Promise<T> {
+    const socket = this.sock();
+    if (this.createInFlight) throw new ConflictException('A catalog mutation is already in progress');
+    this.createInFlight = true;
+    const deadline = Date.now() + this.budgetMs;
+    const pending = Promise.resolve()
+      .then(() => work(socket, deadline))
+      .finally(() => {
+        this.createInFlight = false;
+      });
+    try {
+      return await withQueryDeadline(
+        mapServerRefusal(operation, () => pending, catalogRefusalCode),
+        this.budgetMs,
+        'WhatsApp did not confirm the catalog change; refresh before attempting another mutation',
+      );
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      throw new EngineTransportError('Catalog change outcome is unknown; refresh before attempting another mutation');
+    }
+  }
+
+  private async ownProduct(socket: WASocket, id: string, deadline: number): Promise<BaileysProduct> {
+    const product = (await this.fetchAllProducts(socket, deadline)).find(p => p.id === id);
+    if (!product) throw new NotFoundException('Product not found in the connected account catalog');
+    if (Date.now() >= deadline) throw new EngineTransportError('Catalog lookup exceeded the request budget');
+    this.sock(socket);
+    return product;
+  }
+
+  private confirmedProduct(product: BaileysProduct): Product {
+    if (!product.id) throw new EngineTransportError('WhatsApp did not return the product id');
+    return mapProduct(product);
+  }
+
+  createProduct(input: CatalogProductCreate): Promise<Product> {
+    return this.mutate('Creating the catalog product', async socket =>
+      this.confirmedProduct(
+        await socket.productCreate({
+          name: input.name,
+          description: input.description ?? '',
+          price: input.price,
+          currency: input.currency,
+          retailerId: input.retailerId,
+          url: input.url,
+          originCountryCode: input.originCountryCode,
+          images: input.images,
+        }),
+      ),
+    );
+  }
+
+  updateProduct(id: string, input: Omit<CatalogProductCreate, 'originCountryCode'>): Promise<Product> {
+    return this.mutate('Updating the catalog product', async (socket, deadline) => {
+      const existing = await this.ownProduct(socket, id, deadline);
+      // Baileys' read parser exposes only the first image, so never reuse a truncated
+      // image list: the caller explicitly supplies the full replacement set.
+      return this.confirmedProduct(
+        await socket.productUpdate(id, {
+          name: input.name,
+          description: input.description ?? '',
+          price: input.price,
+          currency: input.currency,
+          retailerId: input.retailerId,
+          url: input.url,
+          isHidden: existing.isHidden,
+          images: input.images,
+        }),
+      );
+    });
+  }
+
+  deleteProduct(id: string): Promise<void> {
+    return this.mutate('Deleting the catalog product', async (socket, deadline) => {
+      await this.ownProduct(socket, id, deadline);
+      const result = await socket.productDelete([id]);
+      if (result.deleted !== 1)
+        throw new EngineTransportError('WhatsApp did not confirm deletion; refresh the catalog');
+    });
+  }
+
   async getProduct(productId: string, expected?: WASocket): Promise<Product | null> {
     const found = (await this.fetchAllProducts(expected)).find(p => p.id === productId);
     return found ? mapProduct(found) : null;
@@ -157,10 +246,12 @@ export class BaileysCatalog {
    * The budget is computed once and shared by every page: a per-query deadline would multiply by
    * the page count, making a ten-page walk slower than the 60s stall it replaces.
    */
-  private async fetchAllProducts(expected?: WASocket): Promise<BaileysProduct[]> {
+  private async fetchAllProducts(
+    expected?: WASocket,
+    deadline = Date.now() + this.budgetMs,
+  ): Promise<BaileysProduct[]> {
     const sock = this.sock(expected);
     const jid = this.host.normalizedSelfJid();
-    const deadline = Date.now() + this.budgetMs;
     const products: BaileysProduct[] = [];
     let cursor: string | undefined;
     do {
