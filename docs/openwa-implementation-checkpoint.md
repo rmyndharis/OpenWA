@@ -6,7 +6,7 @@ This is a pilot for one administrator using the Render Free deployment branch. T
 
 For the bundled Render dashboard, load the updated page once over HTTPS. In browsers with service workers enabled, later full-page visits to known dashboard routes retry temporary 502, 503 or 504 responses after 1, 4 and 10 seconds. An explicit Retry-After or persistent failure is returned to the browser. There is no response cache, scheduled traffic, API interception or replay of message submissions. A first visit or a longer outage can still show the provider error. Refresh after the service recovers. If a send was interrupted, check message history before retrying.
 
-The Render runtime uses a 65-second HTTP keep-alive default when RENDER=true. KEEPALIVE_TIMEOUT_MS remains authoritative. The server adjusts the header timeout to exceed it. Keep the Render health path at /api/health/ready, which checks both databases and rejects traffic during shutdown. Concurrent probes share pending SQL. Investigate database readiness failures and recovery in the logs. /api/health/live only tests the process.
+The Render runtime uses a 120-second HTTP keep-alive default when RENDER=true. KEEPALIVE_TIMEOUT_MS remains authoritative. The server adjusts the header timeout to exceed it. Keep the Render health path at /api/health/ready, which checks both databases and rejects traffic during shutdown. Concurrent probes share pending SQL. Investigate database readiness failures and recovery in the logs. /api/health/live only tests the process.
 
 For recurring failures, record the exact time, path and Render request ID. Compare with Events, instance uptime, memory, deployment timestamps and database readiness. Check the WhatsApp engine separately after readiness recovers. A deployment, sleep or platform restart can interrupt a Free service. Do not delete or relink a session in response to an HTTP error alone. To back out this recovery release, deploy the previous application revision 1f41f47 and unregister the OpenWA recovery worker in browser site settings. The recovery changes require no schema or secret changes.
 
@@ -74,3 +74,15 @@ Select cutting, sewing, checking or packing. The first row must contain buyer, o
 Local verification includes backend and dashboard builds, generated OpenAPI, lint and type checks, 573 focused backend tests, dashboard tests, private report formatting tests, read-only workbook tests and a PGlite integration exercise using synthetic data and fake send/peer functions. To rerun the integration exercise, build the backend, install @electric-sql/pglite outside the project and expose its node_modules directory via NODE_PATH, then run `node scripts/test-openwa-operations.cjs`. Python tests run with `python -B -m unittest discover -s scripts -p test_ppc_preview.py`. The integration harness exercises PostgreSQL syntax and simulated concurrency without real network calls. It does not establish real multi-process delivery guarantees.
 
 The next checks require the operator's live deployment, linked session and an authorized test contact. Confirm actual quotas and backup restore. Test cold boot, persisted pairing and job recovery, one consented send and real receipt evidence, one email receipt, and two independently authorized Render workers. No live data or service changes were made by the local tests. Open items include durable main authentication and audits, durable incident history and alert deduplication, detailed user-level workspace permissions, quota imports, cross-worker scheduling, multi-worker email summaries, translation of new controls, and live pilot verification. Do not mark these complete based on local tests.
+
+## Pilot API endpoints
+
+- `GET /api/operations/local` — Local gateway memory, CPU, session counts, and 24-hour message status totals (admin unscoped key).
+- `GET /api/operations/peers` — Aggregate summary from configured peer Render workers (admin unscoped key).
+- `GET /api/operations/summary` — Worker aggregate summary authenticated with `OPENWA_SUMMARY_TOKEN`.
+- `POST /api/operations/peers/:peer/:action` — Scoped `qr`, `start`, or `stop` forward to an authorized peer session (admin unscoped key).
+- `GET /api/workflows` — List approved routes and latest 100 scheduled outbox jobs (admin unscoped key).
+- `POST /api/workflows/preview` — Preview a scheduled message without side effects (admin unscoped key).
+- `POST /api/workflows/approve` — Enqueue an approved scheduled message job (admin unscoped key).
+- `POST /api/workflows/:id/cancel` — Cancel a scheduled or held outbox job (admin unscoped key).
+- `POST /api/workflows/:id/retry` — Re-schedule a held outbox job before expiry (admin unscoped key).

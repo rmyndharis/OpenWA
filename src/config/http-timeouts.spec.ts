@@ -53,5 +53,5 @@ it('gives Render pooled sockets more time and preserves explicit overrides', () 
     headersTimeoutMs: 65000,
     keepAliveTimeoutMs: resolveKeepAliveMs(undefined, 'true'),
   });
-  expect(sink).toEqual({ requestTimeout: 300000, headersTimeout: 66000, keepAliveTimeout: 65000 });
+  expect(sink).toEqual({ requestTimeout: 300000, headersTimeout: 121000, keepAliveTimeout: 120000 });
 });

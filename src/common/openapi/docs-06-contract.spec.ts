@@ -65,7 +65,17 @@ describe('docs/06 matches the published contract', () => {
    * deliberate exception — an entry is honored only while the named file really contains the path
    * and docs/06 has no heading for it, and the stale-entry test below retires it automatically.
    */
-  const DOCUMENTED_ELSEWHERE = new Map<string, string>([]);
+  const DOCUMENTED_ELSEWHERE = new Map<string, string>([
+    ['GET /api/operations/local', 'docs/openwa-implementation-checkpoint.md'],
+    ['GET /api/operations/peers', 'docs/openwa-implementation-checkpoint.md'],
+    ['GET /api/operations/summary', 'docs/openwa-implementation-checkpoint.md'],
+    ['POST /api/operations/peers/:peer/:action', 'docs/openwa-implementation-checkpoint.md'],
+    ['GET /api/workflows', 'docs/openwa-implementation-checkpoint.md'],
+    ['POST /api/workflows/:id/cancel', 'docs/openwa-implementation-checkpoint.md'],
+    ['POST /api/workflows/:id/retry', 'docs/openwa-implementation-checkpoint.md'],
+    ['POST /api/workflows/approve', 'docs/openwa-implementation-checkpoint.md'],
+    ['POST /api/workflows/preview', 'docs/openwa-implementation-checkpoint.md'],
+  ]);
 
   /**
    * Headings with no contract operation, and why the contract cannot carry them. `POST /mcp` is

@@ -25,7 +25,7 @@ export function resolveRequestTimeoutMs(raw: string | undefined): number {
 // Leave more idle time for a reverse proxy to retire pooled sockets before Node closes them.
 // Keep the default outside Render, and allow explicit operator overrides on any platform.
 export function resolveKeepAliveMs(raw: string | undefined, render: string | undefined): number {
-  return raw ? parseInt(raw, 10) : render === 'true' ? 65000 : 5000;
+  return raw ? parseInt(raw, 10) : render === 'true' ? 120000 : 5000;
 }
 
 /** The values actually written, after any normalization. */

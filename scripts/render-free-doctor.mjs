@@ -1,5 +1,6 @@
 // Read-only, on-demand Render deployment checks. No WhatsApp message is sent.
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const FREE_HOURS = 750;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -100,7 +101,7 @@ async function main(argv) {
   return 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code; }).catch(error => {
     console.error(error instanceof Error ? error.message : 'Deployment check failed');
     process.exitCode = 1;

@@ -110,6 +110,8 @@ export function buildPostgresDataSourceOptions(env: NodeJS.ProcessEnv = process.
       // long CREATE INDEX / backfill must not be aborted mid-flight.
       idleTimeoutMillis: parseInt(env.DATABASE_IDLE_TIMEOUT_MS || '30000', 10),
       connectionTimeoutMillis: parseInt(env.DATABASE_CONNECTION_TIMEOUT_MS || '10000', 10),
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10000,
       // Only set for a non-public schema (see above).
       ...(useCustomSearchPath ? { options: `-c search_path=${schema},public` } : {}),
     },

@@ -204,8 +204,11 @@ if (dashboardServingEnabled && dashboardBuildPresent) {
               // migration chain runs on a separate pool built without it (pg-boot-migrations.ts),
               // so a long CREATE INDEX / backfill at boot is never aborted by it.
               statement_timeout: configService.get<number>('dataDatabase.statementTimeoutMs', 30000),
+              query_timeout: configService.get<number>('dataDatabase.statementTimeoutMs', 30000),
               idleTimeoutMillis: configService.get<number>('dataDatabase.idleTimeoutMs', 30000),
               connectionTimeoutMillis: configService.get<number>('dataDatabase.connectionTimeoutMs', 10000),
+              keepAlive: true,
+              keepAliveInitialDelayMillis: 10000,
               // Only set for a non-public schema (see above). `<schema>,public` keeps public on the
               // path so pg_catalog + any public helpers still resolve; the configured schema wins.
               ...(useCustomSearchPath ? { options: `-c search_path=${schema},public` } : {}),

@@ -10,23 +10,29 @@ export class OutboxController {
   private check() {
     if (!this.jobs.enabled) throw new NotFoundException();
   }
-  @Get() @Header('Cache-Control', 'no-store') list() {
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  list() {
     this.check();
     return this.jobs.list();
   }
-  @Post('preview') preview(@Body() input: Input) {
+  @Post('preview')
+  preview(@Body() input: Input) {
     this.check();
     return preview(input);
   }
-  @Post('approve') approve(@Body() input: Input, @CurrentApiKey() actor: ApiKey) {
+  @Post('approve')
+  approve(@Body() input: Input, @CurrentApiKey() actor: ApiKey) {
     this.check();
     return this.jobs.submit(input, actor.id);
   }
-  @Post(':id/cancel') cancel(@Param('id', ParseUUIDPipe) id: string, @CurrentApiKey() actor: ApiKey) {
+  @Post(':id/cancel')
+  cancel(@Param('id', ParseUUIDPipe) id: string, @CurrentApiKey() actor: ApiKey) {
     this.check();
     return this.jobs.change(id, false, actor.id);
   }
-  @Post(':id/retry') retry(@Param('id', ParseUUIDPipe) id: string, @CurrentApiKey() actor: ApiKey) {
+  @Post(':id/retry')
+  retry(@Param('id', ParseUUIDPipe) id: string, @CurrentApiKey() actor: ApiKey) {
     this.check();
     return this.jobs.change(id, true, actor.id);
   }

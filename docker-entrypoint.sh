@@ -89,6 +89,15 @@ find /app/data ! -type l \( ! -user openwa -o ! -group openwa \) -exec chown -h 
 # The Chromium config/cache dirs created above, as root.
 chown openwa:openwa "${XDG_CONFIG_HOME:-/tmp/.config}" "${XDG_CACHE_HOME:-/tmp/.cache}"
 
+# On Render Free (512 MB RAM), bound V8 old-space even when the service is deployed from the
+# Render Dashboard without overriding Docker Command or NODE_OPTIONS.
+if [ "${RENDER:-}" = "true" ]; then
+  case " ${NODE_OPTIONS:-} $* " in
+    *--max-old-space-size*) ;;
+    *) export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=256" ;;
+  esac
+fi
+
 # "$@" = CMD from Dockerfile (default: node dist/main).
 # gosu performs exec, so the node process replaces this shell and becomes the
 # direct child of dumb-init (PID 1), which can therefore forward SIGTERM cleanly.
