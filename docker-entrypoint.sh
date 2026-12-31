@@ -5,6 +5,37 @@
 # users, so it skips both and runs the command as that uid.
 set -e
 
+# A Free Render deployment may provide its trusted PostgreSQL CA as a multiline env value
+# instead of a mounted secret file. Materialize it before Node starts; never disable TLS.
+if [ -n "${OPENWA_DATABASE_CA_PEM:-}" ]; then
+  ca_file="$(mktemp /tmp/openwa-db-ca.XXXXXX)"
+  printf '%s\n' "$OPENWA_DATABASE_CA_PEM" > "$ca_file"
+  if ! env -u NODE_EXTRA_CA_CERTS node -e '
+    try {
+      const fs = require("node:fs");
+      const { X509Certificate } = require("node:crypto");
+      const text = fs.readFileSync(process.argv[1], "utf8");
+      const pattern = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
+      const blocks = text.match(pattern);
+      if (!blocks || text.replace(pattern, "").trim()) process.exit(1);
+      for (const block of blocks) new X509Certificate(block);
+    } catch { process.exit(1); }
+  ' "$ca_file"; then
+    rm -f "$ca_file"
+    echo "FATAL: OPENWA_DATABASE_CA_PEM must contain a valid PEM certificate from your database provider." >&2
+    exit 1
+  fi
+  # A CA certificate is public trust material; make it readable after the gosu user switch.
+  chmod 0644 "$ca_file"
+  export NODE_EXTRA_CA_CERTS="$ca_file"
+  unset OPENWA_DATABASE_CA_PEM
+  echo "[Bootstrap] Loaded database CA from environment for verified TLS"
+fi
+if [ -n "${NODE_EXTRA_CA_CERTS:-}" ] && [ ! -r "$NODE_EXTRA_CA_CERTS" ]; then
+  echo "FATAL: NODE_EXTRA_CA_CERTS file is missing or unreadable; mount it or set OPENWA_DATABASE_CA_PEM." >&2
+  exit 1
+fi
+
 # A non-root start needs a data volume its uid can already write. Say so here, naming the fix,
 # rather than failing on a chown or on the first write inside Node.
 if [ "$(id -u)" != 0 ]; then

@@ -119,7 +119,12 @@ migrations rely on a session advisory lock and session-level settings. If certif
 fails with `self-signed certificate in certificate chain`, download the database root CA from
 Supabase **Database Settings > SSL configuration**. In Render **Environment > Secret Files**, add
 `supabase-ca.pem` with the trusted PEM certificate
-content, then set `NODE_EXTRA_CA_CERTS=/etc/secrets/supabase-ca.pem` and redeploy. The certificate
+content, then set `NODE_EXTRA_CA_CERTS=/etc/secrets/supabase-ca.pem` and redeploy. Alternatively,
+remove the stale `NODE_EXTRA_CA_CERTS` variable and create `OPENWA_DATABASE_CA_PEM` in Render
+Environment Variables; paste the entire multiline PEM certificate as its value. The Docker
+entrypoint validates the certificate format, puts it in a temporary readable file and sets the
+Node trust path automatically before boot. Do not paste a private key or database password here.
+The certificate
 must come from your authenticated provider dashboard, not an unverified network peer. Keep
 `DATABASE_SSL=true` and `DATABASE_SSL_REJECT_UNAUTHORIZED=true`; never disable TLS checking.
 Node loads the extra CA when it starts, and both the data connection and the Baileys auth pool use
