@@ -1147,6 +1147,14 @@ curl -X POST "$BASE/api/sessions/$SESSION_ID/status/send-voice" \
 ```
 
 ```bash
+# Post a video to a group as a group status (OPERATOR, Baileys only). One request per group.
+curl -X POST "$BASE/api/sessions/$SESSION_ID/status/send-video" \
+  -H "X-API-Key: $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{ "video": { "url": "https://example.com/clip.mp4" }, "groupId": "120363000000000000@g.us" }'
+```
+
+```bash
 # Delete one of the session's own posted statuses (OPERATOR)
 curl -X DELETE "$BASE/api/sessions/$SESSION_ID/status/false_status@broadcast_3A1F" \
   -H "X-API-Key: $API_KEY"

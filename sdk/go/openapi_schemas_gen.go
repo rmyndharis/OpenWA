@@ -842,6 +842,7 @@ type OpenAPISendImageStatusDto struct {
 	Image      OpenAPIStatusMediaInput `json:"image"`
 	Caption    *string                 `json:"caption,omitempty"`
 	Recipients *[]string               `json:"recipients,omitempty"`
+	GroupID    *string                 `json:"groupId,omitempty"`
 }
 
 type OpenAPISendLocationDto struct {
@@ -901,18 +902,21 @@ type OpenAPISendTextStatusDto struct {
 	BackgroundColor *string   `json:"backgroundColor,omitempty"`
 	Font            *int64    `json:"font,omitempty"`
 	Recipients      *[]string `json:"recipients,omitempty"`
+	GroupID         *string   `json:"groupId,omitempty"`
 }
 
 type OpenAPISendVideoStatusDto struct {
 	Video      OpenAPIStatusMediaInput `json:"video"`
 	Caption    *string                 `json:"caption,omitempty"`
 	Recipients *[]string               `json:"recipients,omitempty"`
+	GroupID    *string                 `json:"groupId,omitempty"`
 }
 
 type OpenAPISendVoiceStatusDto struct {
 	Audio           OpenAPIStatusMediaInput `json:"audio"`
 	BackgroundColor *string                 `json:"backgroundColor,omitempty"`
 	Recipients      *[]string               `json:"recipients,omitempty"`
+	GroupID         *string                 `json:"groupId,omitempty"`
 }
 
 type OpenAPISessionActionResponseDto struct {

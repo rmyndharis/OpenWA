@@ -3,7 +3,12 @@ package com.rmyndharis.openwa.model;
 import java.util.List;
 
 /** Request body for posting a text status. Optional fields are omitted from the payload when {@code null}. */
-public record SendTextStatusRequest(String text, List<String> recipients, String backgroundColor, Integer font) {
+public record SendTextStatusRequest(String text, List<String> recipients, String backgroundColor, Integer font, String groupId) {
+    /** Back-compat constructor for callers written before {@code groupId} existed; leaves it unset. */
+    public SendTextStatusRequest(String text, List<String> recipients, String backgroundColor, Integer font) {
+        this(text, recipients, backgroundColor, font, null);
+    }
+
     public static Builder builder() {
         return new Builder();
     }
@@ -11,6 +16,7 @@ public record SendTextStatusRequest(String text, List<String> recipients, String
     public static final class Builder {
         private String text;
         private List<String> recipients;
+        private String groupId;
         private String backgroundColor;
         private Integer font;
 
@@ -23,6 +29,12 @@ public record SendTextStatusRequest(String text, List<String> recipients, String
         /** Recipient JIDs. Required on the Baileys engine (absent/empty → 400); omit on whatsapp-web.js, which broadcasts instead. */
         public Builder recipients(List<String> v) {
             this.recipients = v;
+            return this;
+        }
+
+        /** Post to this group ({@code <id>@g.us}) as a group status instead. Baileys only, without recipients. */
+        public Builder groupId(String v) {
+            this.groupId = v;
             return this;
         }
 
@@ -42,7 +54,7 @@ public record SendTextStatusRequest(String text, List<String> recipients, String
         }
 
         public SendTextStatusRequest build() {
-            return new SendTextStatusRequest(text, recipients, backgroundColor, font);
+            return new SendTextStatusRequest(text, recipients, backgroundColor, font, groupId);
         }
     }
 }

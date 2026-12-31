@@ -1460,6 +1460,8 @@ class SendTextStatusRequest(TypedDict):
     text: str
     # Recipient JIDs. Required on the Baileys engine (absent/empty -> 400); omit on whatsapp-web.js.
     recipients: NotRequired[list[str]]
+    # Post to this group (<id>@g.us) as a group status instead. Baileys only, without recipients.
+    groupId: NotRequired[str]
     backgroundColor: NotRequired[str]
     font: NotRequired[StatusFont]
 
@@ -1478,6 +1480,8 @@ class SendImageStatusRequest(TypedDict):
     image: StatusMediaInput
     # Recipient JIDs. Required on the Baileys engine (absent/empty -> 400); omit on whatsapp-web.js.
     recipients: NotRequired[list[str]]
+    # Post to this group (<id>@g.us) as a group status instead. Baileys only, without recipients.
+    groupId: NotRequired[str]
     caption: NotRequired[str]
 
 
@@ -1487,6 +1491,8 @@ class SendVideoStatusRequest(TypedDict):
     video: StatusMediaInput
     # Recipient JIDs. Required on the Baileys engine (absent/empty -> 400); omit on whatsapp-web.js.
     recipients: NotRequired[list[str]]
+    # Post to this group (<id>@g.us) as a group status instead. Baileys only, without recipients.
+    groupId: NotRequired[str]
     caption: NotRequired[str]
 
 
@@ -1501,6 +1507,8 @@ class SendVoiceStatusRequest(TypedDict):
     audio: StatusMediaInput
     #: Required on the Baileys engine (absent/empty -> 400); omit on whatsapp-web.js.
     recipients: NotRequired[list[str]]
+    # Post to this group (<id>@g.us) as a group status instead. Baileys only, without recipients.
+    groupId: NotRequired[str]
     #: Background colour as "#RRGGBB", behind the voice-note bubble. Baileys only; wwjs ignores it.
     backgroundColor: NotRequired[str]
 

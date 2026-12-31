@@ -44,7 +44,7 @@ class StatusResource
     }
 
     /**
-     * @param array<string,mixed> $body Body may include a `recipients` key (list<string> of JIDs).
+     * @param array<string,mixed> $body Body may include a `recipients` key (list<string> of JIDs), or on Baileys a `groupId` to post to a group instead.
      *                                   Required on the Baileys engine (absent/empty -> 400 there);
      *                                   refused with a 501 by whatsapp-web.js: omit it there.
      * @return array<string,mixed>
@@ -55,7 +55,7 @@ class StatusResource
     }
 
     /**
-     * @param array<string,mixed> $body Body may include a `recipients` key (list<string> of JIDs).
+     * @param array<string,mixed> $body Body may include a `recipients` key (list<string> of JIDs), or on Baileys a `groupId` to post to a group instead.
      *                                   Required on the Baileys engine (absent/empty -> 400 there);
      *                                   refused with a 501 by whatsapp-web.js: omit it there.
      * @return array<string,mixed>
@@ -66,7 +66,7 @@ class StatusResource
     }
 
     /**
-     * @param array<string,mixed> $body Body may include a `recipients` key (list<string> of JIDs).
+     * @param array<string,mixed> $body Body may include a `recipients` key (list<string> of JIDs), or on Baileys a `groupId` to post to a group instead.
      *                                   Required on the Baileys engine (absent/empty -> 400 there);
      *                                   refused with a 501 by whatsapp-web.js: omit it there.
      * @return array<string,mixed>

@@ -16304,6 +16304,13 @@
                       "628123456789@c.us"
                     ]
                   }
+                },
+                "toGroup": {
+                  "summary": "Baileys: to a group, as a group status",
+                  "value": {
+                    "text": "Out for delivery",
+                    "groupId": "120363000000000000@g.us"
+                  }
                 }
               }
             }
@@ -16311,7 +16318,7 @@
         },
         "responses": {
           "201": {
-            "description": "Text status posted. Baileys posts it to the `recipients` given; whatsapp-web.js posts it to the account's status-privacy audience.",
+            "description": "Text status posted. Baileys posts it to the `recipients` or the group given; whatsapp-web.js posts it to the account's status-privacy audience.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16391,7 +16398,7 @@
             }
           },
           "501": {
-            "description": "On whatsapp-web.js, the request carries `recipients`. That engine cannot limit a status to a list of people and would post it to the whole status-privacy audience of the account, so it posts nothing: leave `recipients` out there. A keyed post frees its `Idempotency-Key`.",
+            "description": "On whatsapp-web.js, the request carries `recipients`. That engine cannot limit a status to a list of people and would post it to the whole status-privacy audience of the account, so it posts nothing: leave `recipients` out there. The same goes for a `groupId`: that engine cannot post to a group. A keyed post frees its `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16467,6 +16474,15 @@
                       "628123456789@c.us"
                     ]
                   }
+                },
+                "toGroup": {
+                  "summary": "Baileys: to a group, as a group status",
+                  "value": {
+                    "image": {
+                      "url": "https://example.com/banner.jpg"
+                    },
+                    "groupId": "120363000000000000@g.us"
+                  }
                 }
               }
             }
@@ -16474,7 +16490,7 @@
         },
         "responses": {
           "201": {
-            "description": "Image status posted. Baileys posts it to the `recipients` given; whatsapp-web.js posts it to the account's status-privacy audience.",
+            "description": "Image status posted. Baileys posts it to the `recipients` or the group given; whatsapp-web.js posts it to the account's status-privacy audience.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16564,7 +16580,7 @@
             }
           },
           "501": {
-            "description": "On whatsapp-web.js, the request carries `recipients`. That engine cannot limit a status to a list of people and would post it to the whole status-privacy audience of the account, so it posts nothing: leave `recipients` out there. A keyed post frees its `Idempotency-Key`.",
+            "description": "On whatsapp-web.js, the request carries `recipients`. That engine cannot limit a status to a list of people and would post it to the whole status-privacy audience of the account, so it posts nothing: leave `recipients` out there. The same goes for a `groupId`: that engine cannot post to a group. A keyed post frees its `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16640,6 +16656,15 @@
                       "628123456789@c.us"
                     ]
                   }
+                },
+                "toGroup": {
+                  "summary": "Baileys: to a group, as a group status",
+                  "value": {
+                    "video": {
+                      "url": "https://example.com/clip.mp4"
+                    },
+                    "groupId": "120363000000000000@g.us"
+                  }
                 }
               }
             }
@@ -16647,7 +16672,7 @@
         },
         "responses": {
           "201": {
-            "description": "Video status posted. Baileys posts it to the `recipients` given; whatsapp-web.js posts it to the account's status-privacy audience.",
+            "description": "Video status posted. Baileys posts it to the `recipients` or the group given; whatsapp-web.js posts it to the account's status-privacy audience.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16737,7 +16762,7 @@
             }
           },
           "501": {
-            "description": "On whatsapp-web.js, the request carries `recipients`. That engine cannot limit a status to a list of people and would post it to the whole status-privacy audience of the account, so it posts nothing: leave `recipients` out there. A keyed post frees its `Idempotency-Key`.",
+            "description": "On whatsapp-web.js, the request carries `recipients`. That engine cannot limit a status to a list of people and would post it to the whole status-privacy audience of the account, so it posts nothing: leave `recipients` out there. The same goes for a `groupId`: that engine cannot post to a group. A keyed post frees its `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16813,6 +16838,15 @@
                       "628123456789@c.us"
                     ]
                   }
+                },
+                "toGroup": {
+                  "summary": "Baileys: to a group, as a group status",
+                  "value": {
+                    "audio": {
+                      "url": "https://example.com/voice.ogg"
+                    },
+                    "groupId": "120363000000000000@g.us"
+                  }
                 }
               }
             }
@@ -16820,7 +16854,7 @@
         },
         "responses": {
           "201": {
-            "description": "Voice status posted. WhatsApp plays a status voice note only as Ogg/Opus and neither engine transcodes, so convert first via POST /media/convert/voice. Baileys posts it to the `recipients` given; whatsapp-web.js posts it to the account's status-privacy audience.",
+            "description": "Voice status posted. WhatsApp plays a status voice note only as Ogg/Opus and neither engine transcodes, so convert first via POST /media/convert/voice. Baileys posts it to the `recipients` or the group given; whatsapp-web.js posts it to the account's status-privacy audience.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16910,7 +16944,7 @@
             }
           },
           "501": {
-            "description": "On whatsapp-web.js, the request carries `recipients`. That engine cannot limit a status to a list of people and would post it to the whole status-privacy audience of the account, so it posts nothing: leave `recipients` out there. A keyed post frees its `Idempotency-Key`.",
+            "description": "On whatsapp-web.js, the request carries `recipients`. That engine cannot limit a status to a list of people and would post it to the whole status-privacy audience of the account, so it posts nothing: leave `recipients` out there. The same goes for a `groupId`: that engine cannot post to a group. A keyed post frees its `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27561,7 +27595,7 @@
             ]
           },
           "recipients": {
-            "description": "Recipient JIDs (0–256). WhatsApp Status is not posted to a group — use @c.us or @lid individuals. Required on the Baileys engine (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy audience and refuses a list with a 501.",
+            "description": "Recipient JIDs (0–256), @c.us or @lid individuals; to post to a group, use `groupId`. Required on the Baileys engine without a `groupId` (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy audience and refuses a list with a 501.",
             "example": [
               "628123456789@c.us"
             ],
@@ -27570,6 +27604,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "groupId": {
+            "type": "string",
+            "description": "Post to this group as a group status, which its members see, instead of to the status of the account. One group per request. Baileys only: whatsapp-web.js refuses it with a 501. It cannot be combined with `recipients` (400).",
+            "example": "120363000000000000@g.us"
           }
         },
         "required": [
@@ -27639,7 +27678,7 @@
             "maxLength": 1024
           },
           "recipients": {
-            "description": "Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy audience and refuses a list with a 501.",
+            "description": "Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine without a `groupId` (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy audience and refuses a list with a 501.",
             "example": [
               "628123456789@c.us"
             ],
@@ -27648,6 +27687,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "groupId": {
+            "type": "string",
+            "description": "Post to this group as a group status, which its members see, instead of to the status of the account. One group per request. Baileys only: whatsapp-web.js refuses it with a 501. It cannot be combined with `recipients` (400).",
+            "example": "120363000000000000@g.us"
           }
         },
         "required": [
@@ -27672,7 +27716,7 @@
             "maxLength": 1024
           },
           "recipients": {
-            "description": "Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy audience and refuses a list with a 501.",
+            "description": "Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine without a `groupId` (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy audience and refuses a list with a 501.",
             "example": [
               "628123456789@c.us"
             ],
@@ -27681,6 +27725,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "groupId": {
+            "type": "string",
+            "description": "Post to this group as a group status, which its members see, instead of to the status of the account. One group per request. Baileys only: whatsapp-web.js refuses it with a 501. It cannot be combined with `recipients` (400).",
+            "example": "120363000000000000@g.us"
           }
         },
         "required": [
@@ -27704,7 +27753,7 @@
             "example": "#25D366"
           },
           "recipients": {
-            "description": "Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy audience and refuses a list with a 501.",
+            "description": "Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine without a `groupId` (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy audience and refuses a list with a 501.",
             "example": [
               "628123456789@c.us"
             ],
@@ -27713,6 +27762,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "groupId": {
+            "type": "string",
+            "description": "Post to this group as a group status, which its members see, instead of to the status of the account. One group per request. Baileys only: whatsapp-web.js refuses it with a 501. It cannot be combined with `recipients` (400).",
+            "example": "120363000000000000@g.us"
           }
         },
         "required": [

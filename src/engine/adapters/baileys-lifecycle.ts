@@ -878,8 +878,9 @@ export class BaileysLifecycle {
           }
           // The store holds no status posted here, and Baileys forgets its own copy when the connection ends. Asked for
           // under another chat, a status stays unknown: it would reach people it was not posted to.
-          const posted = chatKind(key.remoteJid ?? '') === 'status' && this.host.postedStatus?.(key.id)?.message;
-          if (posted) return posted;
+          const posted = this.host.postedStatus?.(key.id);
+          const postedIn = posted?.group ?? 'status@broadcast';
+          if (posted?.message && key.remoteJid === postedIn) return posted.message;
           // Nor does it hold a change sent here, of which Baileys forgets its copy at the first request outside a group.
           // A read that fails is noted, so an RSVP the library cannot decrypt for it is kept instead of lost.
           const stored =

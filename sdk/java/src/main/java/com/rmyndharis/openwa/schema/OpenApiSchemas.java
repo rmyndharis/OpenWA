@@ -786,7 +786,8 @@ public final class OpenApiSchemas {
     public record SendImageStatusDto(
         StatusMediaInput image,
         String caption,
-        List<String> recipients
+        List<String> recipients,
+        String groupId
     ) {}
 
     public record SendLocationDto(
@@ -845,19 +846,22 @@ public final class OpenApiSchemas {
         String text,
         String backgroundColor,
         Long font,
-        List<String> recipients
+        List<String> recipients,
+        String groupId
     ) {}
 
     public record SendVideoStatusDto(
         StatusMediaInput video,
         String caption,
-        List<String> recipients
+        List<String> recipients,
+        String groupId
     ) {}
 
     public record SendVoiceStatusDto(
         StatusMediaInput audio,
         String backgroundColor,
-        List<String> recipients
+        List<String> recipients,
+        String groupId
     ) {}
 
     public record SessionActionResponseDto(

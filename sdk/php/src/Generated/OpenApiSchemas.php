@@ -238,8 +238,8 @@ namespace OpenWA\Generated;
  * @psalm-type SendChatStateDto = array{chatId: string, state: 'typing'|'recording'|'paused'}
  * @phpstan-type SendContactDto array{chatId: string, contactName: string, contactNumber: string, quotedMessageId?: string}
  * @psalm-type SendContactDto = array{chatId: string, contactName: string, contactNumber: string, quotedMessageId?: string}
- * @phpstan-type SendImageStatusDto array{image: StatusMediaInput, caption?: string, recipients?: list<string>}
- * @psalm-type SendImageStatusDto = array{image: StatusMediaInput, caption?: string, recipients?: list<string>}
+ * @phpstan-type SendImageStatusDto array{image: StatusMediaInput, caption?: string, recipients?: list<string>, groupId?: string}
+ * @psalm-type SendImageStatusDto = array{image: StatusMediaInput, caption?: string, recipients?: list<string>, groupId?: string}
  * @phpstan-type SendLocationDto array{chatId: string, latitude: int|float, longitude: int|float, description?: string, address?: string, quotedMessageId?: string}
  * @psalm-type SendLocationDto = array{chatId: string, latitude: int|float, longitude: int|float, description?: string, address?: string, quotedMessageId?: string}
  * @phpstan-type SendMediaMessageDto array{chatId: string, url?: string, base64?: string, mimetype?: string, filename?: string, caption?: string, mentions?: list<string>, quotedMessageId?: string}
@@ -252,12 +252,12 @@ namespace OpenWA\Generated;
  * @psalm-type SendTemplateMessageDto = array{chatId: string, templateId?: string, templateName?: string, vars?: array<string, mixed>, mentions?: list<string>, linkPreview?: bool}
  * @phpstan-type SendTextMessageDto array{chatId: string, text: string, mentions?: list<string>, linkPreview?: bool, customLinkPreview?: CustomLinkPreviewDto, quotedMessageId?: string}
  * @psalm-type SendTextMessageDto = array{chatId: string, text: string, mentions?: list<string>, linkPreview?: bool, customLinkPreview?: CustomLinkPreviewDto, quotedMessageId?: string}
- * @phpstan-type SendTextStatusDto array{text: string, backgroundColor?: string, font?: 0|1|2|6|7|8|9|10, recipients?: list<string>}
- * @psalm-type SendTextStatusDto = array{text: string, backgroundColor?: string, font?: 0|1|2|6|7|8|9|10, recipients?: list<string>}
- * @phpstan-type SendVideoStatusDto array{video: StatusMediaInput, caption?: string, recipients?: list<string>}
- * @psalm-type SendVideoStatusDto = array{video: StatusMediaInput, caption?: string, recipients?: list<string>}
- * @phpstan-type SendVoiceStatusDto array{audio: StatusMediaInput, backgroundColor?: string, recipients?: list<string>}
- * @psalm-type SendVoiceStatusDto = array{audio: StatusMediaInput, backgroundColor?: string, recipients?: list<string>}
+ * @phpstan-type SendTextStatusDto array{text: string, backgroundColor?: string, font?: 0|1|2|6|7|8|9|10, recipients?: list<string>, groupId?: string}
+ * @psalm-type SendTextStatusDto = array{text: string, backgroundColor?: string, font?: 0|1|2|6|7|8|9|10, recipients?: list<string>, groupId?: string}
+ * @phpstan-type SendVideoStatusDto array{video: StatusMediaInput, caption?: string, recipients?: list<string>, groupId?: string}
+ * @psalm-type SendVideoStatusDto = array{video: StatusMediaInput, caption?: string, recipients?: list<string>, groupId?: string}
+ * @phpstan-type SendVoiceStatusDto array{audio: StatusMediaInput, backgroundColor?: string, recipients?: list<string>, groupId?: string}
+ * @psalm-type SendVoiceStatusDto = array{audio: StatusMediaInput, backgroundColor?: string, recipients?: list<string>, groupId?: string}
  * @phpstan-type SessionActionResponseDto array{success: bool}
  * @psalm-type SessionActionResponseDto = array{success: bool}
  * @phpstan-type SessionConfigResponseDto array{autoRejectCalls: bool, maxReconnectAttempts: int|float|null, reconnectBaseDelay: int|float, linkPreview: bool|null, quietHours: QuietHoursSettingDto|false|null, minGapMs: int|null, maxPerHour: int|null}

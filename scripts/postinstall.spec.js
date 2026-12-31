@@ -38,6 +38,7 @@ const EXPECTED_PATCHER_ORDER = [
   'patch-baileys-receipts.js',
   'patch-baileys-channel-changes.js',
   'patch-baileys-ai-mark.js',
+  'patch-baileys-group-status.js',
   'patch-wwebjs-puppeteer.js',
   'patch-wwebjs-login-route.js',
   'patch-wwebjs-chat-removed.js',

@@ -1,3 +1,5 @@
+import { BadRequestException } from '@nestjs/common';
+import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
 import { BaileysStatus, type BaileysStatusHost } from './baileys-status';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
@@ -225,5 +227,57 @@ describe('BaileysStatus media upload deadline', () => {
       expect.anything(),
       expect.not.objectContaining({ mediaUploadTimeoutMs: expect.anything() as unknown }),
     );
+  });
+});
+
+describe('BaileysStatus posts to a group', () => {
+  const GROUP = '120363000000000000@g.us';
+
+  it('as a group status, and takes it down from there', async () => {
+    const message = { groupStatusMessageV2: {} };
+    const sendMessage = jest.fn().mockResolvedValue({ key: { id: 'STATUS-1' }, message });
+    const { status, remembered } = makeStatus(sendMessage);
+
+    await expect(status.postTextStatus('hello', { groupId: GROUP })).resolves.toMatchObject({ statusId: 'STATUS-1' });
+
+    const [to, , options] = sendMessage.mock.calls[0] as [string, unknown, Record<string, unknown>];
+    expect(to).toBe(GROUP);
+    expect(options).toMatchObject({ groupStatus: true });
+    expect(options).not.toHaveProperty('statusJidList');
+    expect(options).not.toHaveProperty('group');
+    expect(options).toMatchObject({ messageId: '3EB0CHANGE' });
+    expect(remembered).toEqual(['STATUS-1']);
+    expect(status.posted('STATUS-1')).toMatchObject({ jids: [], group: GROUP, message });
+
+    await status.deleteStatus('STATUS-1');
+
+    expect(sendMessage).toHaveBeenLastCalledWith(
+      GROUP,
+      { delete: { remoteJid: GROUP, fromMe: true, id: 'STATUS-1', participant: '628999@s.whatsapp.net' } },
+      expect.objectContaining({ groupStatus: true, messageId: '3EB0CHANGE' }),
+    );
+  });
+
+  it('and says so when WhatsApp refuses it, which it does after the send resolved', async () => {
+    const sendMessage = jest.fn().mockResolvedValue({ key: { id: '3EB0CHANGE' }, message: {} });
+    const { status, socket } = makeStatus(sendMessage);
+    socket.waitForMessage.mockResolvedValue({ tag: 'ack', attrs: { class: 'message', error: '479' } });
+
+    await expect(status.postTextStatus('hello', { groupId: GROUP })).rejects.toThrow(EngineRefusedError);
+  });
+
+  it.each([
+    ['with recipients as well', { groupId: GROUP, recipients: ['628111@c.us'] }],
+    ['named by the id of a person', { groupId: '628111@c.us' }],
+    ['named by nothing', { groupId: '' }],
+  ])('but not %s: nothing is sent', async (_label, options) => {
+    const sendMessage = jest.fn();
+    const { status } = makeStatus(sendMessage);
+
+    const error: unknown = await status.postTextStatus('hello', options).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(BadRequestException);
+    expect(provesNothingSent(error)).toBe(true);
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 });

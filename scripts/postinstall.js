@@ -44,13 +44,15 @@
  *      deletion of a channel post, and a post the account made elsewhere, are read as what they are.
  *  14. `node scripts/patch-baileys-ai-mark.js --best-effort` when present, so a live message keeps the
  *      mark WhatsApp puts on what the AI agent of a business wrote.
- *  15. `node scripts/patch-wwebjs-puppeteer.js` when present. Browser teardown must use the
+ *  15. `node scripts/patch-baileys-group-status.js --best-effort` when present, so an image, a video or
+ *      a voice note posted to a group as a status names its media type.
+ *  16. `node scripts/patch-wwebjs-puppeteer.js` when present. Browser teardown must use the
  *      connected getter required by Puppeteer 25; an unknown source shape aborts the install.
- *  16. `node scripts/patch-wwebjs-login-route.js --best-effort` when present, so a session not linked
+ *  17. `node scripts/patch-wwebjs-login-route.js --best-effort` when present, so a session not linked
  *      yet still gets a QR or pairing code on WhatsApp Web's /login/ page, gated the same way.
- *  17. `node scripts/patch-wwebjs-chat-removed.js --best-effort` when present, so a deleted chat is
+ *  18. `node scripts/patch-wwebjs-chat-removed.js --best-effort` when present, so a deleted chat is
  *      reported without whatsapp-web.js creating it again, gated the same way.
- *  18. `node scripts/patch-wwebjs-message-order.js --best-effort` when present, so messages of the same
+ *  19. `node scripts/patch-wwebjs-message-order.js --best-effort` when present, so messages of the same
  *      second keep their order in a chat or channel history, gated the same way.
  *
  * Structured with pure planning + injectable spawn, so the spec (scripts/postinstall.spec.js,
@@ -238,6 +240,15 @@ function planSteps(root, env = process.env, platform = process.platform) {
       name: 'Baileys AI agent mark (scripts/patch-baileys-ai-mark.js --best-effort)',
       command: process.execPath,
       args: [baileysAiMarkPatcher, '--best-effort'],
+      options: { stdio: 'inherit', cwd: root, env: cleanEnv },
+    });
+  }
+  const baileysGroupStatusPatcher = path.join(root, 'scripts', 'patch-baileys-group-status.js');
+  if (fs.existsSync(baileysGroupStatusPatcher)) {
+    steps.push({
+      name: 'Baileys group status media type (scripts/patch-baileys-group-status.js --best-effort)',
+      command: process.execPath,
+      args: [baileysGroupStatusPatcher, '--best-effort'],
       options: { stdio: 'inherit', cwd: root, env: cleanEnv },
     });
   }

@@ -164,11 +164,11 @@ export const STATUS_POST_503 =
   'The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post ' +
   'frees its `Idempotency-Key`).';
 
-/** `EngineNotSupportedError` (501) on a status post that names recipients on whatsapp-web.js. */
+/** `EngineNotSupportedError` (501) on a status post that names recipients or a group on whatsapp-web.js. */
 export const STATUS_RECIPIENTS_501 =
   'On whatsapp-web.js, the request carries `recipients`. That engine cannot limit a status to a list of people and ' +
   'would post it to the whole status-privacy audience of the account, so it posts nothing: leave `recipients` out ' +
-  'there. A keyed post frees its `Idempotency-Key`.';
+  'there. The same goes for a `groupId`: that engine cannot post to a group. A keyed post frees its `Idempotency-Key`.';
 
 /** The name whatsapp-web.js puts into an `ENGINE_PAGE_ERROR` when WhatsApp Web reports that a status post failed. */
 export const STATUS_POST_500 =

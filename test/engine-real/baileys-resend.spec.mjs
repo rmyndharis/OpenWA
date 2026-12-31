@@ -106,6 +106,12 @@ const carried = xml => {
   return message.deviceSentMessage?.message ?? message;
 };
 
+/** The message a stanza carries for a whole group. */
+const carriedByGroup = xml => {
+  const enc = Buffer.from(/<enc [^>]*type='skmsg'[^>]*>\s*([0-9a-f]+)\s*</.exec(xml)[1], 'hex');
+  return lib.proto.Message.decode(enc.subarray(0, -enc.at(-1)));
+};
+
 const alone = (to, participant, edit) => [
   { to, ...(participant && { participant }), ...(edit && { edit }), alone: true },
 ];
@@ -221,6 +227,55 @@ test('every viewer of a status gets it again under the status, with its key, and
   sock.messageRetryManager.clear();
   assert.deepEqual(await answers(retry(STATUS, `${BOB}@lid`, deletionId)), alone(STATUS, `${BOB}@lid`, '7'));
   assert.deepEqual(await answers(retry(STATUS, `${EVE}@lid`, deletionId)), []);
+});
+
+test('a group status goes to its group as one, and again to a member who asks, until it is deleted', async t => {
+  const { adapter, sock, answers, messages, sentBy, messageStore } = await start(t, { roster: [`${ANN}@lid`] });
+  const isGroupStatus = xml => /<meta [^>]*is_group_status='true'/.test(xml);
+
+  const statusId = await sentBy(() => adapter.postTextStatus('our day', { groupId: GROUP }));
+  const [posted] = messages();
+  assert.match(posted, new RegExp(`^<message[^>]* to='${GROUP}'`));
+  assert.ok(isGroupStatus(posted), posted);
+  assert.equal(carriedByGroup(posted).groupStatusMessageV2.message.extendedTextMessage.text, 'our day');
+  sock.ev.flush();
+  assert.equal(messageStore.rows.size, 0);
+
+  assert.deepEqual(await answers(retry(GROUP, `${ANN}@lid`, statusId)), alone(GROUP, `${ANN}@lid`));
+  // The next connection starts without the messages the library kept: the adapter's copy serves the member.
+  sock.messageRetryManager.clear();
+  assert.deepEqual(await answers(retry(GROUP, `${ANN}@lid`, statusId)), alone(GROUP, `${ANN}@lid`));
+  assert.ok(isGroupStatus(messages().at(-1)), messages().at(-1));
+  assert.deepEqual(await answers(retry(GROUP, `${EVE}@lid`, statusId)), []);
+  // It is no status of the account, and no message of another group.
+  assert.deepEqual(await answers(retry(STATUS, `${ANN}@lid`, statusId)), []);
+  assert.deepEqual(await answers(retry('120363000000000002@g.us', `${ANN}@lid`, statusId)), []);
+
+  await sentBy(() => adapter.deleteStatus(statusId));
+  const deletion = messages().at(-1);
+  assert.match(deletion, new RegExp(`^<message[^>]* to='${GROUP}'`));
+  assert.match(deletion, /^<message[^>]* edit='7'/);
+  assert.ok(isGroupStatus(deletion), deletion);
+  assert.deepEqual(await answers(retry(GROUP, `${ANN}@lid`, statusId)), []);
+});
+
+test('a group status with media names its type, as media sent to the group does, and again to a member who asks', async t => {
+  const { adapter, sock, answers, messages, sentBy } = await start(t, { roster: [`${ANN}@lid`] });
+  sock.waUploadToServer = async () => ({ mediaUrl: 'https://mmg.whatsapp.net/v/x', directPath: '/v/x' });
+  const types = xml => [...xml.matchAll(/<enc [^>]*>/g)].map(([enc]) => /mediatype='([^']*)'/.exec(enc)?.[1]);
+
+  const data = Buffer.from('OggS');
+  const statusId = await sentBy(() => adapter.postVoiceStatus({ data, mimetype: 'audio/ogg' }, { groupId: GROUP }));
+  const video = { data: Buffer.from('not a real video'), mimetype: 'video/mp4' };
+  await sentBy(() => adapter.postVideoStatus(video, { groupId: GROUP }));
+
+  const [voice, clip] = messages();
+  for (const xml of [voice, clip]) assert.match(xml, /^<message[^>]* type='media'/);
+  assert.deepEqual([...new Set(types(voice))], ['ptt']);
+  assert.deepEqual([...new Set(types(clip))], ['video']);
+
+  assert.deepEqual(await answers(retry(GROUP, `${ANN}@lid`, statusId)), alone(GROUP, `${ANN}@lid`));
+  assert.deepEqual(types(messages().at(-1)), ['ptt']);
 });
 
 test('a reaction to a status goes out again to whoever posted it, and to nobody else', async t => {

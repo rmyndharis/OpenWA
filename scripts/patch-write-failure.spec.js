@@ -269,16 +269,17 @@ test('patch-baileys-sync-actions.js patches both files when the file system refu
   patchedWithoutChmod(tree, result, before, [CHAT_UTILS]);
 });
 
-// These span two files too, but the edits of the first do no harm without the second.
+// Most of these span two files too, but the edits of the first do no harm without the second.
 const editsOf = m => m.FILES.map(([relative, edits]) => [relative, edits.map(([, find]) => find).join('\n')]);
 for (const [name, library, filesOf] of [
   ['patch-baileys-own-catalog.js', '@whiskeysockets/baileys', editsOf],
   ['patch-baileys-receipts.js', '@whiskeysockets/baileys', editsOf],
   ['patch-baileys-ai-mark.js', '@whiskeysockets/baileys', editsOf],
+  ['patch-baileys-group-status.js', '@whiskeysockets/baileys', editsOf],
   ['patch-wwebjs-message-order.js', 'whatsapp-web.js', m => m.FILES.map(relative => [relative, m.ANCHOR])],
 ]) {
   const patcher = require(`./${name}`);
-  const twoFiles = () =>
+  const files = () =>
     fixture(
       name,
       Object.fromEntries(
@@ -288,9 +289,9 @@ for (const [name, library, filesOf] of [
   const applied = tree => patcher.isApplied(path.join(tree.root, 'node_modules', library));
 
   for (const [label, op, code] of FAULTS) {
-    for (const index of [0, 1]) {
+    for (const index of filesOf(patcher).keys()) {
       test(`${name} skips on ${label} for file ${index + 1} and the next run finishes`, () => {
-        const tree = twoFiles();
+        const tree = files();
         const file = Object.values(tree.targets)[index];
         const before = fs.readFileSync(file, 'utf8');
         const result = patch(tree, { fault: { op, code, file } });
@@ -305,8 +306,8 @@ for (const [name, library, filesOf] of [
     }
   }
 
-  test(`${name} patches both files when the file system refuses chmod`, () => {
-    const tree = twoFiles();
+  test(`${name} patches every file when the file system refuses chmod`, () => {
+    const tree = files();
     const before = Object.fromEntries(
       Object.entries(tree.targets).map(([key, file]) => [key, fs.readFileSync(file, 'utf8')]),
     );
