@@ -50,6 +50,11 @@ if (process.env.OPENWA_RENDER_PG_TEST !== '1') {
     const second = await usePostgresAuthState(id, lib);
     assert.equal(second.state.creds.registered, true);
     assert.deepEqual((await second.state.keys.get('session', ['peer'])).peer, { fixture: 'test-plaintext' });
+    // The generic key map must decode the app-state protobuf object without treating every category as that type.
+    await second.state.keys.set({ 'app-state-sync-key': { state: { fixture: 'state-key' } } });
+    assert.deepEqual((await second.state.keys.get('app-state-sync-key', ['state'])).state, { fixture: 'state-key' });
+    await second.state.keys.set({ 'app-state-sync-key': { invalid: 'not-a-protobuf-object' } });
+    await assert.rejects(second.state.keys.get('app-state-sync-key', ['invalid']), /Invalid persisted app-state-sync-key/);
     await assert.rejects(first.saveCreds(), /retired/);
     await pool.query(`UPDATE "${schema}".sessions SET "nodeId"=$1 WHERE id=$2`, ['other-owner', id]);
     await assert.rejects(second.saveCreds(), /lease/);

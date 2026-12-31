@@ -182,11 +182,18 @@ export async function usePostgresAuthState(
               );
               for (const keyId of ids) result[keyId] = null as unknown as SignalDataTypeMap[T];
               for (const row of rows.rows) {
-                let value = JSON.parse(openAuthValue(key, context(id, category, row.key_id), row.payload), lib.BufferJSON.reviver) as SignalDataTypeMap[T];
-                if (category === 'app-state-sync-key' && value) {
-                  value = lib.proto.Message.AppStateSyncKeyData.fromObject(value) as SignalDataTypeMap[T];
+                // Decode to unknown first: checking category does not narrow the generic T.
+                let value: unknown = JSON.parse(
+                  openAuthValue(key, context(id, category, row.key_id), row.payload),
+                  lib.BufferJSON.reviver,
+                );
+                if (category === 'app-state-sync-key' && value != null) {
+                  if (typeof value !== 'object' || Array.isArray(value)) {
+                    throw new Error('Invalid persisted app-state-sync-key');
+                  }
+                  value = lib.proto.Message.AppStateSyncKeyData.fromObject(value as Record<string, unknown>);
                 }
-                result[row.key_id] = value;
+                result[row.key_id] = value as SignalDataTypeMap[T];
               }
               return result;
             });
