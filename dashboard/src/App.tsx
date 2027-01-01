@@ -38,7 +38,7 @@ const NumberChecker = lazy(() => import('./pages/NumberChecker').then(m => ({ de
 const Infrastructure = lazy(() => import('./pages/Infrastructure').then(m => ({ default: m.Infrastructure })));
 const Plugins = lazy(() => import('./pages/Plugins'));
 const AutoReplyPage = lazy(() => import('./pages/AutoReply').then(m => ({ default: m.AutoReplyPage })));
-
+const Leads = lazy(() => import('./pages/Leads').then(m => ({ default: m.Leads })));
 // 'always': the gateway is often on this machine or on the local network, which a browser that calls itself offline still
 // reaches. By default a request made then is neither sent nor refused: a form spins, and its change goes out unseen once
 // the browser is online again. A list is read again at that moment, which 'always' leaves out unless it is asked for.
@@ -272,37 +272,28 @@ function AppContent() {
   );
 
   return (
-    <ToastProvider key={apiKeyId ?? 'session'}>
-      {/* Above the routes, so a bulk Number Checker run survives leaving its page; a logout unmounts it. */}
-      <NumberCheckProvider>
-        <BrowserRouter>
-          <Suspense fallback={loadingFallback}>
-            <Routes>
-              <Route path="/" element={<Layout onLogout={handleLogout} userRole={role} />}>
-                <Route index element={canAccessPage('/') ? <Dashboard /> : refusedPageFallback} />
-                {canAccessPage('/sessions') && <Route path="sessions" element={<Sessions />} />}
-                {canAccessPage('/chats') && <Route path="chats" element={<Chats />} />}
-                {canAccessPage('/autoreply') && <Route path="autoreply" element={<AutoReplyPage />} />}
-                {canAccessPage('/number-checker') && <Route path="number-checker" element={<NumberChecker />} />}
-                {canAccessPage('/webhooks') && <Route path="webhooks" element={<Webhooks />} />}
-                {canAccessPage('/templates') && <Route path="templates" element={<Templates />} />}
-                {role === 'admin' && !scoped && canAccessPage('/api-keys') && (
-                  <Route path="api-keys" element={<ApiKeys />} />
-                )}
-                {role === 'admin' && canAccessPage('/logs') && <Route path="logs" element={<Logs />} />}
-                {canAccessPage('/message-tester') && <Route path="message-tester" element={<MessageTester />} />}
-                {role === 'admin' && !scoped && canAccessPage('/infrastructure') && (
-                  <Route path="infrastructure" element={<Infrastructure />} />
-                )}
-                {role === 'admin' && !scoped && canAccessPage('/plugins') && (
-                  <Route path="plugins" element={<Plugins />} />
-                )}
-                <Route path="*" element={refusedPageFallback} />
-              </Route>
-            </Routes>
-          </Suspense>
-        </BrowserRouter>
-      </NumberCheckProvider>
+    <ToastProvider>
+      <BrowserRouter>
+        <Suspense fallback={loadingFallback}>
+        <Routes>
+          <Route path="/" element={<Layout onLogout={handleLogout} userRole={role} />}>
+            <Route index element={<Dashboard />} />
+            <Route path="sessions" element={<Sessions />} />
+            <Route path="chats" element={<Chats />} />
+            <Route path="webhooks" element={<Webhooks />} />
+            <Route path="templates" element={<Templates />} />
+            {canAccessPage('/autoreply') && <Route path="autoreply" element={<AutoReplyPage />} />}
+            {role === 'admin' && <Route path="api-keys" element={<ApiKeys />} />}
+            <Route path="logs" element={<Logs />} />
+            <Route path="leads" element={<Leads />} />
+            <Route path="message-tester" element={<MessageTester />} />
+            <Route path="infrastructure" element={<Infrastructure />} />
+            {role === 'admin' && <Route path="plugins" element={<Plugins />} />}
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Route>
+        </Routes>
+        </Suspense>
+      </BrowserRouter>
     </ToastProvider>
   );
 }

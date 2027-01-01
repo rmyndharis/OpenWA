@@ -69,10 +69,91 @@ import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { readGroupMetadata } from './baileys-group-metadata-cache';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
 
-// The implementation moved with connectInner to BaileysLifecycle; it remains part of this module's
-// public surface (imported from './baileys.adapter' by the spec).
-export { createProxyAgent } from './baileys-lifecycle';
+/** Linked-device identity shown in WhatsApp (Settings → Linked Devices). */
+const BAILEYS_BROWSER: [string, string, string] = ['OpenWA', 'Chrome', '120.0.0'];
 
+/**
+ * Optional `baileys-antiban` helpers for connection-level hardening.
+ *
+ * Loaded through a guarded `require` (the package is `"type": "module"` but ships a CommonJS build
+ * under its `require` condition) so a missing or broken install silently falls back to the plain
+ * Baileys behaviour instead of preventing sessions from connecting at all.
+ */
+type AntibanConnectHelpers = Pick<
+  typeof import('baileys-antiban'),
+  'getStealthSocketConfig' | 'classifyDisconnect' | 'HealthMonitor'
+>;
+let cachedAntibanHelpers: AntibanConnectHelpers | null | undefined;
+function loadAntibanConnectHelpers(): AntibanConnectHelpers | null {
+  if (cachedAntibanHelpers !== undefined) return cachedAntibanHelpers;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    cachedAntibanHelpers = require('baileys-antiban') as AntibanConnectHelpers;
+  } catch {
+    cachedAntibanHelpers = null;
+  }
+  return cachedAntibanHelpers;
+}
+
+function antibanFlag(name: string, fallback: boolean): boolean {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  return raw !== 'false' && raw !== '0';
+}
+
+/** Fully silent logger so Baileys does not spam stdout; diagnostics flow via connection.update. */
+function createSilentLogger(): BaileysLogger {
+  const noop = (): void => {};
+  const logger: BaileysLogger = {
+    level: 'silent',
+    child: () => logger,
+    trace: noop,
+    debug: noop,
+    info: noop,
+    warn: noop,
+    error: noop,
+  };
+  return logger;
+}
+
+const BAILEYS_LOG_LEVELS = ['trace', 'debug', 'info', 'warn', 'error'];
+
+/**
+ * Baileys logger, silent by default. Set `BAILEYS_LOG_LEVEL` (trace|debug|info|warn|error) to surface
+ * Baileys' own diagnostics - the history/app-state sync decision flow ("awaiting notification", "App
+ * state sync complete", MAC errors) at debug/info, and the raw decoded WA wire frames at trace. Emits
+ * JSON lines to stdout (context "baileys-wire") independent of the app log level, so a run can be
+ * captured with `BAILEYS_LOG_LEVEL=trace node dist/main > baileys-wire.log`.
+ */
+function createBaileysLogger(): BaileysLogger {
+  const configured = (process.env.BAILEYS_LOG_LEVEL ?? 'silent').toLowerCase();
+  if (!BAILEYS_LOG_LEVELS.includes(configured)) {
+    return createSilentLogger();
+  }
+  const threshold = BAILEYS_LOG_LEVELS.indexOf(configured);
+  const write =
+    (lvl: string) =>
+    (obj: unknown, msg?: string): void => {
+      if (BAILEYS_LOG_LEVELS.indexOf(lvl) < threshold) {
+        return;
+      }
+      const rec =
+        typeof obj === 'string' ? { msg: obj } : { ...(obj as Record<string, unknown>), ...(msg ? { msg } : {}) };
+      process.stdout.write(
+        JSON.stringify({ ts: new Date().toISOString(), level: lvl, context: 'baileys-wire', ...rec }) + '\n',
+      );
+    };
+  const logger: BaileysLogger = {
+    level: configured,
+    child: () => logger,
+    trace: write('trace'),
+    debug: write('debug'),
+    info: write('info'),
+    warn: write('warn'),
+    error: write('error'),
+  };
+  return logger;
+}`n
 export class BaileysAdapter implements IWhatsAppEngine {
   readonly contactPhoneLookupPersistence = 'seed' as const;
 
@@ -99,14 +180,26 @@ export class BaileysAdapter implements IWhatsAppEngine {
   private readonly events: BaileysEvents;
   private readonly lifecycle: BaileysLifecycle;
   private callbacks: EngineEventCallbacks = {};
-  // How many times the account was unlinked and its stored state cleared (see onStoredAccountCleared).
-  private accountClears = 0;
-  /** Connection-lifecycle state is owned by the lifecycle delegate; these accessors alias it by
-   *  reference so delegate host closures (and an unmodified spec poking `adapter.sock` via a cast)
-   *  keep working byte-identically — the liveCalls precedent below. */
-  private get sock(): WASocket | null {
-    return this.lifecycle.sock;
-  }
+  private intentionalClose = false;
+  private connecting = false;
+  private reconnectAttempts = 0;
+  private reconnectTimer?: ReturnType<typeof setTimeout>;
+  /**
+   * Pending post-connect presence ramp. Cleared on every close so the delayed `sendPresenceUpdate`
+   * never fires against a dead socket.
+   */
+  private presenceRampTimer?: ReturnType<typeof setTimeout>;
+  /**
+   * Connection ban-risk tracker. Disconnect frequency is the earliest externally-visible ban
+   * warning sign, so it is scored here and surfaced through `getConnectionHealth()` for the
+   * sending-risk status endpoint.
+   */
+  private healthMonitor?: InstanceType<AntibanConnectHelpers['HealthMonitor']> | null;
+  /** Lazily loaded @whiskeysockets/baileys module (ESM-only; loaded on first connect, not at boot). */
+  private lib?: typeof BaileysLib;
+
+  private async loadLib(): Promise<typeof BaileysLib> {
+    return (this.lib ??= await import('@whiskeysockets/baileys'));`n  }
   private set sock(value: WASocket | null) {
     this.lifecycle.sock = value;
   }
@@ -423,21 +516,431 @@ export class BaileysAdapter implements IWhatsAppEngine {
 
   async initialize(callbacks: EngineEventCallbacks): Promise<void> {
     this.callbacks = callbacks;
-    await blockSvgDecoding();
-    return this.lifecycle.initialize();
+    this.intentionalClose = false;
+    try {
+      await this.connect();
+    } catch (err) {
+      this.setStatus(EngineStatus.FAILED);
+      this.callbacks.onError?.(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+  }
+
+  private async connect(): Promise<void> {
+    // I4: in-flight guard — skip if a connect() is already in progress.
+    if (this.connecting) {
+      return;
+    }
+    this.connecting = true;
+    try {
+      await this.connectInner();
+    } finally {
+      this.connecting = false;
+    }
+  }
+
+  private async connectInner(): Promise<void> {
+    this.setStatus(EngineStatus.INITIALIZING);
+    const b = await this.loadLib();
+    const { state, saveCreds } = await b.useMultiFileAuthState(this.authPath);
+    const { version } = await b.fetchLatestBaileysVersion();
+
+    // C2: resurrect-after-stop guard — if disconnect/logout/destroy ran during the awaits above,
+    // bail now so we don't create a live socket for a session that was intentionally stopped.
+    if (this.intentionalClose) {
+      return;
+    }
+
+    // An internal reconnect (transient drop) overwrites this.sock WITHOUT going through
+    // disconnect/logout/destroy, so the previous socket's WebSocket and the 9 ev listeners we
+    // register below would leak on every reconnect. Tear the prior socket down first. Detach OUR
+    // connection.update listener BEFORE end(): Baileys' own end() synchronously emits a synthetic
+    // connection.update {connection:'close'}, which — if still wired — would re-enter
+    // handleConnectionUpdate and schedule a spurious second reconnect.
+    const previous = this.sock;
+    if (previous) {
+      try {
+        previous.ev.removeAllListeners('connection.update');
+        previous.ev.removeAllListeners('creds.update');
+        previous.ev.removeAllListeners('messages.upsert');
+        previous.ev.removeAllListeners('messages.update');
+        previous.ev.removeAllListeners('contacts.upsert');
+        previous.ev.removeAllListeners('contacts.update');
+        previous.ev.removeAllListeners('chats.upsert');
+        previous.ev.removeAllListeners('chats.update');
+        previous.ev.removeAllListeners('messaging-history.set');
+        previous.end(undefined);
+      } catch {
+        // end() may already have run from Baileys' own close handler — a safe no-op.
+      }
+    }
+
+    // Connection-level anti-ban hardening (opt-out via ANTIBAN_STEALTH_CONNECT=false).
+    //
+    // `markOnlineOnConnect: false` is the meaningful part: a client that snaps to "online" the
+    // instant it links and immediately starts sending is a classic automation signal. Staying
+    // unavailable on connect and ramping presence later (see below) mirrors how a real phone
+    // behaves. The browser tuple is randomised per session from the library's pool so multiple
+    // OpenWA deployments do not all advertise the identical fingerprint — which would let
+    // WhatsApp cluster them trivially.
+    //
+    // The identity stays partly deliberate: an operator who sets BAILEYS_BROWSER_NAME pins that name
+    // as the "Linked Devices" label (a recognisable device name is itself a trust signal) while the
+    // browser/version slots are still randomised, so pinning a label does not re-create a shared
+    // fingerprint across deployments.
+    const stealthEnabled = antibanFlag('ANTIBAN_STEALTH_CONNECT', true);
+    const helpers = stealthEnabled ? loadAntibanConnectHelpers() : null;
+    const deviceLabel = process.env.BAILEYS_BROWSER_NAME?.trim();
+    let stealthConfig: { markOnlineOnConnect: boolean; browser: [string, string, string] } | null = null;
+    if (helpers?.getStealthSocketConfig) {
+      try {
+        stealthConfig = helpers.getStealthSocketConfig(deviceLabel ? { os: deviceLabel } : undefined) as {
+          markOnlineOnConnect: boolean;
+          browser: [string, string, string];
+        };
+      } catch {
+        stealthConfig = null;
+      }
+    }
+    // With stealth off (or the package missing), honour the label against the built-in default tuple.
+    const fallbackBrowser: [string, string, string] = deviceLabel
+      ? [deviceLabel, BAILEYS_BROWSER[1], BAILEYS_BROWSER[2]]
+      : BAILEYS_BROWSER;
+
+    const sock = b.default({
+      auth: state,
+      version,
+      browser: stealthConfig?.browser ?? fallbackBrowser,
+      ...(stealthConfig ? { markOnlineOnConnect: stealthConfig.markOnlineOnConnect } : {}),
+      printQRInTerminal: false,
+      // Enable the initial sync. Baileys defaults `shouldSyncHistoryMessage` to `() => !!syncFullHistory`,
+      // so leaving both unset disables ALL history + app-state sync - no contacts, chats, recent history,
+      // or lid->phone mappings ever arrive (the address-book app-state sync only runs once history sync is
+      // enabled; see WhiskeySockets/Baileys Socket/index.js + Socket/chats.js). Returning true enables it
+      // while keeping the full-archive download opt-in: with syncFullHistory false WhatsApp sends the
+      // RECENT window + the full contact/app-state snapshot, not the entire message history.
+      shouldSyncHistoryMessage: () => true,
+      syncFullHistory: process.env.BAILEYS_SYNC_FULL_HISTORY === 'true',
+      // BaileysLogger matches ILogger exactly; cast needed because the module resolves
+      // the type through a deep import path that TypeScript does not auto-unify here.
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
+      logger: createBaileysLogger() as unknown as ILogger,
+    });
+    this.sock = sock;
+
+    sock.ev.on('creds.update', () => void saveCreds());
+    sock.ev.on('connection.update', update => this.handleConnectionUpdate(update));
+    sock.ev.on('messages.upsert', event => this.handleMessagesUpsert(event));
+    sock.ev.on('messages.update', updates => this.handleMessagesUpdate(updates));
+    sock.ev.on('contacts.upsert', contacts => {
+      this.logContactEvent('contacts.upsert', contacts);
+      this.sessionStore.upsertContacts(contacts);
+    });
+    sock.ev.on('contacts.update', updates => {
+      this.logContactEvent('contacts.update', updates);
+      this.sessionStore.upsertContacts(updates);
+    });
+    sock.ev.on('chats.upsert', chats => {
+      this.logger.debug('Baileys chats event', { action: 'baileys_chats', event: 'upsert', count: chats?.length ?? 0 });
+      this.sessionStore.upsertChats(chats);
+    });
+    sock.ev.on('chats.update', updates => {
+      this.logger.debug('Baileys chats event', {
+        action: 'baileys_chats',
+        event: 'update',
+        count: updates?.length ?? 0,
+      });
+      this.sessionStore.upsertChats(updates);
+    });
+    sock.ev.on('messaging-history.set', history => {
+      this.sessionStore.upsertContacts(history.contacts);
+      this.sessionStore.upsertChats(history.chats);
+      // lidPnMappings is not in the installed @whiskeysockets/baileys@6.7.23 type definition but
+      // is present at runtime in later protocol versions; cast to access it safely.
+      const h = history as unknown as { lidPnMappings?: { lid: string; pn: string }[]; syncType?: unknown };
+      const lidPnMappings = h.lidPnMappings;
+      this.sessionStore.addLidMappings(lidPnMappings ?? []);
+      this.captureHistoryMessages(history.messages ?? []);
+      this.logger.debug('History sync received', {
+        action: 'baileys_history_set',
+        sessionId: this.config.sessionId,
+        syncType: h.syncType,
+        isLatest: history.isLatest,
+        progress: history.progress,
+        chats: history.chats?.length ?? 0,
+        messages: history.messages?.length ?? 0,
+        contacts: history.contacts?.length ?? 0,
+        namedContacts: history.contacts?.filter(c => c.name || c.notify).length ?? 0,
+        lidContacts: history.contacts?.filter(c => c.lid).length ?? 0,
+        lidPnMappings: lidPnMappings?.length ?? 0,
+      });
+    });
+    // WhatsApp pushes this when a lid contact shares its phone number - a direct lid->phone pair.
+    sock.ev.on('chats.phoneNumberShare', ({ lid, jid }) => this.sessionStore.addLidMappings([{ lid, pn: jid }]));
+  }
+
+  private handleConnectionUpdate(update: {
+    connection?: string;
+    qr?: string;
+    lastDisconnect?: { error?: unknown };
+  }): void {
+    const { connection, qr, lastDisconnect } = update;
+
+    if (qr) {
+      // Baileys hands us the raw QR ref string; render it to a PNG data URL so the stored
+      // value matches the whatsapp-web.js engine's contract (the dashboard does <img src={qrCode}>).
+      void this.handleQrCode(qr);
+    }
+
+    if (connection === 'connecting') {
+      this.setStatus(EngineStatus.INITIALIZING);
+    }
+
+    if (connection === 'open') {
+      this.qrCode = null;
+      this.phoneNumber = this.extractPhone(this.sock?.user?.id);
+      this.pushName = this.sock?.user?.name ?? null;
+      // I4: reset the reconnect counter on a successful connection.
+      this.reconnectAttempts = 0;
+      this.recordConnectionHealth('reconnect');
+      this.setStatus(EngineStatus.READY);
+      this.callbacks.onReady?.(this.phoneNumber ?? '', this.pushName ?? '');
+      // Anti-ban presence ramp: instead of broadcasting "available" the instant we link (an
+      // automation tell), wait a randomised 30-90s then go online, the way a real device does after
+      // its owner picks up the phone. Best-effort and abortable — a close during the wait cancels it.
+      this.startPresenceRamp();
+      // Backfill names the initial sync skipped (see hydrateNames).
+      void this.hydrateNames();
+    }
+
+    if (connection === 'close') {
+      const statusCode = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output
+        ?.statusCode;
+      // Cancel any pending presence ramp — the socket is gone, so its delayed sendPresenceUpdate
+      // would throw against a dead connection.
+      this.abortPresenceRamp();
+      // Feed the health monitor. An intentional close is not a ban signal, so it is excluded.
+      if (!this.intentionalClose) this.recordConnectionHealth('disconnect', statusCode ?? 'unknown');
+
+      if (this.intentionalClose) {
+        this.setStatus(EngineStatus.DISCONNECTED);
+        return;
+      }
+
+      if (statusCode === this.lib?.DisconnectReason.loggedOut) {
+        // Credentials invalidated — terminal. Re-linking requires a fresh QR/pairing, so the now-dead
+        // multi-file auth dir MUST be wiped: otherwise the next connect() reloads the stale creds and
+        // Baileys silently retries them instead of emitting a new QR, leaving the session stuck (no QR).
+        this.setStatus(EngineStatus.DISCONNECTED);
+        this.sock = null;
+        void this.clearAuthState();
+        this.callbacks.onDisconnected?.('logged out');
+        return;
+      }
+
+      // Recoverable (e.g. restartRequired right after pairing, transient drop) — reconnect with backoff.
+      // Do NOT fire onDisconnected here; this is a transient drop, not a terminal disconnect.
+      // connect() calls setStatus(INITIALIZING) which fires onStateChanged — that is the correct signal.
+      //
+      // NOTE: `classifyDisconnect()` from baileys-antiban is logged for diagnostics ONLY and must not
+      // drive the reconnect decision. Its table disagrees with this Baileys version on codes we depend
+      // on: it reports 515 (restartRequired — fired immediately after pairing) and 428
+      // (connectionClosed) as fatal/do-not-reconnect, which would leave sessions permanently stuck
+      // after a QR scan, and it recommends reconnecting to 403 (forbidden), which is usually a ban.
+      // The branch above is the authority on what is terminal.
+      this.logger.log('Baileys connection dropped; reconnecting', {
+        statusCode,
+        diagnosis: this.describeDisconnect(statusCode),
+        banRisk: this.getConnectionHealth()?.risk,
+      });
+
+      // I4: capped exponential backoff with in-flight timer guard.
+      if (this.reconnectAttempts >= BaileysAdapter.MAX_RECONNECT_ATTEMPTS) {
+        this.setStatus(EngineStatus.FAILED);
+        this.callbacks.onError?.(`reconnect attempts exhausted (${this.reconnectAttempts})`);
+        return;
+      }
+      this.reconnectAttempts += 1;
+      const delay = Math.min(30_000, 1_000 * 2 ** (this.reconnectAttempts - 1));
+      // Guard: if a timer is already pending, don't stack another one.
+      if (this.reconnectTimer) {
+        return;
+      }
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = undefined;
+        if (this.intentionalClose) {
+          return; // stopped while waiting — abort
+        }
+        void this.connect().catch(err => {
+          this.setStatus(EngineStatus.FAILED);
+          this.callbacks.onError?.(err instanceof Error ? err.message : String(err));
+        });
+      }, delay);
+    }
+  }
+
+  /**
+   * Anti-ban presence ramp. A real WhatsApp Web client goes `available` when its owner actually looks
+   * at it, not the millisecond the socket links; snapping online and immediately sending is a cheap
+   * automation tell. So we connect with `markOnlineOnConnect: false` (see the stealth config in
+   * `connect()`) and only announce presence after a randomised 30-90s.
+   *
+   * The wait is timed here rather than via the package's `rampPresenceAfterConnect()` on purpose: that
+   * helper's `setTimeout` is not `unref()`d, so a ramp still pending at shutdown holds the event loop
+   * open for up to 90 seconds (and force-exits jest workers). An unref'd timer gives the identical
+   * behaviour on a live connection while letting the process exit immediately.
+   *
+   * Fully best-effort: the socket is usable throughout, and any failure here is logged and dropped.
+   */
+  private startPresenceRamp(): void {
+    if (!antibanFlag('ANTIBAN_STEALTH_CONNECT', true)) return;
+    const sock = this.sock;
+    if (!sock) return;
+    // Supersede any ramp still pending from a previous connection on this adapter.
+    this.abortPresenceRamp();
+    const delayMs = 30_000 + Math.floor(Math.random() * 60_001);
+    const timer = setTimeout(() => {
+      if (this.presenceRampTimer === timer) this.presenceRampTimer = undefined;
+      // Re-check: the socket may have been replaced or torn down while the ramp was pending.
+      if (this.intentionalClose || this.sock !== sock) return;
+      void Promise.resolve(sock.sendPresenceUpdate('available')).catch((err: unknown) => {
+        this.logger.warn('Presence ramp failed', { error: err instanceof Error ? err.message : String(err) });
+      });
+    }, delayMs);
+    // Never let a pending ramp be the reason the process cannot exit.
+    timer.unref?.();
+    this.presenceRampTimer = timer;
+  }
+
+  /** Cancel a pending presence ramp so its delayed `sendPresenceUpdate` never hits a dead socket. */
+  private abortPresenceRamp(): void {
+    if (this.presenceRampTimer) {
+      clearTimeout(this.presenceRampTimer);
+      this.presenceRampTimer = undefined;
+    }
+  }
+
+  /**
+   * Feed connection lifecycle into the anti-ban health monitor. Repeated drops, 403s and 401s are the
+   * earliest observable ban warning signs, so scoring them lets the sending layer back off before
+   * WhatsApp acts. Advisory only — nothing here changes reconnect behaviour.
+   */
+  private recordConnectionHealth(event: 'disconnect' | 'reconnect', reason?: string | number): void {
+    try {
+      if (this.healthMonitor === undefined) {
+        const HealthMonitor = loadAntibanConnectHelpers()?.HealthMonitor;
+        this.healthMonitor = HealthMonitor ? new HealthMonitor() : null;
+      }
+      if (!this.healthMonitor) return;
+      if (event === 'reconnect') this.healthMonitor.recordReconnect();
+      else this.healthMonitor.recordDisconnect(reason ?? 'unknown');
+    } catch (err) {
+      this.logger.warn('Health monitor update failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  /**
+   * Current ban-risk assessment for this socket, or `null` when the optional package is absent.
+   * Surfaced through the engine so the risk status endpoint can report connection health alongside
+   * the durable sending counters.
+   */
+  getConnectionHealth(): { risk: string; score: number; reasons: string[]; recommendation: string } | null {
+    try {
+      return this.healthMonitor?.getStatus() ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Human-readable disconnect diagnosis for logs. Uses the optional package's classifier for its
+   * message text only — see the caller for why its `shouldReconnect` verdict is not trusted.
+   */
+  private describeDisconnect(statusCode?: number): string | undefined {
+    if (typeof statusCode !== 'number') return undefined;
+    try {
+      const classify = loadAntibanConnectHelpers()?.classifyDisconnect;
+      const result = classify?.(statusCode);
+      return result ? `${result.category}: ${result.message}` : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Render the raw Baileys QR ref to a PNG data URL, then publish it (mirrors the whatsapp-web.js engine). */
+  private async handleQrCode(qr: string): Promise<void> {
+    try {
+      this.qrCode = await qrcode.toDataURL(qr);
+      this.setStatus(EngineStatus.QR_READY);
+      this.callbacks.onQRCode?.(this.qrCode);
+    } catch (error) {
+      this.logger.error('Error generating QR code', String(error));
+    }
   }
 
   disconnect(): Promise<void> {
-    return this.lifecycle.disconnect();
+    this.intentionalClose = true;
+    this.abortPresenceRamp();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+    this.sock?.end(undefined);
+    this.sock = null;
+    this.setStatus(EngineStatus.DISCONNECTED);
+    return Promise.resolve();
   }
 
-  async logout(options?: { refusedLink?: boolean }): Promise<void> {
-    return this.lifecycle.logout(options);
+  async logout(): Promise<void> {
+    this.intentionalClose = true;
+    this.abortPresenceRamp();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+    try {
+      await this.sock?.logout();
+    } catch (err) {
+      this.logger.warn('Baileys logout failed; ending socket', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      this.sock?.end(undefined);
+    }
+    this.sock = null;
+    this.setStatus(EngineStatus.DISCONNECTED);
+    await this.config.messageStore?.clearSession(this.config.sessionId).catch(() => undefined);
+    // Wipe the multi-file auth dir so a fresh link starts clean — stale creds would otherwise be
+    // reloaded on the next connect() and block re-linking (Baileys retries them, no QR emitted).
+    await this.clearAuthState();
+  }
+
+  /**
+   * Delete this session's on-disk multi-file auth state (`authDir/sessionId`). Required after a terminal
+   * logout: Baileys would otherwise reload the now-invalid creds on the next connect() and retry them
+   * instead of emitting a fresh QR, leaving re-linking stuck. `force` makes a missing dir a no-op.
+   */
+  private async clearAuthState(): Promise<void> {
+    try {
+      await fs.promises.rm(this.authPath, { recursive: true, force: true });
+      this.logger.log('Cleared Baileys auth state', { authPath: this.authPath });
+    } catch (err) {
+      this.logger.warn('Failed to clear Baileys auth state', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   destroy(): Promise<void> {
-    return this.lifecycle.destroy();
-  }
+    this.intentionalClose = true;
+    this.abortPresenceRamp();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+    this.sock?.end(undefined);
+    this.sock = null;
+    this.setStatus(EngineStatus.DISCONNECTED);
+    return Promise.resolve();`n  }
 
   // Baileys has no separate Chromium process to SIGKILL (destroy() already ends the socket
   // synchronously), so a force-destroy is just a destroy.

@@ -308,11 +308,54 @@ export interface MessageResponse {
   timestamp: number;
 }
 
-// Mirrors the backend engine ChatKind (dashboard cannot import wa-id.ts).
-export type ChatKind = 'individual' | 'group' | 'channel' | 'status' | 'broadcast' | 'unknown';
-// Mirrors CHAT_KINDS in the backend webhook filter registry (src/modules/webhook/filters/filter-types.ts).
-export const CHAT_KINDS: readonly ChatKind[] = ['individual', 'group', 'channel', 'status', 'broadcast', 'unknown'];
+export type BulkMessageType = 'text' | 'image' | 'video' | 'audio' | 'document';
 
+export interface BulkMessageItem {
+  chatId: string;
+  type: BulkMessageType;
+  content: {
+    text?: string;
+    url?: string;
+    caption?: string;
+    filename?: string;
+  };
+  variables?: Record<string, string>;
+}
+
+export interface BulkMessageOptions {
+  delayBetweenMessages?: number;
+  randomizeDelay?: boolean;
+  stopOnError?: boolean;
+}
+
+export interface BulkMessageResponse {
+  batchId: string;
+  status: string;
+  totalMessages: number;
+  estimatedCompletionTime?: string;
+  statusUrl: string;
+}
+
+export interface BulkBatchStatus {
+  batchId: string;
+  status: 'pending' | 'processing' | 'paused' | 'completed' | 'failed' | 'cancelled' | string;
+  progress: {
+    total: number;
+    sent: number;
+    failed: number;
+    pending: number;
+    cancelled: number;
+  };
+  results?: Array<{
+    chatId: string;
+    status: 'sent' | 'failed' | 'pending' | 'cancelled' | string;
+    messageId?: string;
+    error?: string;
+    timestamp?: string;
+  }>;
+  startedAt?: string;
+  completedAt?: string;
+}`n
 // Chat summary returned by GET /sessions/:id/chats (mirrors the backend ChatSummary).
 export interface Chat {
   id: string;
@@ -735,13 +778,19 @@ export interface HealthStatus {
   };
 }
 
-/** GET /infra/update-check: the running version against the latest published release. */
-export interface UpdateCheck {
-  current: string;
-  latest: string | null;
-  updateAvailable: boolean;
-  releaseUrl: string | null;
-}
+export interface SendingRiskStatus {
+  accountIdentity: string;
+  warmupDay: number;
+  warmupDays: number;
+  graduated: boolean;
+  dailySentCount: number;
+  hourlyNewContactCount: number;
+  dailyNewContactCount: number;
+  hourlyNewContactLimit: number;
+  dailyNewContactLimit: number;
+  cooldownUntil: string | null;
+  riskState: string;
+  enabled: boolean;`n}
 
 export interface InfraStatus {
   // `builtIn` = OpenWA's own bundled container is actually running and backing this service (live),
@@ -914,6 +963,55 @@ export interface SearchResults {
   total: number;
   tookMs: number;
   provider: string;
+}
+
+export interface ImportPreview {
+  headers: string[];
+  rows: Array<Record<string, string>>;
+  totalRows: number;
+  validHeaders: boolean;
+}
+
+export interface ImportBatch {
+  id: string;
+  originalFilename: string;
+  importedAt: string;
+  totalRows: number;
+  newLeads: number;
+  updatedLeads: number;
+  duplicateRows: number;
+  invalidRows: number;
+  status: string;
+}
+
+export interface ImportResult extends Omit<ImportBatch, 'id' | 'originalFilename' | 'importedAt' | 'status'> {
+  batchId: string;
+  status: string;
+}
+
+export interface ImportRecord {
+  id: string;
+  leadId: string | null;
+  rowNumber: number;
+  matchType: string | null;
+  action: string;
+}
+
+export interface ImportDetails { batch: ImportBatch; records: ImportRecord[]; }
+
+export interface Lead {
+  id: string;
+  name: string | null;
+  category: string | null;
+  phone: string | null;
+  email: string | null;
+  website: string | null;
+  whatsapp: string | null;
+  address: string | null;
+  status: string | null;
+  placeId: string | null;
+  updatedAt: string;
+  lastImportedAt: string | null;
 }
 
 // =============================================================================
@@ -1252,53 +1350,21 @@ export const authApi = {
 // Session API
 // =============================================================================
 
-const enc = encodeURIComponent;
-
-const idempotencyHeaders = (idempotencyKey?: string): Record<string, string> | undefined =>
-  idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined;
-
-/** Safety cap on paginated chat and contact list walks so a non-terminating server cannot loop forever. */
-export const MAX_PAGINATED_LIST_ITEMS = 50_000;
-
-/** The rows each page of a list walk reads again from the page before (see requestAllPages). */
-const PAGE_OVERLAP = 100;
-
-/**
- * Every row of a list route that answers at most 1000 rows, the first 1000 when no window is named: the first page
- * goes out as the plain path, and a short page is the last one. A page still throttled after the retries fails the
- * read with its 429, as a throttled first page does, so no caller shows a list cut short.
- */
-async function requestAllPages<T extends { id: string }>(path: string): Promise<T[]> {
-  let lastError: unknown;
-  // Where the next page starts: a row deleted ahead of it while the walk runs moves the rows after it a place up, so
-  // each page after the first starts PAGE_OVERLAP rows back.
-  let from = 0;
-  // A row added while the walk runs moves the rows after it a place down, and the pages overlap: a row read again is
-  // left out of its page, so the walk's cap counts each row once.
-  const seen = new Set<string>();
-  const { items, throttled } = await fetchAllPages<T>(
-    async (limit, offset) => {
-      try {
-        const page = await request<T[]>(from === 0 ? path : `${path}?limit=${limit}&offset=${from}`);
-        const last = page.length < limit;
-        if (!last) from += limit - PAGE_OVERLAP;
-        const data = page.filter(row => {
-          if (seen.has(row.id)) return false;
-          seen.add(row.id);
-          return true;
-        });
-        return { data, total: last ? offset + data.length : Infinity };
-      } catch (err) {
-        lastError = err;
-        throw err;
-      }
-    },
-    { pageSize: 1000, maxItems: MAX_PAGINATED_LIST_ITEMS },
-  );
-  if (throttled) throw lastError;
-  return items;
-}
-
+export const leadsApi = {
+  list: () => request<Lead[]>('/leads'),
+  preview: (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<ImportPreview>('/leads/import/preview', { method: 'POST', body: form });
+  },
+  import: (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<ImportResult>('/leads/import', { method: 'POST', body: form });
+  },
+  history: () => request<ImportBatch[]>('/imports'),
+  details: (id: string) => request<ImportDetails>(`/imports/${id}`),
+};`n
 export const sessionApi = {
   list: () => requestAllPages<Session>('/sessions'),
   get: (id: string) => request<Session>(`/sessions/${enc(id)}`),
@@ -1463,8 +1529,9 @@ export const sessionApi = {
     request<{ messages: ChatMessage[]; total: number }>(
       `/sessions/${enc(id)}/messages?chatId=${enc(chatId)}&limit=${limit}&offset=${offset}${inlineMedia ? '' : '&inlineMedia=false'}`,
     ),
-  // Live history straight from WhatsApp (bypasses the DB): backfills a thread the gateway never
-  // captured, e.g. a freshly paired session whose persisted store is still empty.
+  getMessages: (id: string, limit = 100) =>
+    request<{ messages: ChatMessage[]; total: number }>(`/sessions/${id}/messages?limit=${limit}`),
+  // Live history straight from WhatsApp (bypasses the DB) — backfills a thread the gateway never`n  // captured, e.g. a freshly paired session whose persisted store is still empty.
   // includeMedia downloads the media payload (base64) for history messages so stickers/images/
   // video/voice render instead of collapsing to an empty timestamp-only bubble.
   getChatHistory: (id: string, chatId: string, limit = 100, includeMedia = false) =>
@@ -1810,6 +1877,17 @@ export const messageApi = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  sendBulk: (sessionId: string, data: { messages: BulkMessageItem[]; options?: BulkMessageOptions }) =>
+    request<BulkMessageResponse>(`/sessions/${sessionId}/messages/send-bulk`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  getBatchStatus: (sessionId: string, batchId: string) =>
+    request<BulkBatchStatus>(`/sessions/${sessionId}/messages/batch/${batchId}`),
+  cancelBatch: (sessionId: string, batchId: string) =>
+    request<BulkBatchStatus>(`/sessions/${sessionId}/messages/batch/${batchId}/cancel`, {
+      method: 'POST',
+    }),
 };
 
 // =============================================================================
@@ -1832,6 +1910,10 @@ export const searchApi = {
 
 export const healthApi = {
   check: () => request<HealthStatus>('/health'),
+};
+
+export const sendingRiskApi = {
+  status: (sessionId: string) => request<SendingRiskStatus | null>(`/sessions/${sessionId}/sending-risk`),
 };
 
 export const infraApi = {

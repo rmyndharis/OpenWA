@@ -1,8 +1,28 @@
-import { Fragment, useCallback, useState, useEffect, useMemo, useRef, type ChangeEvent } from 'react';
+import { useState, useEffect, useMemo, useRef, type ChangeEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Send, CheckCircle, XCircle, Loader2, Upload, X, Plus, AlertCircle } from 'lucide-react';
-import { messageApi, contactApi, type SendMediaPayload, type MessageResponse } from '../services/api';
-import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import {
+  Send,
+  CheckCircle,
+  XCircle,
+  Loader2,
+  Upload,
+  FileText,
+  Eye,
+  ListChecks,
+  RefreshCw,
+  Save,
+  Sparkles,
+} from 'lucide-react';
+import {
+  messageApi,
+  contactApi,
+  templateApi,
+  type BulkBatchStatus,
+  type BulkMessageItem,
+  type MessageTemplate,
+  type SendingRiskStatus,
+  sendingRiskApi,
+} from '../services/api';`nimport { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useDeniedPermissions, useRole } from '../hooks/useRole';
 import { useSessionsQuery, useSessionGroupsQuery, useTemplatesQuery } from '../hooks/queries';
 import {
@@ -39,6 +59,16 @@ import './MessageTester.css';
 import { MEDIA_UPLOAD_MAX_BYTES } from '../utils/mediaUpload';
 import { wordReadError } from '../utils/timeoutText';
 
+declare global {
+  interface Window {
+    puter?: {
+      ai?: {
+        chat: (prompt: string, options?: Record<string, unknown>) => Promise<unknown>;
+      };
+    };
+  }
+}
+
 interface ApiResponse {
   success: boolean;
   messageId?: string;
@@ -63,117 +93,342 @@ interface ApiResponse {
   };
 }
 
-/** What a send asked for: all of it but its file as one text, and the content of the file. */
-interface SentForm {
-  form: string;
-  file: string | undefined;
+interface CsvColumn {
+  label: string;
+  key: string;
+  index: number;
 }
 
-const GROUP_SEND_DELAY_MS = 3000;
-const AWAY_SESSION_REFRESH_MS = 5000;
+interface BulkRecipient {
+  id: string;
+  sourceRow?: number;
+  fields: Record<string, string>;
+  raw: Record<string, string>;
+  whatsappId?: string;
+  status?: 'ready' | 'resolved' | 'sent' | 'invalid' | 'failed';
+  error?: string;
+}
 
-const messageTypes = [
-  'text',
-  'image',
-  'video',
-  'audio',
-  'document',
-  'location',
-  'contact',
-  'sticker',
-  'poll',
-  'forward',
-  'bulk',
-] as const;
+const messageTypes = ['text', 'image', 'video', 'audio', 'document'] as const;
+const BULK_MESSAGE_LIMIT = 500;
+const sampleCsv =
+  'number,name,business,city\n9876543210,Rahul Sharma,Sharma Traders,Jaipur\n9123456780,Anita Verma,Verma Boutique,Delhi';
+const defaultBulkTemplate =
+  'Hi {{name}},\n\nThis is a quick update from {{business}} in {{city}}. Please reply here if you need any help.';
+const defaultAiInstruction =
+  'Write a short, warm, high-engagement WhatsApp message in Hinglish. Use the CSV details naturally. Keep it human, specific, and under 80 words. Add one soft question or CTA. Do not use markdown or quotes.';
+const fallbackColumns: CsvColumn[] = [
+  { label: 'number', key: 'number', index: 0 },
+  { label: 'name', key: 'name', index: 1 },
+  { label: 'business', key: 'business', index: 2 },
+  { label: 'city', key: 'city', index: 3 },
+];
+let puterLoadPromise: Promise<void> | null = null;
 
-// The types that share the media upload/URL block (base64 XOR url + mimetype).
-const mediaMessageTypes: readonly string[] = ['image', 'video', 'audio', 'document', 'sticker'];
-// The types that send the text field, which they share: what it holds stays there when the type changes.
-const textMessageTypes: readonly string[] = ['text', 'image', 'video', 'document', 'bulk'];
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
 
-// The gateway's @MaxLength bounds on the single-send bodies. A multi-group send repeats one body per group,
-// so a body over any of them would be refused once per group.
-const MESSAGE_TEXT_MAX_LENGTH = 4096;
-const MEDIA_FILENAME_MAX_LENGTH = 255;
-const LOCATION_TEXT_MAX_LENGTH = 1024;
-const CONTACT_NAME_MAX_LENGTH = 255;
-const CONTACT_NUMBER_MAX_LENGTH = 30;
-const POLL_NAME_MAX_LENGTH = 255;
-const POLL_OPTION_MAX_LENGTH = 100;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    const next = text[i + 1];
 
-// Hint the native file picker at the right category (documents accept anything).
-const mediaAccept: Record<(typeof messageTypes)[number], string> = {
-  text: '*/*',
-  image: 'image/*',
-  video: 'video/*',
-  audio: 'audio/*',
-  document: '*/*',
-  location: '*/*',
-  contact: '*/*',
-  sticker: 'image/*',
-  poll: '*/*',
-  forward: '*/*',
-  bulk: '*/*',
-};
+    if (char === '"' && inQuotes && next === '"') {
+      field += '"';
+      i += 1;
+      continue;
+    }
 
-// Fallback MIME for when the browser leaves File.type empty (some extensions). The backend requires a
-// mimetype on every base64 send, so default by the selected message category.
-const fallbackMime: Record<(typeof messageTypes)[number], string> = {
-  text: 'text/plain',
-  image: 'image/jpeg',
-  video: 'video/mp4',
-  audio: 'audio/mpeg',
-  document: 'application/octet-stream',
-  location: 'application/octet-stream',
-  contact: 'application/octet-stream',
-  sticker: 'image/webp',
-  poll: 'application/octet-stream',
-  forward: 'application/octet-stream',
-  bulk: 'application/octet-stream',
-};
+    if (char === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
 
-// The digits of a typed number for the number check, or null past the longest phone number (E.164, 15 digits). A space
-// is number formatting, so two numbers pasted with one between them read as one run, which is no number to look up.
-// A leading 00 is the international exit code (no number starts with 0): dropped before measuring, as the Number
-// Checker drops it.
-const PHONE_DIGITS_MAX = 15;
-// The chat a recipient field names: a chat id as it is, a number by its digits.
-const chatTyped = (text: string): string => (text.includes('@') ? text.trim() : normalizePhoneDigits(text));
-// Whether a recipient field names anything: a digit to look up once the exit code is dropped, or an @ of a chat id as
-// typed, which is how the send reads it. With neither, the number check went out as GET .../contacts/check/, which the
-// gateway routes to the contact read of the id "check".
-const namesRecipient = (text: string): boolean => chatTyped(text) !== '';
-const phoneDigits = (text: string): string | null => {
-  const digits = normalizePhoneDigits(text);
-  return digits.length > PHONE_DIGITS_MAX ? null : digits;
-};
+    if (char === ',' && !inQuotes) {
+      row.push(field.trim());
+      field = '';
+      continue;
+    }
 
-// A template as the text field holds it: a textarea reads every line break as a line feed.
-const templateText = (template: SlashTemplate): string => renderTemplateText(template).replace(/\r\n?/g, '\n');
+    if ((char === '\n' || char === '\r') && !inQuotes) {
+      if (char === '\r' && next === '\n') i += 1;
+      row.push(field.trim());
+      if (row.some(cell => cell.length > 0)) rows.push(row);
+      row = [];
+      field = '';
+      continue;
+    }
 
+    field += char;
+  }
+
+  row.push(field.trim());
+  if (row.some(cell => cell.length > 0)) rows.push(row);
+  return rows;
+}
+
+function slugifyHeader(header: string, fallback: string) {
+  const slug = header
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9.-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .replace(/_{2,}/g, '_');
+  return slug || fallback;
+}
+
+function buildCsvColumns(headers: string[]): CsvColumn[] {
+  const used = new Map<string, number>();
+
+  return headers.map((header, index) => {
+    const label = header.replace(/^\uFEFF/, '').trim() || `Column ${index + 1}`;
+    const baseKey = slugifyHeader(label, `column_${index + 1}`);
+    const seen = used.get(baseKey) || 0;
+    used.set(baseKey, seen + 1);
+
+    return {
+      label,
+      key: seen === 0 ? baseKey : `${baseKey}_${seen + 1}`,
+      index,
+    };
+  });
+}
+
+function detectPhoneColumn(columns: CsvColumn[]) {
+  const phoneHints = ['number', 'phone', 'mobile', 'contact', 'whatsapp', 'wa', 'phone_number', 'mobile_no'];
+  return columns.find(column => phoneHints.some(hint => column.key.includes(hint)))?.key || columns[0]?.key || '';
+}
+
+function csvToRecipients(text: string): { columns: CsvColumn[]; recipients: BulkRecipient[]; phoneColumnKey: string } {
+  const rows = parseCsv(text);
+  if (rows.length < 2) {
+    throw new Error('CSV me header aur kam se kam 1 contact row honi chahiye.');
+  }
+
+  const columns = buildCsvColumns(rows[0]);
+  const phoneColumnKey = detectPhoneColumn(columns);
+  const malformedRows = rows
+    .slice(1)
+    .map((row, index) => ({ sourceRow: index + 2, columns: row.length }))
+    .filter(row => row.columns !== columns.length);
+
+  if (malformedRows.length > 0) {
+    const details = malformedRows
+      .slice(0, 5)
+      .map(row => `row ${row.sourceRow}: ${row.columns} columns`)
+      .join(', ');
+    throw new Error(
+      `CSV columns mismatch (${columns.length} headers; ${details}). Comma wale name/business ko double quotes me rakho.`,
+    );
+  }
+
+  const importId = Date.now();
+  const recipients = rows
+    .slice(1)
+    .map((row, index) => {
+      const fields: Record<string, string> = {};
+      const raw: Record<string, string> = {};
+      columns.forEach(column => {
+        fields[column.key] = row[column.index]?.trim() || '';
+        raw[column.label] = fields[column.key];
+      });
+
+      return {
+        id: `recipient-${importId}-${index}`,
+        sourceRow: index + 2,
+        fields,
+        raw,
+        status: 'ready' as const,
+      };
+    })
+    .filter(row => Object.values(row.fields).some(Boolean));
+
+  return { columns, recipients, phoneColumnKey };
+}
+
+function normalizePhone(number: string, defaultCountryCode: string) {
+  let digits = number.replace(/[^0-9]/g, '');
+  if (digits.startsWith('00')) digits = digits.slice(2);
+
+  const countryCode = defaultCountryCode.replace(/[^0-9]/g, '');
+  // Local numbers may include a trunk prefix (for example 099... in India).
+  // Remove it before applying the configured international country code.
+  if (digits.startsWith('0') && digits.length === 11 && countryCode) {
+    digits = digits.slice(1);
+  }
+  if (digits.length === 10 && countryCode) {
+    digits = `${countryCode}${digits}`;
+  }
+
+  return digits;
+}
+
+function renderTemplate(template: string, recipient: BulkRecipient) {
+  return template
+    .replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (match, key: string) => recipient.fields[key] ?? match)
+    .replace(/\{(\w+)\}/g, (match, key: string) => recipient.fields[key] ?? match);
+}
+
+function isTerminalBatch(status?: string) {
+  return ['completed', 'failed', 'cancelled'].includes(status || '');
+}
+
+function isLocalBatch(batchId?: string) {
+  return batchId?.startsWith('local_ai_') ?? false;
+}
+
+function calculateFrontendDelay(baseDelay: number, randomize: boolean) {
+  const safeBaseDelay = Number.isFinite(baseDelay) ? Math.min(Math.max(baseDelay, 1000), 60000) : 3000;
+  return safeBaseDelay + (randomize ? Math.random() * 2000 : 0);
+}
+
+function wait(ms: number) {
+  return new Promise(resolve => window.setTimeout(resolve, ms));
+}
+
+function getRecipientPhone(recipient: BulkRecipient, phoneColumnKey: string) {
+  return recipient.fields[phoneColumnKey] || '';
+}
+
+function getRecipientLabel(recipient: BulkRecipient, columns: CsvColumn[]) {
+  const nameColumn = columns.find(column => ['name', 'customer', 'client', 'full_name'].includes(column.key));
+  const businessColumn = columns.find(column => ['business', 'company', 'brand', 'shop'].includes(column.key));
+  return (
+    (nameColumn ? recipient.fields[nameColumn.key] : '') ||
+    (businessColumn ? recipient.fields[businessColumn.key] : '') ||
+    Object.values(recipient.fields).find(Boolean) ||
+    'Recipient'
+  );
+}
+
+function snapshotRecipient(recipient: BulkRecipient): BulkRecipient {
+  return {
+    ...recipient,
+    fields: { ...recipient.fields },
+    raw: { ...recipient.raw },
+  };
+}
+
+function findDuplicateRecipientNumbers(
+  candidates: Array<{ row: BulkRecipient; normalizedNumber: string }>,
+) {
+  const rowsByNumber = new Map<string, number[]>();
+
+  candidates.forEach(({ row, normalizedNumber }) => {
+    const rows = rowsByNumber.get(normalizedNumber) || [];
+    rows.push(row.sourceRow || 0);
+    rowsByNumber.set(normalizedNumber, rows);
+  });
+
+  return [...rowsByNumber.entries()]
+    .filter(([, rows]) => rows.length > 1)
+    .map(([number, rows]) => `${number} (CSV rows ${rows.join(', ')})`);
+}
+
+function assertResolvedRecipient(expectedNumber: string, responseNumber: string, whatsappId: string) {
+  const echoedNumber = normalizePhone(responseNumber, '');
+  if (echoedNumber !== expectedNumber) {
+    throw new Error(`Number verification mismatch: expected ${expectedNumber}, API returned ${echoedNumber}.`);
+  }
+
+  const [jidUser, jidServer = ''] = whatsappId.split('@');
+  const jidNumber = jidUser.split(':')[0].replace(/\D/g, '');
+  if (jidServer !== 'lid' && jidNumber && jidNumber !== expectedNumber) {
+    throw new Error(`WhatsApp ID mismatch: ${expectedNumber} resolved as ${whatsappId}.`);
+  }
+}
+
+function findUnresolvedPlaceholder(message: string) {
+  return message.match(/\{\{\s*[\w.-]+\s*\}\}/)?.[0] || null;
+}
+
+function findForeignRecipientValue(
+  message: string,
+  currentRow: BulkRecipient,
+  allRows: BulkRecipient[],
+  phoneColumnKey: string,
+) {
+  const currentValues = new Set(
+    Object.entries(currentRow.fields)
+      .filter(([key]) => key !== phoneColumnKey)
+      .map(([, value]) => value.trim().toLocaleLowerCase())
+      .filter(Boolean),
+  );
+
+  for (const row of allRows) {
+    if (row.id === currentRow.id) continue;
+
+    for (const [key, rawValue] of Object.entries(row.fields)) {
+      const value = rawValue.trim();
+      const normalizedValue = value.toLocaleLowerCase();
+      const escapedValue = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const valuePattern = new RegExp(`(^|[^\\p{L}\\p{N}])${escapedValue}(?=$|[^\\p{L}\\p{N}])`, 'iu');
+      if (
+        key !== phoneColumnKey &&
+        value.length >= 4 &&
+        !/^\d+$/.test(value) &&
+        !currentValues.has(normalizedValue) &&
+        valuePattern.test(message)
+      ) {
+        return value;
+      }
+    }
+  }
+
+  return null;
+}
+
+function extractAiText(response: unknown) {
+  if (typeof response === 'string') return response.trim();
+  if (response && typeof response === 'object') {
+    const value = response as {
+      text?: unknown;
+      content?: unknown;
+      message?: { content?: unknown };
+    };
+    if (typeof value.text === 'string') return value.text.trim();
+    if (typeof value.content === 'string') return value.content.trim();
+    if (typeof value.message?.content === 'string') return value.message.content.trim();
+  }
+  return String(response || '').trim();
+}
+
+function loadPuter() {
+  if (typeof window === 'undefined') return Promise.reject(new Error('Puter browser runtime unavailable.'));
+  if (window.puter?.ai?.chat) return Promise.resolve();
+  if (puterLoadPromise) return puterLoadPromise;
+
+  puterLoadPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>('script[data-puter-sdk="true"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', () => reject(new Error('Puter.js load failed.')), { once: true });
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://js.puter.com/v2/';
+    script.async = true;
+    script.dataset.puterSdk = 'true';
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('Puter.js load failed.'));
+    document.head.appendChild(script);
+  });
+
+  return puterLoadPromise;
+}`n
 export function MessageTester() {
   const { t } = useTranslation();
   useDocumentTitle(t('messageTester.title'));
   const { canWrite } = useRole();
-  const deniedPermissions = useDeniedPermissions();
-  const canReadContacts = !deniedPermissions.includes('contacts:read');
-  const canReadGroups = !deniedPermissions.includes('groups:read');
-  const canReadMessages = !deniedPermissions.includes('messages:read');
-  const availableMessageTypes = useMemo(
-    () => (canReadMessages ? messageTypes : messageTypes.filter(type => type !== 'forward')),
-    [canReadMessages],
-  );
-  const { data: allSessions = [], isLoading: loadingSessions, error: sessionsError } = useSessionsQuery();
-  // A read that never produced a list is not "no ready sessions"; a failed refetch keeps the cached one.
-  const sessionsFailed = !!sessionsError && allSessions.length === 0;
+  const cancelBulkRunRef = useRef(false);
+  const { data: allSessions = [], isLoading: loadingSessions } = useSessionsQuery();
+  const sessions = allSessions.filter(s => s.status === 'ready');
+  const [mode, setMode] = useState<'single' | 'bulk'>('single');
   const [session, setSession] = useState('');
-  const chosenSession = allSessions.find(s => s.id === session);
-  const sessionReady = chosenSession?.status === 'ready';
-  const sessionAway = !!chosenSession && !sessionReady;
-  // Send waits for the chosen session, so the list is read again until it is back.
-  useSessionsQuery(AWAY_SESSION_REFRESH_MS, sessionAway);
-  const sessions = allSessions.filter(s => s.status === 'ready' || s === chosenSession);
-  const [recipient, setRecipient] = useState('');
+  const [riskStatus, setRiskStatus] = useState<SendingRiskStatus | null>(null);`n  const [recipient, setRecipient] = useState('');
   const [recipientType, setRecipientType] = useState<'personal' | 'group'>('personal');
   const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
   const [groupSendProgress, setGroupSendProgress] = useState<{ current: number; total: number } | null>(null);
@@ -227,38 +482,96 @@ export function MessageTester() {
   const [isLoading, setIsLoading] = useState(false);
   const sendingRef = useRef(false);
   const [response, setResponse] = useState<ApiResponse | null>(null);
-  // The batches on the page, the newest first. A send takes away the ones that have ended; one that still runs keeps
-  // its progress and its Cancel beside the answer to whatever is sent next.
-  const [batches, setBatches] = useState<(SentBatch & SentForm & { state: BatchState })[]>([]);
-  const setBatchState = useCallback(
-    (batchId: string, state: BatchState) =>
-      setBatches(prev => prev.map(batch => (batch.batchId === batchId ? { ...batch, state } : batch))),
-    [],
+
+  const [csvText, setCsvText] = useState(sampleCsv);
+  const [csvColumns, setCsvColumns] = useState<CsvColumn[]>(fallbackColumns);
+  const [phoneColumnKey, setPhoneColumnKey] = useState('number');
+  const [bulkRecipients, setBulkRecipients] = useState<BulkRecipient[]>([]);
+  const [previewRecipientId, setPreviewRecipientId] = useState('');
+  const [defaultCountryCode, setDefaultCountryCode] = useState('91');
+  const [bulkTemplates, setBulkTemplates] = useState<MessageTemplate[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState('');
+  const [bulkTemplateName, setBulkTemplateName] = useState('Follow up update');
+  const [bulkTemplate, setBulkTemplate] = useState(defaultBulkTemplate);
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [bulkDelay, setBulkDelay] = useState(3000);
+  const [randomizeDelay, setRandomizeDelay] = useState(true);
+  const [stopOnError, setStopOnError] = useState(false);
+  const [resolveBeforeSend, setResolveBeforeSend] = useState(true);
+  const [aiEnabled, setAiEnabled] = useState(false);
+  const [aiInstruction, setAiInstruction] = useState(defaultAiInstruction);
+  const [aiModel, setAiModel] = useState('gpt-4.1-mini');
+  const [aiTemperature, setAiTemperature] = useState(0.85);
+
+  useEffect(() => {
+    if (!session) { setRiskStatus(null); return; }
+    let active = true;
+    const load = () => void sendingRiskApi.status(session).then(status => { if (active) setRiskStatus(status); }).catch(() => { if (active) setRiskStatus(null); });
+    load();
+    const timer = window.setInterval(load, 10000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [session]);
+  const [aiFallbackToTemplate, setAiFallbackToTemplate] = useState(true);
+  const [aiPreview, setAiPreview] = useState<{ recipientId: string; text: string } | null>(null);
+  const [aiPreviewLoading, setAiPreviewLoading] = useState(false);
+  const [bulkLoading, setBulkLoading] = useState(false);
+  const [bulkStage, setBulkStage] = useState('');
+  const [bulkResponse, setBulkResponse] = useState<ApiResponse | null>(null);
+  const [bulkBatch, setBulkBatch] = useState<BulkBatchStatus | null>(null);
+
+  const { data: groups = [], isLoading: loadingGroups } = useSessionGroupsQuery(
+    session,
+    recipientType === 'group',
   );
 
-  const {
-    data: groups = [],
-    isLoading: loadingGroups,
-    isError: groupsFailed,
-  } = useSessionGroupsQuery(session, canReadGroups && recipientType === 'group' && sessionReady);
+  const recipientStats = useMemo(() => {
+    const valid = bulkRecipients.filter(
+      row => normalizePhone(getRecipientPhone(row, phoneColumnKey), defaultCountryCode).length >= 10,
+    );
+    const invalid = bulkRecipients.length - valid.length;
+    return { total: bulkRecipients.length, valid: valid.length, invalid };
+  }, [bulkRecipients, defaultCountryCode, phoneColumnKey]);
 
-  const canUseTemplates = canWrite && !!session && !deniedPermissions.includes('templates:read');
-  const templatesQuery = useTemplatesQuery(session, canUseTemplates && messageType === 'bulk');
-  const templates = templatesQuery.data ?? [];
-  // The template the text still ends with as it was inserted. Compared by its text, so neither another session nor an
-  // edit of the saved template lets it pass for the sender's own words.
-  const untouchedTemplate =
-    insertedTemplate && content.trimEnd().endsWith(insertedTemplate.text) ? insertedTemplate : null;
-  // Another choice takes the place of an untouched template; whatever was typed or edited stays above it.
-  const insertTemplate = (id: string) => {
-    const typed = content.trimEnd();
-    const kept = typed.slice(0, typed.length - (untouchedTemplate?.text.length ?? 0)).trimEnd();
-    const chosen = templates.find(template => template.id === id);
-    const text = chosen ? templateText(chosen) : '';
-    setContent([kept, text].filter(Boolean).join('\n\n'));
-    setInsertedTemplate(chosen ? { id, text } : null);
-  };
+  const previewRecipient = useMemo(
+    () =>
+      bulkRecipients.find(row => row.id === previewRecipientId) ||
+      bulkRecipients[0] || {
+        id: 'sample',
+        fields: {
+          number: '9876543210',
+          name: 'Rahul Sharma',
+          business: 'Sharma Traders',
+          city: 'Jaipur',
+        },
+        raw: {
+          number: '9876543210',
+          name: 'Rahul Sharma',
+          business: 'Sharma Traders',
+          city: 'Jaipur',
+        },
+        status: 'ready' as const,
+      },
+    [bulkRecipients, previewRecipientId],
+  );
 
+  const renderedPreview = useMemo(
+    () =>
+      aiEnabled && aiPreview?.recipientId === previewRecipient.id
+        ? aiPreview.text
+        : renderTemplate(bulkTemplate, previewRecipient),
+    [aiEnabled, aiPreview, bulkTemplate, previewRecipient],
+  );
+
+  const placeholderColumns = useMemo(
+    () => (csvColumns.length > 0 ? csvColumns : fallbackColumns),
+    [csvColumns],
+  );
+
+  useEffect(() => {
+    if (sessions.length > 0 && !session) {
+      setSession(sessions[0].id);
+    }
+  }, [sessions, session]);`n
   useEffect(() => {
     if (!canReadGroups && recipientType === 'group') setRecipientType('personal');
   }, [canReadGroups, recipientType]);
@@ -594,6 +907,42 @@ export function MessageTester() {
     groupSendAbort.current?.abort();
   };
 
+  useEffect(() => {
+    if (!session) {
+      setBulkTemplates([]);
+      return;
+    }
+
+    let cancelled = false;
+    templateApi
+      .list(session)
+      .then(templates => {
+        if (!cancelled) setBulkTemplates(templates);
+      })
+      .catch(() => {
+        if (!cancelled) setBulkTemplates([]);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session]);
+
+  useEffect(() => {
+    if (!session || !bulkBatch?.batchId || isLocalBatch(bulkBatch.batchId) || isTerminalBatch(bulkBatch.status)) return;
+
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await messageApi.getBatchStatus(session, bulkBatch.batchId);
+        setBulkBatch(next);
+      } catch {
+        // Keep the current status visible; a transient poll failure should not hide the batch.
+      }
+    }, 3000);
+
+    return () => window.clearInterval(timer);
+  }, [session, bulkBatch?.batchId, bulkBatch?.status]);
+
   const handleSend = async () => {
     if (sendingRef.current) return;
     const targetId = recipientType === 'group' ? (selectedGroups[0] ?? '') : recipient;
@@ -614,9 +963,7 @@ export function MessageTester() {
 
     try {
       // For a personal recipient, let the engine resolve the number to its canonical chat id rather
-      // than hand-building an engine-specific JID here (#265) — also surfaces unregistered numbers.
-      // Bulk carries its own recipient list, so the shared selector's target is not resolved there.
-      let chatId = targetId;
+      // than hand-building an engine-specific JID here (#265) - also surfaces unregistered numbers.`n      let chatId = targetId;
       // A chat id (anything with an @, such as a lid copied from Chats) goes out as it is, like a forward target: read
       // as a number it loses its meaning, a lid's digits being no phone and a device suffix joining the phone's digits.
       if (messageType !== 'bulk' && recipientType !== 'group' && targetId.includes('@')) {
@@ -880,76 +1227,503 @@ export function MessageTester() {
     }
   };
 
-  const optionalInBulk = messageType === 'bulk' ? ` (${t('common.optional')})` : '';
-  const mediaSourceFields = (
-    <>
-      <div className="form-group">
-        <label htmlFor="mt-3">
-          {t('messageTester.mediaUrl')}
-          {optionalInBulk}
-        </label>
-        <input
-          id="mt-3"
-          type="text"
-          value={mediaUrl}
-          onChange={e => {
-            setMediaUrl(e.target.value);
-            // Typing a URL supersedes the file: drop the picked file AND any read still
-            // in flight (its late onload would otherwise re-clear this URL).
-            mediaReadSeq.current += 1;
-            if (mediaFile) setMediaFile(null);
-            if (messageType === 'bulk') {
-              if (!e.target.value.trim()) setBulkMediaKindChosen(false);
-              else if (!bulkMediaKindChosen) setBulkMediaKind(mediaKindFromUrl(e.target.value));
-            }
-          }}
-          placeholder="https://example.com/file.jpg"
-          disabled={!!mediaFile}
-        />
-        <span className="hint error" role="status">
-          {mediaUrlInvalid ? t('messageTester.bulkMediaUrlInvalid') : ''}
-        </span>
-      </div>
-      <div className="form-group">
-        <label>
-          {t('messageTester.uploadFile')}
-          {optionalInBulk}
-        </label>
-        {mediaFile ? (
-          <div className="file-selected">
-            <span className="file-name" title={mediaFile.filename}>
-              {mediaFile.filename}
-            </span>
-            <button type="button" className="remove-file-btn" onClick={clearMediaFile}>
-              <X size={14} /> {t('messageTester.removeFile')}
-            </button>
-          </div>
-        ) : (
-          <button type="button" className="browse-btn" onClick={() => fileInputRef.current?.click()}>
-            <Upload size={14} /> {t('messageTester.browse')}
-          </button>
-        )}
-        <input
-          ref={fileInputRef}
-          type="file"
-          style={{ display: 'none' }}
-          accept={mediaAccept[messageType]}
-          onChange={handleFileChange}
-        />
-        {messageType === 'bulk' && (
-          <span className={bulkMediaTooLarge ? 'hint error' : 'hint'} role="status">
-            {bulkMediaTooLarge
-              ? t('messageTester.bulkMediaTooLarge', {
-                  count: bulkRecipientList.length,
-                  size: formatFileSize(inlineMediaBudgetBytes(bulkRecipientList.length)),
-                })
-              : t('messageTester.bulkMediaHint')}
-          </span>
-        )}
-      </div>
-    </>
-  );
+  const importCsv = (text: string) => {
+    try {
+      const { columns, recipients, phoneColumnKey: detectedPhoneColumnKey } = csvToRecipients(text);
+      setCsvColumns(columns);
+      setPhoneColumnKey(detectedPhoneColumnKey);
+      setBulkRecipients(recipients);
+      setPreviewRecipientId(recipients[0]?.id || '');
+      setAiPreview(null);
+      setBulkResponse({
+        success: true,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      setBulkResponse({
+        success: false,
+        timestamp: new Date().toISOString(),
+        error: err instanceof Error ? err.message : 'CSV import failed.',
+      });
+    }
+  };
 
+  const handleCsvFile = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || '');
+      setCsvText(text);
+      importCsv(text);
+    };
+    reader.readAsText(file);
+    event.target.value = '';
+  };
+
+  const insertPlaceholder = (key: string) => {
+    setBulkTemplate(current => `${current}${current.endsWith(' ') || current.endsWith('\n') ? '' : ' '}{{${key}}}`);
+  };
+
+  const buildAiPrompt = (row: BulkRecipient, retryReason?: string) => {
+    const facts = placeholderColumns
+      .map(
+        column =>
+          `${column.label}: ${JSON.stringify(row.fields[column.key] || '')} | token: {{${column.key}}}`,
+      )
+      .join('\n');
+    const baseTemplate = renderTemplate(bulkTemplate, row);
+
+    return [
+      'You are writing one WhatsApp business message for one recipient.',
+      'Return only the final message body. No quotes, no markdown, no explanation.',
+      'Make it sound like a real person wrote it. Avoid spammy words, ALL CAPS, fake urgency, and repeated generic lines.',
+      'Use only the CURRENT CSV ROW below. Never borrow, invent, or remember another name, business, city, or identity.',
+      'When including a CSV value, prefer its {{token}} exactly as shown. Tokens are replaced after generation.',
+      `Current CSV source row: ${row.sourceRow || 'preview'}`,
+      retryReason ? `Correction required: ${retryReason}` : '',
+      '',
+      `User instruction: ${aiInstruction}`,
+      '',
+      'CSV row facts:',
+      facts,
+      'Mandatory: recipient-specific facts must come from the current row. Keep listed tokens unchanged when you use them.',
+      '',
+      'Base template or message direction:',
+      baseTemplate,
+    ].join('\n');
+  };
+
+  const generateAiMessage = async (row: BulkRecipient, recipientPool = bulkRecipients) => {
+    await loadPuter();
+    if (!window.puter?.ai?.chat) {
+      throw new Error('Puter AI ready nahi hua.');
+    }
+
+    let retryReason = '';
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await window.puter.ai.chat(buildAiPrompt(row, retryReason), {
+        model: aiModel.trim() || 'gpt-4.1-mini',
+        temperature: attempt === 0 ? aiTemperature : Math.min(aiTemperature, 0.35),
+        max_tokens: 220,
+      });
+      const draft = extractAiText(response).replace(/^["']|["']$/g, '').trim();
+      const text = renderTemplate(draft, row).trim();
+      const foreignValue = findForeignRecipientValue(text, row, recipientPool, phoneColumnKey);
+      const unresolvedPlaceholder = findUnresolvedPlaceholder(text);
+
+      if (!text) {
+        retryReason = 'Previous response was empty. Write one grounded message.';
+        continue;
+      }
+      if (foreignValue) {
+        retryReason = 'Previous response used another CSV row. Use only current-row values and tokens.';
+        continue;
+      }
+      if (unresolvedPlaceholder) {
+        retryReason = `Previous response left unresolved token ${unresolvedPlaceholder}. Use only listed tokens.`;
+        continue;
+      }
+
+      return text;
+    }
+
+    throw new Error('AI personalization mismatch mila; unsafe message send nahi kiya.');
+  };
+
+  const handleAiPreview = async () => {
+    setAiPreviewLoading(true);
+    setBulkResponse(null);
+
+    try {
+      const text = await generateAiMessage(previewRecipient);
+      setAiPreview({ recipientId: previewRecipient.id, text });
+    } catch (err) {
+      setBulkResponse({
+        success: false,
+        timestamp: new Date().toISOString(),
+        error: err instanceof Error ? err.message : 'AI preview failed.',
+      });
+    } finally {
+      setAiPreviewLoading(false);
+    }
+  };
+
+  const handleTemplateSelect = (templateId: string) => {
+    setSelectedTemplateId(templateId);
+    const template = bulkTemplates.find(item => item.id === templateId);
+    if (!template) return;
+    setBulkTemplateName(template.name);
+    setBulkTemplate(template.body);
+  };
+
+  const handleSaveTemplate = async () => {
+    if (!session || !bulkTemplateName.trim() || !bulkTemplate.trim()) return;
+    setSavingTemplate(true);
+
+    try {
+      const payload = { name: bulkTemplateName.trim(), body: bulkTemplate };
+      const saved = selectedTemplateId
+        ? await templateApi.update(session, selectedTemplateId, payload)
+        : await templateApi.create(session, payload);
+      const templates = await templateApi.list(session);
+      setBulkTemplates(templates);
+      setSelectedTemplateId(saved.id);
+      setBulkResponse({
+        success: true,
+        timestamp: new Date().toISOString(),
+        messageId: saved.id,
+      });
+    } catch (err) {
+      setBulkResponse({
+        success: false,
+        timestamp: new Date().toISOString(),
+        error: err instanceof Error ? err.message : 'Template save failed.',
+      });
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
+
+  const handleBulkSend = async () => {
+    if (!session || !bulkTemplate.trim()) return;
+
+    const candidates = bulkRecipients
+      .map(row => ({
+        row: snapshotRecipient(row),
+        normalizedNumber: normalizePhone(getRecipientPhone(row, phoneColumnKey), defaultCountryCode),
+      }))
+      .filter(item => item.normalizedNumber.length >= 10);
+
+    if (candidates.length === 0) {
+      setBulkResponse({
+        success: false,
+        timestamp: new Date().toISOString(),
+        error: 'Valid recipient nahi mila. CSV me country code ke saath number rakho, ya 10 digit local number + default country code use karo.',
+      });
+      return;
+    }
+
+    if (candidates.length > BULK_MESSAGE_LIMIT) {
+      setBulkResponse({
+        success: false,
+        timestamp: new Date().toISOString(),
+        error: `Ek run me max ${BULK_MESSAGE_LIMIT} messages allow hain. CSV ko smaller chunks me bhejo.`,
+      });
+      return;
+    }
+
+    const duplicates = findDuplicateRecipientNumbers(candidates);
+    if (duplicates.length > 0) {
+      setBulkResponse({
+        success: false,
+        timestamp: new Date().toISOString(),
+        error: `Duplicate numbers mile: ${duplicates.slice(0, 5).join('; ')}. CSV me har number ki sirf ek row rakho.`,
+      });
+      return;
+    }
+
+    const unresolvedTemplate = candidates
+      .map(({ row }) => ({ row, token: findUnresolvedPlaceholder(renderTemplate(bulkTemplate, row)) }))
+      .find(item => item.token);
+    if (unresolvedTemplate?.token) {
+      setBulkResponse({
+        success: false,
+        timestamp: new Date().toISOString(),
+        error: `${unresolvedTemplate.token} CSV row ${unresolvedTemplate.row.sourceRow || '?'} me resolve nahi hua. Template ya CSV header fix karo.`,
+      });
+      return;
+    }
+
+    const recipientPool = candidates.map(candidate => candidate.row);
+    cancelBulkRunRef.current = false;
+    setBulkLoading(true);
+    setBulkBatch(null);
+    setBulkResponse(null);
+
+    try {
+      if (aiEnabled) {
+        const batchId = `local_ai_${Date.now()}`;
+        let sent = 0;
+        let failed = 0;
+        let stoppedOnError = false;
+
+        setBulkBatch({
+          batchId,
+          status: 'processing',
+          progress: {
+            total: candidates.length,
+            sent: 0,
+            failed: 0,
+            pending: candidates.length,
+            cancelled: 0,
+          },
+          results: [],
+          startedAt: new Date().toISOString(),
+        });
+
+        for (let index = 0; index < candidates.length; index += 1) {
+          if (cancelBulkRunRef.current) break;
+
+          const { row, normalizedNumber } = candidates[index];
+          setBulkStage(`Checking ${index + 1}/${candidates.length}: ${normalizedNumber}`);
+
+          try {
+            let chatId = row.whatsappId;
+
+            if (resolveBeforeSend || !chatId) {
+              const resolved = await contactApi.checkNumber(session, normalizedNumber);
+              if (!resolved.exists || !resolved.whatsappId) {
+                throw new Error('Number WhatsApp par registered nahi hai.');
+              }
+              assertResolvedRecipient(normalizedNumber, resolved.number, resolved.whatsappId);
+              chatId = resolved.whatsappId;
+            }
+
+            setBulkRecipients(current =>
+              current.map(item => (item.id === row.id ? { ...item, whatsappId: chatId, status: 'resolved', error: '' } : item)),
+            );
+
+            setBulkStage(`AI writing ${index + 1}/${candidates.length}: ${normalizedNumber}`);
+            let messageText = '';
+            try {
+              messageText = await generateAiMessage(row, recipientPool);
+            } catch (err) {
+              if (!aiFallbackToTemplate) throw err;
+              messageText = renderTemplate(bulkTemplate, row);
+              setBulkRecipients(current =>
+                current.map(item =>
+                  item.id === row.id ? { ...item, error: 'AI failed, template fallback used.' } : item,
+                ),
+              );
+            }
+
+            if (cancelBulkRunRef.current) break;
+
+            setBulkStage(`Sending ${index + 1}/${candidates.length}: ${normalizedNumber}`);
+            const result = await messageApi.sendText(session, chatId, messageText);
+            sent += 1;
+
+            setBulkRecipients(current =>
+              current.map(item => (item.id === row.id ? { ...item, whatsappId: chatId, status: 'sent', error: '' } : item)),
+            );
+            setBulkBatch(current =>
+              current
+                ? {
+                    ...current,
+                    progress: {
+                      ...current.progress,
+                      sent,
+                      failed,
+                      pending: Math.max(candidates.length - sent - failed, 0),
+                    },
+                    results: [
+                      ...(current.results || []),
+                      {
+                        chatId,
+                        status: 'sent',
+                        messageId: result.messageId,
+                        timestamp: result.timestamp
+                          ? new Date(result.timestamp * 1000).toISOString()
+                          : new Date().toISOString(),
+                      },
+                    ],
+                  }
+                : current,
+            );
+          } catch (err) {
+            failed += 1;
+            const error = err instanceof Error ? err.message : 'Send failed.';
+            const antiBanBlocked = /\[baileys-antiban\]|Message blocked|Warm-up limit/i.test(error);
+
+            setBulkRecipients(current =>
+              current.map(item => (item.id === row.id ? { ...item, status: 'failed', error } : item)),
+            );
+            setBulkBatch(current =>
+              current
+                ? {
+                    ...current,
+                    progress: {
+                      ...current.progress,
+                      sent,
+                      failed,
+                      pending: Math.max(candidates.length - sent - failed, 0),
+                    },
+                    results: [
+                      ...(current.results || []),
+                      {
+                        chatId: normalizedNumber,
+                        status: 'failed',
+                        error,
+                        timestamp: new Date().toISOString(),
+                      },
+                    ],
+                  }
+                : current,
+            );
+
+            if (antiBanBlocked || stopOnError) {
+              stoppedOnError = true;
+              if (antiBanBlocked) {
+                setBulkStage('Anti-ban limit reached. Stopping run to protect the account.');
+              }
+              break;
+            }
+          }
+
+          if (index < candidates.length - 1 && !cancelBulkRunRef.current) {
+            const delay = calculateFrontendDelay(bulkDelay, randomizeDelay);
+            setBulkStage(`Waiting ${Math.round(delay / 1000)}s before next message`);
+            await wait(delay);
+          }
+        }
+
+        const cancelled = cancelBulkRunRef.current;
+        const cancelledCount = cancelled || stoppedOnError ? Math.max(candidates.length - sent - failed, 0) : 0;
+        const status = cancelled ? 'cancelled' : stoppedOnError || (sent === 0 && failed > 0) ? 'failed' : 'completed';
+
+        setBulkBatch(current =>
+          current
+            ? {
+                ...current,
+                status,
+                progress: {
+                  ...current.progress,
+                  sent,
+                  failed,
+                  pending: 0,
+                  cancelled: cancelledCount,
+                },
+                completedAt: new Date().toISOString(),
+              }
+            : current,
+        );
+        setBulkResponse({
+          success: !stoppedOnError && sent > 0,
+          timestamp: new Date().toISOString(),
+          messageId: batchId,
+          error: sent > 0 ? undefined : 'AI sequential run me koi message send nahi hua.',
+        });
+        return;
+      }
+
+      const messages: BulkMessageItem[] = [];
+
+      for (let index = 0; index < candidates.length; index += 1) {
+        const { row, normalizedNumber } = candidates[index];
+        setBulkStage(`Checking ${index + 1}/${candidates.length}: ${normalizedNumber}`);
+
+        try {
+          let chatId = row.whatsappId;
+
+          if (resolveBeforeSend || !chatId) {
+            const resolved = await contactApi.checkNumber(session, normalizedNumber);
+            if (!resolved.exists || !resolved.whatsappId) {
+              setBulkRecipients(current =>
+                current.map(item =>
+                  item.id === row.id
+                    ? { ...item, status: 'failed', error: 'Number WhatsApp par registered nahi hai.' }
+                    : item,
+                ),
+              );
+              continue;
+            }
+            assertResolvedRecipient(normalizedNumber, resolved.number, resolved.whatsappId);
+            chatId = resolved.whatsappId;
+          }
+
+          setBulkRecipients(current =>
+            current.map(item => (item.id === row.id ? { ...item, whatsappId: chatId, status: 'resolved', error: '' } : item)),
+          );
+
+          messages.push({
+            chatId,
+            type: 'text',
+            content: { text: bulkTemplate },
+            variables: {
+              ...row.fields,
+              number: normalizedNumber,
+            },
+          });
+        } catch (err) {
+          setBulkRecipients(current =>
+            current.map(item =>
+              item.id === row.id
+                ? { ...item, status: 'failed', error: err instanceof Error ? err.message : 'Number check failed.' }
+                : item,
+            ),
+          );
+        }
+      }
+
+      if (messages.length === 0) {
+        setBulkResponse({
+          success: false,
+          timestamp: new Date().toISOString(),
+          error: 'Koi WhatsApp-valid recipient nahi mila.',
+        });
+        return;
+      }
+
+      setBulkStage(`Starting batch for ${messages.length} messages`);
+      const result = await messageApi.sendBulk(session, {
+        messages,
+        options: {
+          delayBetweenMessages: bulkDelay,
+          randomizeDelay,
+          stopOnError,
+        },
+      });
+
+      setBulkBatch({
+        batchId: result.batchId,
+        status: result.status,
+        progress: {
+          total: result.totalMessages,
+          sent: 0,
+          failed: 0,
+          pending: result.totalMessages,
+          cancelled: 0,
+        },
+      });
+      setBulkResponse({
+        success: true,
+        timestamp: new Date().toISOString(),
+        messageId: result.batchId,
+      });
+    } catch (err) {
+      setBulkResponse({
+        success: false,
+        timestamp: new Date().toISOString(),
+        error: err instanceof Error ? err.message : 'Bulk send failed.',
+      });
+    } finally {
+      setBulkStage('');
+      setBulkLoading(false);
+    }
+  };
+
+  const handleCancelBatch = async () => {
+    if (!session || !bulkBatch?.batchId) return;
+
+    if (isLocalBatch(bulkBatch.batchId)) {
+      cancelBulkRunRef.current = true;
+      setBulkStage('Stopping after current message');
+      return;
+    }
+
+    try {
+      const next = await messageApi.cancelBatch(session, bulkBatch.batchId);
+      setBulkBatch(next);
+    } catch (err) {
+      setBulkResponse({
+        success: false,
+        timestamp: new Date().toISOString(),
+        error: err instanceof Error ? err.message : 'Cancel failed.',
+      });
+    }
+  };`n
   if (loadingSessions) {
     return (
       <div
@@ -961,582 +1735,99 @@ export function MessageTester() {
     );
   }
 
+  const batchDone =
+    bulkBatch && bulkBatch.progress.total > 0
+      ? bulkBatch.progress.sent + bulkBatch.progress.failed + bulkBatch.progress.cancelled
+      : 0;
+  const batchPercent = bulkBatch?.progress.total ? Math.round((batchDone / bulkBatch.progress.total) * 100) : 0;
+
   return (
     <div className="message-tester">
       <PageHeader title={t('messageTester.title')} subtitle={t('messageTester.subtitle')} />
 
-      {sessionsFailed && (
-        <div className="error-banner" role="alert">
-          <AlertCircle size={20} />
-          <span className="error-banner-text">
-            {t('dashboard.loadError')}: {wordReadError(sessionsError.message, t)}
-          </span>
+      {riskStatus && (
+        <div className="batch-panel" role="status">
+          <div className="batch-title"><span>Local protection: {riskStatus.riskState.toUpperCase()}</span><span>Account {riskStatus.accountIdentity}</span></div>
+          <div className="batch-grid">
+            <span>Warm-up: Day {riskStatus.warmupDay}/{riskStatus.warmupDays}</span>
+            <span>Today: {riskStatus.dailySentCount}</span>
+            <span>New contacts: {riskStatus.dailyNewContactCount}/{riskStatus.dailyNewContactLimit}</span>
+            <span>Hourly: {riskStatus.hourlyNewContactCount}/{riskStatus.hourlyNewContactLimit}</span>
+          </div>
+          {riskStatus.cooldownUntil && <div>Cooldown until: {new Date(riskStatus.cooldownUntil).toLocaleString()}</div>}
         </div>
       )}
 
+      <div className="mode-switch" role="tablist" aria-label="Message mode">
+        <button type="button" className={mode === 'single' ? 'active' : ''} onClick={() => setMode('single')}>
+          <Send size={16} />
+          Single
+        </button>
+        <button type="button" className={mode === 'bulk' ? 'active' : ''} onClick={() => setMode('bulk')}>
+          <ListChecks size={16} />
+          Bulk CSV
+        </button>
+      </div>
+
       <div className="tester-panels">
         <div className="compose-panel">
-          <h2 className="eyebrow">{t('messageTester.compose')}</h2>
-
-          <div className="form-group">
-            <label htmlFor="mt-1">{t('messageTester.session')}</label>
-            <select id="mt-1" value={session} onChange={e => setSession(e.target.value)} disabled={isGroupSending}>
-              {sessions.length === 0 && (
-                <option value="">{t(sessionsFailed ? 'dashboard.loadError' : 'messageTester.noReadySessions')}</option>
-              )}
-              {sessions.map(s => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.phone || t('messageTester.sessionOptionPhoneNone')})
-                  {s.status !== 'ready' && ` · ${formatSessionStatus(t, s.status)}`}
-                </option>
-              ))}
-            </select>
-            <span className="hint error" role="status">
-              {sessionAway ? t('numberChecker.stopped.reason409') : ''}
-            </span>
-          </div>
-
-          {/* Bulk carries its own recipient list, so the single-recipient selector is hidden there. */}
-          {messageType !== 'bulk' && (
+          {mode === 'single' ? (
             <>
+              <h2>{t('messageTester.compose')}</h2>
+
               <div className="form-group">
-                {/* A caption, not a label: it names the group, and there is no single control to bind
-                    it to. The buttons are exclusive choices, so each reports its own pressed state. */}
-                <span className="group-label" id="recipient-type-label">
-                  {t('messageTester.recipientType')}
-                </span>
-                <div className="toggle-group" role="group" aria-labelledby="recipient-type-label">
+                <label>{t('messageTester.session')}</label>
+                <select value={session} onChange={e => setSession(e.target.value)}>
+                  {sessions.length === 0 && <option value="">{t('messageTester.noReadySessions')}</option>}
+                  {sessions.map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.phone || t('messageTester.sessionOptionPhoneNone')})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label>{t('messageTester.recipientType')}</label>
+                <div className="toggle-group">
                   <button
                     type="button"
-                    aria-pressed={recipientType === 'personal'}
                     className={recipientType === 'personal' ? 'active' : ''}
                     onClick={() => setRecipientType('personal')}
-                    disabled={isGroupSending}
                   >
                     {t('messageTester.personal')}
                   </button>
-                  {canReadGroups && (
-                    <button
-                      type="button"
-                      aria-pressed={recipientType === 'group'}
-                      className={recipientType === 'group' ? 'active' : ''}
-                      onClick={() => setRecipientType('group')}
-                      disabled={isGroupSending}
-                    >
-                      {t('messageTester.group')}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className={recipientType === 'group' ? 'active' : ''}
+                    onClick={() => setRecipientType('group')}
+                  >
+                    {t('messageTester.group')}
+                  </button>
                 </div>
               </div>
 
               <div className="form-group">
-                {canReadGroups && recipientType === 'group' ? (
-                  <>
-                    <span className="group-label" id="group-picker-label">
-                      {t('messageTester.selectGroup')}
-                    </span>
-                    <GroupPicker
-                      groups={groups}
-                      selectedIds={selectedGroups}
-                      onChange={setSelectedGroups}
-                      loading={loadingGroups}
-                      loadFailed={groupsFailed || sessionAway}
-                      limit={BULK_MAX_RECIPIENTS}
-                      labelledBy="group-picker-label"
-                      disabled={isGroupSending}
-                    />
-                    <span className="hint">
-                      {messageType === 'forward'
-                        ? t('messageTester.forwardUsesFirstGroup')
-                        : t('messageTester.selectGroupHint')}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <label htmlFor="mt-13">{t('messageTester.recipientPhone')}</label>
-                    <input
-                      id="mt-13"
-                      type="tel"
-                      value={recipient}
-                      onChange={e => setRecipient(e.target.value)}
-                      placeholder="+62812345678"
-                    />
-                    <span className="hint">{t('messageTester.phoneHint')}</span>
-                  </>
-                )}
-              </div>
-            </>
-          )}
-
-          {/* A multi-group run sends what was on screen when it started, so the fields are locked until it
-              ends or is cancelled; Cancel sits outside, so it stays usable. */}
-          <fieldset className="composer-fields" disabled={isGroupSending}>
-            <div className="form-group">
-              <span className="group-label" id="message-type-label">
-                {t('messageTester.messageType')}
-              </span>
-              <div className="toggle-group toggle-group-wrap" role="group" aria-labelledby="message-type-label">
-                {availableMessageTypes.map(type => (
-                  <button
-                    key={type}
-                    type="button"
-                    aria-pressed={messageType === type}
-                    className={messageType === type ? 'active' : ''}
-                    onClick={() => {
-                      // A picked file's mimetype is bound to the category active at pick time, so dropping the
-                      // category would route stale bytes to the wrong send-${type} endpoint — clear it.
-                      if (type !== messageType) {
-                        clearMediaFile();
-                        if (type === 'bulk' || messageType === 'bulk') {
-                          setMediaUrl('');
-                          setBulkMediaKindChosen(false);
-                        }
-                      }
-                      setMessageType(type);
-                    }}
-                  >
-                    {t(`messageTester.types.${type}`)}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {messageType === 'text' && (
-              <div className="form-group">
-                <label htmlFor="mt-2">{t('messageTester.messageContent')}</label>
-                <textarea
-                  id="mt-2"
-                  value={content}
-                  onChange={e => setContent(e.target.value)}
-                  placeholder={t('messageTester.messagePlaceholder')}
-                  rows={5}
-                />
-                {tooLongHint(content, MESSAGE_TEXT_MAX_LENGTH, placeholderHint)}
-              </div>
-            )}
-
-            {isMediaMessageType && (
-              <>
-                {mediaSourceFields}
-                {messageType !== 'audio' && messageType !== 'sticker' && (
-                  <div className="form-group">
-                    <label htmlFor="mt-14">
-                      {messageType === 'document' ? t('messageTester.filename') : t('messageTester.caption')} (
-                      {t('common.optional')})
-                    </label>
-                    <input
-                      id="mt-14"
-                      type="text"
-                      value={content}
-                      onChange={e => setContent(e.target.value)}
-                      placeholder={
-                        messageType === 'document'
-                          ? t('messageTester.filenamePlaceholder')
-                          : t('messageTester.captionPlaceholder')
-                      }
-                    />
-                    {tooLongHint(content, mediaContentMax, placeholderHint)}
-                  </div>
-                )}
-              </>
-            )}
-
-            {messageType === 'location' && (
-              <>
-                <div className="form-row">
-                  <div className="form-group">
-                    <label htmlFor="mt-4">{t('messageTester.locationLatitude')}</label>
-                    <input
-                      id="mt-4"
-                      type="number"
-                      step="any"
-                      min={-90}
-                      max={90}
-                      value={latitude}
-                      onChange={e => setLatitude(e.target.value)}
-                      placeholder="-6.2088"
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label htmlFor="mt-5">{t('messageTester.locationLongitude')}</label>
-                    <input
-                      id="mt-5"
-                      type="number"
-                      step="any"
-                      min={-180}
-                      max={180}
-                      value={longitude}
-                      onChange={e => setLongitude(e.target.value)}
-                      placeholder="106.8456"
-                    />
-                  </div>
-                </div>
-                <div className="form-group">
-                  <label htmlFor="mt-15">
-                    {t('messageTester.locationDescription')} ({t('common.optional')})
-                  </label>
-                  <input
-                    id="mt-15"
-                    type="text"
-                    value={locationDescription}
-                    onChange={e => setLocationDescription(e.target.value)}
-                  />
-                  {tooLongHint(locationDescription.trim(), LOCATION_TEXT_MAX_LENGTH)}
-                </div>
-                <div className="form-group">
-                  <label htmlFor="mt-16">
-                    {t('messageTester.locationAddress')} ({t('common.optional')})
-                  </label>
-                  <input
-                    id="mt-16"
-                    type="text"
-                    value={locationAddress}
-                    onChange={e => setLocationAddress(e.target.value)}
-                  />
-                  {tooLongHint(locationAddress.trim(), LOCATION_TEXT_MAX_LENGTH)}
-                </div>
-              </>
-            )}
-
-            {messageType === 'contact' && (
-              <>
-                <div className="form-group">
-                  <label htmlFor="mt-6">{t('messageTester.contactName')}</label>
-                  <input
-                    id="mt-6"
-                    type="text"
-                    value={contactName}
-                    onChange={e => setContactName(e.target.value)}
-                    placeholder={t('messageTester.contactNamePlaceholder')}
-                  />
-                  {tooLongHint(contactName.trim(), CONTACT_NAME_MAX_LENGTH)}
-                </div>
-                <div className="form-group">
-                  <label htmlFor="mt-7">{t('messageTester.contactNumber')}</label>
-                  <input
-                    id="mt-7"
-                    type="tel"
-                    value={contactNumber}
-                    onChange={e => setContactNumber(e.target.value)}
-                    placeholder="+62812345678"
-                  />
-                  {tooLongHint(contactNumber.trim(), CONTACT_NUMBER_MAX_LENGTH)}
-                </div>
-              </>
-            )}
-
-            {messageType === 'poll' && (
-              <>
-                <div className="form-group">
-                  <label htmlFor="mt-8">{t('messageTester.pollQuestion')}</label>
-                  <input
-                    id="mt-8"
-                    type="text"
-                    value={pollQuestion}
-                    onChange={e => setPollQuestion(e.target.value)}
-                    placeholder={t('messageTester.pollQuestionPlaceholder')}
-                  />
-                  {tooLongHint(pollQuestion.trim(), POLL_NAME_MAX_LENGTH)}
-                </div>
-                <div className="form-group">
-                  <label>{t('messageTester.pollOptions')}</label>
-                  {pollOptions.map((option, index) => (
-                    <Fragment key={index}>
-                      <div className="poll-option-row">
-                        <input
-                          type="text"
-                          value={option}
-                          onChange={e => setPollOptions(prev => prev.map((o, i) => (i === index ? e.target.value : o)))}
-                          placeholder={t('messageTester.pollOptionPlaceholder', { index: index + 1 })}
-                        />
-                        <button
-                          type="button"
-                          className="remove-option-btn"
-                          onClick={() => setPollOptions(prev => prev.filter((_, i) => i !== index))}
-                          disabled={pollOptions.length <= 2}
-                          aria-label={t('messageTester.removeOption')}
-                        >
-                          <X size={14} />
-                        </button>
-                      </div>
-                      {tooLongHint(option.trim(), POLL_OPTION_MAX_LENGTH)}
-                    </Fragment>
-                  ))}
-                  <button
-                    type="button"
-                    className="add-option-btn"
-                    onClick={() => setPollOptions(prev => [...prev, ''])}
-                    disabled={pollOptions.length >= 12}
-                  >
-                    <Plus size={14} /> {t('messageTester.addOption')}
-                  </button>
-                  <span className="hint">{t('messageTester.pollOptionsHint')}</span>
-                </div>
-                <div className="form-group">
-                  <label className="checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={allowMultipleAnswers}
-                      onChange={e => setAllowMultipleAnswers(e.target.checked)}
-                    />
-                    {t('messageTester.allowMultipleAnswers')}
-                  </label>
-                </div>
-              </>
-            )}
-
-            {canReadMessages && messageType === 'forward' && (
-              <>
-                <div className="form-group">
-                  <label htmlFor="mt-17">
-                    {t('messageTester.forwardFromChatId')} ({t('common.optional')})
-                  </label>
-                  <input
-                    id="mt-17"
-                    type="text"
-                    dir="ltr"
-                    value={forwardFrom}
-                    onChange={e => setForwardFrom(e.target.value)}
-                    placeholder={
-                      (recipientType === 'group' ? selectedGroups[0] : recipient) ||
-                      t('messageTester.forwardFromPlaceholder')
-                    }
-                  />
-                  <span className="hint">{t('messageTester.forwardFromHint')}</span>
-                </div>
-                <div className="form-group">
-                  <label htmlFor="mt-9">{t('messageTester.forwardToChatId')}</label>
-                  <input
-                    id="mt-9"
-                    type="text"
-                    dir="ltr"
-                    value={forwardTo}
-                    onChange={e => setForwardTo(e.target.value)}
-                    placeholder={t('messageTester.forwardToPlaceholder')}
-                  />
-                </div>
-                <div className="form-group">
-                  <label htmlFor="mt-10">{t('messageTester.forwardMessageId')}</label>
-                  <input
-                    id="mt-10"
-                    type="text"
-                    dir="ltr"
-                    value={forwardMessageId}
-                    onChange={e => setForwardMessageId(e.target.value)}
-                  />
-                  <span className="hint">{t('messageTester.forwardMessageIdHint')}</span>
-                </div>
-              </>
-            )}
-
-            {messageType === 'bulk' && (
-              <>
-                <div className="form-group">
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      marginBottom: '0.5rem',
-                    }}
-                  >
-                    <label htmlFor="mt-11" style={{ marginBottom: 0 }}>
-                      {t('messageTester.bulkRecipients')}
-                    </label>
-                    <button type="button" className="browse-btn" onClick={() => bulkFileInputRef.current?.click()}>
-                      <Upload size={14} /> {t('messageTester.bulkRecipientsUpload')}
-                    </button>
-                    <input
-                      ref={bulkFileInputRef}
-                      type="file"
-                      accept=".txt,.csv"
-                      style={{ display: 'none' }}
-                      onChange={handleBulkFileChange}
-                    />
-                  </div>
-                  <textarea
-                    id="mt-11"
-                    dir="ltr"
-                    value={bulkRecipients}
-                    onChange={e => setBulkRecipients(e.target.value)}
-                    placeholder={t('messageTester.bulkRecipientsPlaceholder')}
-                    rows={4}
-                  />
-                  <span className="hint">
-                    {t('messageTester.bulkRecipientsHint')} ·{' '}
-                    {t('messageTester.bulkRecipientsCount', { count: bulkRecipientList.length })}
-                    {linesLeftOut > 0 && (
-                      <>
-                        {' · '}
-                        <span className="lines-left-out">
-                          {t('messageTester.bulkLinesLeftOut', { count: linesLeftOut })}
-                        </span>
-                      </>
-                    )}
-                  </span>
-                </div>
-                {canUseTemplates && (
-                  <div className="form-group">
-                    <label htmlFor="mt-19">
-                      {t('messageTester.bulkTemplate')} ({t('common.optional')})
-                    </label>
+                <label>
+                  {recipientType === 'group' ? t('messageTester.selectGroup') : t('messageTester.recipientPhone')}
+                </label>
+                {recipientType === 'group' ? (`n                  <>
                     <select
-                      id="mt-19"
-                      value={untouchedTemplate?.id ?? ''}
-                      onChange={e => insertTemplate(e.target.value)}
+                      value={selectedGroup}
+                      onChange={e => setSelectedGroup(e.target.value)}
+                      disabled={loadingGroups || groups.length === 0}
                     >
-                      <option value="">
-                        {templates.length > 0
-                          ? t('messageTester.bulkTemplateChoose')
-                          : templatesQuery.isLoading
-                            ? t('common.loading')
-                            : t(templatesQuery.isError ? 'templates.empty.loadErrorTitle' : 'templates.empty.title')}
-                      </option>
-                      {templates.map(template => (
-                        <option key={template.id} value={template.id}>
-                          {template.name}
+                      {loadingGroups && <option value="">{t('messageTester.loadingGroups')}</option>}
+                      {!loadingGroups && groups.length === 0 && (
+                        <option value="">{t('messageTester.noGroupsFound')}</option>
+                      )}
+                      {groups.map(g => (
+                        <option key={g.id} value={g.id}>
+                          {g.name}
                         </option>
                       ))}
                     </select>
-                  </div>
-                )}
-                <div className="form-group">
-                  <label htmlFor="mt-12">{t('messageTester.messageContent')}</label>
-                  <textarea
-                    id="mt-12"
-                    value={content}
-                    onChange={e => setContent(e.target.value)}
-                    placeholder={t('messageTester.messagePlaceholder')}
-                    rows={4}
-                  />
-                  <span className="hint error" role="status">
-                    {bulkAudioWithText
-                      ? t('messageTester.bulkAudioNoCaption')
-                      : bulkCaptionTooLong
-                        ? t('messageTester.bulkCaptionTooLong', {
-                            max: BULK_CAPTION_MAX_LENGTH,
-                            count: captionLength(content),
-                          })
-                        : bulkTextTooLong
-                          ? t('common.fieldTooLong', { max: MESSAGE_TEXT_MAX_LENGTH, count: captionLength(content) })
-                          : placeholderHint}
-                  </span>
-                </div>
-                {mediaSourceFields}
-                {bulkAttachment && (
-                  <div className="form-group">
-                    <span className="group-label" id="bulk-media-kind-label">
-                      {t('messageTester.bulkMediaKind')}
-                    </span>
-                    <div
-                      className="toggle-group toggle-group-wrap bulk-media-kind"
-                      role="group"
-                      aria-labelledby="bulk-media-kind-label"
-                    >
-                      {BULK_MEDIA_KINDS.map(kind => (
-                        <button
-                          key={kind}
-                          type="button"
-                          aria-pressed={bulkMediaKind === kind}
-                          className={bulkMediaKind === kind ? 'active' : ''}
-                          onClick={() => {
-                            setBulkMediaKind(kind);
-                            setBulkMediaKindChosen(true);
-                          }}
-                        >
-                          {t(`messageTester.types.${kind}`)}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                <div className="form-group">
-                  <label htmlFor="mt-18">
-                    {t('messageTester.bulkDelay')} ({t('common.optional')})
-                  </label>
-                  <input
-                    id="mt-18"
-                    type="number"
-                    min={1000}
-                    max={60000}
-                    step={500}
-                    value={bulkDelay}
-                    onChange={e => setBulkDelay(e.target.value)}
-                    placeholder="3000"
-                  />
-                  <span className="hint">{t('messageTester.bulkDelayHint')}</span>
-                </div>
-                <div className="form-group">
-                  <label className="checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={bulkRandomizeDelay}
-                      onChange={e => setBulkRandomizeDelay(e.target.checked)}
-                    />
-                    {t('messageTester.bulkRandomizeDelay')}
-                  </label>
-                </div>
-                <div className="form-group">
-                  <label className="checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={bulkStopOnError}
-                      onChange={e => setBulkStopOnError(e.target.checked)}
-                    />
-                    {t('messageTester.bulkStopOnError')}
-                  </label>
-                </div>
-              </>
-            )}
-          </fieldset>
-
-          <button
-            className="send-btn"
-            // A send can be answered before the second click of a double click comes.
-            onClick={event => {
-              if (event.detail < 2) handleSend();
-            }}
-            disabled={isSendDisabled}
-          >
-            {isLoading ? <Loader2 className="animate-spin" size={18} /> : <Send size={18} />}
-            {isLoading ? t('messageTester.sending') : canWrite ? t('messageTester.send') : t('messageTester.viewOnly')}
-          </button>
-          <div className="group-send-status">
-            <span role="status">
-              {groupSendProgress
-                ? t('messageTester.sendingProgress', groupSendProgress)
-                : sameBatchRuns
-                  ? t('messageTester.sending')
-                  : ''}
-            </span>
-            {isGroupSending && (
-              <button
-                type="button"
-                className="batch-cancel-btn"
-                ref={groupCancelRef}
-                onClick={cancelGroupSend}
-                aria-disabled={groupSendCancelling}
-              >
-                {groupSendCancelling ? t('messageTester.batch.cancelling') : t('common.cancel')}
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="response-panel">
-          <h2 className="eyebrow" ref={responseTitleRef} tabIndex={-1}>
-            {t('messageTester.responseTitle')}
-          </h2>
-
-          {response && (
-            <>
-              <div
-                className={`response-status ${response.success ? 'success' : response.uncertain ? 'warning' : 'error'}`}
-              >
-                {response.success ? (
-                  <>
-                    <CheckCircle size={20} />
-                    <span>{t('messageTester.successLabel')}</span>
+                    <span className="hint">{t('messageTester.selectGroupHint')}</span>
                   </>
                 ) : response.uncertain ? (
                   <>
@@ -1545,8 +1836,13 @@ export function MessageTester() {
                   </>
                 ) : (
                   <>
-                    <XCircle size={20} />
-                    <span>{t('messageTester.failedLabel')}</span>
+                    <input
+                      type="text"
+                      value={recipient}
+                      onChange={e => setRecipient(e.target.value)}
+                      placeholder="+62812345678"
+                    />
+                    <span className="hint">{t('messageTester.phoneHint')}</span>
                   </>
                 )}
                 {/* `<code>` earns both halves from index.css with no new rule: a monospace face, and the
@@ -1556,95 +1852,430 @@ export function MessageTester() {
                 {response.status !== undefined && <code>HTTP {response.status}</code>}
               </div>
 
-              {response.uncertain && (
-                <div className="response-uncertain-note" role="alert">
-                  {t('messageTester.sendUncertain')}
+              <div className="form-group">
+                <label>{t('messageTester.messageType')}</label>
+                <div className="toggle-group">
+                  {messageTypes.map(type => (
+                    <button
+                      type="button"
+                      key={type}
+                      className={messageType === type ? 'active' : ''}
+                      onClick={() => setMessageType(type)}
+                    >
+                      {t(`messageTester.types.${type}`)}
+                    </button>
+                  ))}
                 </div>
+              </div>
+
+              {messageType === 'text' ? (
+                <div className="form-group">
+                  <label>{t('messageTester.messageContent')}</label>
+                  <textarea
+                    value={content}
+                    onChange={e => setContent(e.target.value)}
+                    placeholder={t('messageTester.messagePlaceholder')}
+                    rows={5}
+                  />
+                </div>
+              ) : (
+                <>
+                  <div className="form-group">
+                    <label>{t('messageTester.mediaUrl')}</label>
+                    <input
+                      type="text"
+                      value={mediaUrl}
+                      onChange={e => setMediaUrl(e.target.value)}
+                      placeholder="https://example.com/file.jpg"
+                    />`n                  </div>
+                  {messageType !== 'audio' && (
+                    <div className="form-group">
+                      <label>
+                        {messageType === 'document' ? t('messageTester.filename') : t('messageTester.caption')} (
+                        {t('common.optional')})
+                      </label>
+                      <input
+                        type="text"
+                        value={content}
+                        onChange={e => setContent(e.target.value)}
+                        placeholder={
+                          messageType === 'document'
+                            ? t('messageTester.filenamePlaceholder')
+                            : t('messageTester.captionPlaceholder')
+                        }
+                      />
+                    </div>
+                  )}
+                </>
               )}
 
-              <div className="response-details">
-                <div className="detail-row">
-                  <span className="detail-label">{t('messageTester.response.timestamp')}</span>
-                  <span className="detail-value">{response.timestamp}</span>
+              <button
+                type="button"
+                className="send-btn"
+                onClick={handleSend}
+                disabled={!canWrite || isLoading || !session || (recipientType === 'group' ? !selectedGroup : !recipient)}
+              >
+                {isLoading ? <Loader2 className="animate-spin" size={18} /> : <Send size={18} />}
+                {isLoading ? t('messageTester.sending') : canWrite ? t('messageTester.send') : t('messageTester.viewOnly')}
+              </button>
+            </>
+          ) : (
+            <>
+              <h2>Bulk Composer</h2>
+
+              <div className="form-group">
+                <label>{t('messageTester.session')}</label>
+                <select value={session} onChange={e => setSession(e.target.value)}>
+                  {sessions.length === 0 && <option value="">{t('messageTester.noReadySessions')}</option>}
+                  {sessions.map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.phone || t('messageTester.sessionOptionPhoneNone')})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label>CSV Import</label>
+                <div className="csv-actions">
+                  <label className="file-picker">
+                    <Upload size={16} />
+                    Import CSV
+                    <input type="file" accept=".csv,text/csv" onChange={handleCsvFile} />
+                  </label>
+                  <button type="button" className="secondary-btn" onClick={() => importCsv(csvText)}>
+                    <FileText size={16} />
+                    Parse
+                  </button>
                 </div>
-                {response.messageId && (
-                  <div className="detail-row">
-                    <span className="detail-label">{t('messageTester.response.messageId')}</span>
-                    <span className="detail-value mono">{response.messageId}</span>
-                  </div>
+                <textarea value={csvText} onChange={e => setCsvText(e.target.value)} rows={5} />
+                <span className="hint">
+                  CSV headers kuch bhi ho sakte hain. Import ke baad placeholders headers se banenge.
+                </span>
+              </div>
+
+              <div className="form-row">
+                <div className="form-group">
+                  <label>Phone Column</label>
+                  <select value={phoneColumnKey} onChange={e => setPhoneColumnKey(e.target.value)}>
+                    {placeholderColumns.map(column => (
+                      <option key={column.key} value={column.key}>
+                        {column.label} ({`{{${column.key}}}`})
+                      </option>
+                    ))}
+                  </select>
+                  <span className="hint">Is column se WhatsApp number read hoga.</span>
+                </div>
+                <div className="form-group">
+                  <label>Default Country Code</label>
+                  <input value={defaultCountryCode} onChange={e => setDefaultCountryCode(e.target.value)} />
+                </div>
+              </div>
+
+              <div className="form-row">
+                <div className="form-group">
+                  <label>Delay</label>
+                  <input
+                    type="number"
+                    min={1000}
+                    max={60000}
+                    step={500}
+                    value={bulkDelay}
+                    onChange={e => setBulkDelay(Number(e.target.value))}
+                  />
+                  <span className="hint">Milliseconds between messages</span>
+                </div>
+                <div className="form-group">
+                  <label>AI Model</label>
+                  <input value={aiModel} onChange={e => setAiModel(e.target.value)} disabled={!aiEnabled} />
+                  <span className="hint">Example: gpt-4.1-mini</span>
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label>Saved Template</label>
+                <select value={selectedTemplateId} onChange={e => handleTemplateSelect(e.target.value)}>
+                  <option value="">New template</option>
+                  {bulkTemplates.map(template => (
+                    <option key={template.id} value={template.id}>
+                      {template.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label>Template Name</label>
+                <input value={bulkTemplateName} onChange={e => setBulkTemplateName(e.target.value)} />
+              </div>
+
+              <div className="form-group">
+                <label>Message Template</label>
+                <div className="placeholder-row">
+                  {placeholderColumns.map(column => (
+                    <button type="button" key={column.key} onClick={() => insertPlaceholder(column.key)} title={column.label}>
+                      {`{{${column.key}}}`}
+                    </button>
+                  ))}
+                </div>
+                <textarea value={bulkTemplate} onChange={e => setBulkTemplate(e.target.value)} rows={7} />
+              </div>
+
+              <div className={`ai-box ${aiEnabled ? 'enabled' : ''}`}>
+                <label className="ai-toggle">
+                  <input type="checkbox" checked={aiEnabled} onChange={e => setAiEnabled(e.target.checked)} />
+                  <span>
+                    <Sparkles size={16} />
+                    AI enable
+                  </span>
+                </label>
+
+                {aiEnabled && (
+                  <>
+                    <div className="form-group">
+                      <label>AI Instruction</label>
+                      <textarea
+                        value={aiInstruction}
+                        onChange={e => setAiInstruction(e.target.value)}
+                        rows={4}
+                        placeholder="Kis tone, language, offer, CTA aur style me message chahiye..."
+                      />
+                      <span className="hint">
+                        AI har CSV row ke fields se unique message banayega. Template base direction ki tarah use hoga.
+                      </span>
+                    </div>
+
+                    <div className="form-row">
+                      <div className="form-group">
+                        <label>Creativity</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={1.2}
+                          step={0.05}
+                          value={aiTemperature}
+                          onChange={e => setAiTemperature(Number(e.target.value))}
+                        />
+                      </div>
+                      <div className="form-group ai-preview-action">
+                        <label>Preview</label>
+                        <button type="button" className="secondary-btn" onClick={handleAiPreview} disabled={aiPreviewLoading}>
+                          {aiPreviewLoading ? <Loader2 className="animate-spin" size={16} /> : <Sparkles size={16} />}
+                          Generate AI Preview
+                        </button>
+                      </div>
+                    </div>
+
+                    <label className="inline-check">
+                      <input
+                        type="checkbox"
+                        checked={aiFallbackToTemplate}
+                        onChange={e => setAiFallbackToTemplate(e.target.checked)}
+                      />
+                      AI fail ho to template fallback use karo
+                    </label>
+                  </>
                 )}
-                {response.error && (
-                  <div className="detail-row">
-                    <span className="detail-label">{t('messageTester.response.error')}</span>
-                    <span className="detail-value" style={{ color: 'var(--error-text)' }}>
-                      {wordReadError(response.error, t)}
-                    </span>
-                  </div>
-                )}
-                {response.groups && (
-                  <div className="detail-row">
-                    <span className="detail-label">{t('messageTester.response.groups')}</span>
-                    <span className="detail-value">
-                      {t('messageTester.groupsSentSummary', {
-                        sent: response.groups.sent,
-                        total: response.groups.total,
-                      })}
-                    </span>
-                  </div>
-                )}
-                {response.groups && response.groups.failures.length > 0 && (
-                  <div className="detail-row group-failures">
-                    <span className="detail-label">{t('messageTester.response.error')}</span>
-                    <ul className="detail-value">
-                      {response.groups.failures.map(failure => (
-                        <li key={failure.id}>
-                          <strong>{failure.name}</strong>: {wordReadError(failure.error, t)}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {response.groups && response.groups.notSent > 0 && (
-                  <div className="detail-row">
-                    <span className="detail-label">{t('messageTester.response.notSent')}</span>
-                    <span className="detail-value">
-                      {response.groups.stoppedBy === 'refusal'
-                        ? response.groups.refusedWith === undefined
-                          ? t('messageTester.groupSendStoppedNoAnswer', { count: response.groups.notSent })
-                          : t('messageTester.groupSendStopped', {
-                              count: response.groups.notSent,
-                              status: response.groups.refusedWith,
-                            })
-                        : t('messageTester.groupSendCancelled', { count: response.groups.notSent })}
-                    </span>
-                  </div>
-                )}
+              </div>
+
+              <div className="bulk-options">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={resolveBeforeSend}
+                    onChange={e => setResolveBeforeSend(e.target.checked)}
+                  />
+                  Check WhatsApp numbers before sending
+                </label>
+                <label>
+                  <input type="checkbox" checked={randomizeDelay} onChange={e => setRandomizeDelay(e.target.checked)} />
+                  Randomize delay
+                </label>
+                <label>
+                  <input type="checkbox" checked={stopOnError} onChange={e => setStopOnError(e.target.checked)} />
+                  Stop batch on first error
+                </label>
+              </div>
+
+              <div className="bulk-button-row">
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={handleSaveTemplate}
+                  disabled={!canWrite || savingTemplate || !session || !bulkTemplateName.trim() || !bulkTemplate.trim()}
+                >
+                  {savingTemplate ? <Loader2 className="animate-spin" size={16} /> : <Save size={16} />}
+                  Save Template
+                </button>
+                <button
+                  type="button"
+                  className="send-btn"
+                  onClick={handleBulkSend}
+                  disabled={!canWrite || bulkLoading || !session || recipientStats.valid === 0 || !bulkTemplate.trim()}
+                >
+                  {bulkLoading ? <Loader2 className="animate-spin" size={18} /> : <Send size={18} />}
+                  {bulkLoading ? bulkStage || 'Preparing...' : canWrite ? 'Start Bulk Send' : t('messageTester.viewOnly')}
+                </button>
               </div>
             </>
           )}
+        </div>
 
-          {batches.map(batch => (
-            <BatchPanel
-              key={batch.batchId}
-              batch={batch}
-              canRead={canReadMessages}
-              // The gateway allows a client 100 requests a minute, so several batches share the pace of one.
-              readEveryMs={2000 * batches.length}
-              onState={setBatchState}
-            />
-          ))}
+        <div className="response-panel">
+          {mode === 'single' ? (
+            <>
+              <h2>{t('messageTester.responseTitle')}</h2>
 
-          {response ? (
-            <div className="response-json">
-              <pre>{JSON.stringify(response, null, 2)}</pre>
-            </div>
+              {response ? (
+                <>
+                  <div className={`response-status ${response.success ? 'success' : 'error'}`}>
+                    {response.success ? (
+                      <>
+                        <CheckCircle size={20} />
+                        <span>{t('messageTester.successLabel')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <XCircle size={20} />
+                        <span>{t('messageTester.failedLabel')}</span>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="response-details">
+                    <div className="detail-row">
+                      <span className="detail-label">{t('messageTester.response.timestamp')}</span>
+                      <span className="detail-value">{response.timestamp}</span>
+                    </div>
+                    {response.messageId && (
+                      <div className="detail-row">
+                        <span className="detail-label">{t('messageTester.response.messageId')}</span>
+                        <span className="detail-value mono">{response.messageId}</span>
+                      </div>
+                    )}
+                    {response.error && (
+                      <div className="detail-row">
+                        <span className="detail-label">{t('messageTester.response.error')}</span>
+                        <span className="detail-value" style={{ color: '#DC2626' }}>
+                          {response.error}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="response-json">
+                    <pre>{JSON.stringify(response, null, 2)}</pre>
+                  </div>
+                </>
+              ) : (
+                <div className="response-empty">
+                  <p>{t('messageTester.responseEmpty')}</p>
+                </div>
+              )}
+            </>
           ) : (
-            batches.length === 0 && (
-              <div className="response-empty">
-                <p>{t('messageTester.responseEmpty')}</p>
+            <>
+              <h2>Bulk Preview</h2>
+
+              <div className="bulk-stats">
+                <div>
+                  <strong>{recipientStats.total}</strong>
+                  <span>Imported</span>
+                </div>
+                <div>
+                  <strong>{recipientStats.valid}</strong>
+                  <span>Valid</span>
+                </div>
+                <div>
+                  <strong>{recipientStats.invalid}</strong>
+                  <span>Needs fix</span>
+                </div>
               </div>
-            )
-          )}
+
+              <div className="preview-toolbar">
+                <label>
+                  <Eye size={16} />
+                  Preview row
+                </label>
+                <select value={previewRecipientId} onChange={e => setPreviewRecipientId(e.target.value)}>
+                  {bulkRecipients.length === 0 && <option value="">Sample preview</option>}
+                  {bulkRecipients.map(row => (
+                    <option key={row.id} value={row.id}>
+                      {getRecipientLabel(row, csvColumns)} - {normalizePhone(getRecipientPhone(row, phoneColumnKey), defaultCountryCode)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="whatsapp-preview">
+                <div className="preview-meta">
+                  <span>{getRecipientLabel(previewRecipient, placeholderColumns)}</span>
+                  <span>{normalizePhone(getRecipientPhone(previewRecipient, phoneColumnKey), defaultCountryCode)}</span>
+                </div>
+                <div className="message-bubble">{renderedPreview}</div>
+              </div>
+
+              {bulkRecipients.length > 0 && (
+                <div className="recipient-table">
+                  <div className="recipient-table-head">
+                    <span>Recipient</span>
+                    <span>Phone</span>
+                    <span>Status</span>
+                  </div>
+                  {bulkRecipients.slice(0, 8).map(row => (
+                    <div className="recipient-row" key={row.id}>
+                      <span>{getRecipientLabel(row, csvColumns)}</span>
+                      <span>{normalizePhone(getRecipientPhone(row, phoneColumnKey), defaultCountryCode)}</span>
+                      <span className={`recipient-status ${row.status || 'ready'}`}>{row.error || row.status || 'ready'}</span>
+                    </div>
+                  ))}
+                  {bulkRecipients.length > 8 && <div className="table-more">+{bulkRecipients.length - 8} more rows</div>}
+                </div>
+              )}
+
+              {bulkBatch && (
+                <div className="batch-panel">
+                  <div className="batch-title">
+                    <span>Batch {bulkBatch.status}</span>
+                    {!isTerminalBatch(bulkBatch.status) && (
+                      <button type="button" onClick={handleCancelBatch}>
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                  <div className="progress-track">
+                    <div className="progress-fill" style={{ width: `${batchPercent}%` }} />
+                  </div>
+                  <div className="batch-grid">
+                    <span>Sent: {bulkBatch.progress.sent}</span>
+                    <span>Failed: {bulkBatch.progress.failed}</span>
+                    <span>Pending: {bulkBatch.progress.pending}</span>
+                    <span>{batchPercent}%</span>
+                  </div>
+                  {!isTerminalBatch(bulkBatch.status) && !isLocalBatch(bulkBatch.batchId) && (
+                    <button
+                      type="button"
+                      className="secondary-btn refresh-btn"
+                      onClick={async () => {
+                        if (!isLocalBatch(bulkBatch.batchId)) {
+                          setBulkBatch(await messageApi.getBatchStatus(session, bulkBatch.batchId));
+                        }
+                      }}
+                    >
+                      <RefreshCw size={16} />
+                      Refresh
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {bulkResponse && (
+                <div className={`response-status ${bulkResponse.success ? 'success' : 'error'}`}>
+                  {bulkResponse.success ? <CheckCircle size={20} /> : <XCircle size={20} />}
+                  <span>{bulkResponse.error || (bulkResponse.messageId ? `ID: ${bulkResponse.messageId}` : 'Ready')}</span>
+                </div>
+              )}
+            </>`n          )}
         </div>
       </div>
     </div>

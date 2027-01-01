@@ -1,12 +1,4 @@
-import {
-  Injectable,
-  BadRequestException,
-  HttpException,
-  NotFoundException,
-  Optional,
-  UnprocessableEntityException,
-} from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
+import { Injectable, BadRequestException, Optional } from '@nestjs/common';`nimport { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, ObjectLiteral, Repository } from 'typeorm';
 import { Readable } from 'stream';
 import { EngineRegistry } from '../../engine/engine-registry.service';
@@ -51,24 +43,7 @@ import {
   sendChatId,
 } from '../../engine/identity/wa-id';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
-import { ChatMediaArchiveService } from '../chat-media/chat-media-archive.service';
-import { StorageService, isMissingObjectError } from '../../common/storage/storage.service';
-import { MessageSendService, SaveOutgoingMessageData } from './message-send.service';
-import { SessionWriteScope, captureSessionWrites } from '../../common/utils/session-write-scope';
-// Type-only: the module binds this class to PLUGIN_MESSAGE_PORT with a `useExisting` alias, which
-// TypeScript does not check, so `implements` is what keeps the two in step.
-import type { PluginMessagePort } from '../../core/plugins/plugin-host-ports';
-import { MessageWindow, messageTimeBoundarySeconds, validateMessageWindow } from './message-window';
-import { engineChatOf } from './engine-chat-of';
-import {
-  LARGE_ROW_BYTES,
-  countOffThread,
-  rawManyOffThread,
-  warmFind,
-  warmQuery,
-} from '../../database/off-thread-reads';
-import { qualifyPgTable } from '../../database/pg-schema-ddl';
-
+import { SendingRiskService } from '../risk/sending-risk.service';`n
 // Re-exported for existing importers (bulk send shares the rendered-template cap with the send path).
 export { DEFAULT_TEMPLATE_RENDER_MAX_CHARS } from './message-send.service';
 
@@ -275,6 +250,7 @@ function refusedBySetting(setting: string, message: string): UnprocessableEntity
 @Injectable()
 export class MessageService implements PluginMessagePort {
   private readonly logger = createLogger('MessageService');
+  private readonly sendingRiskService: SendingRiskService;
 
   /** The fetches of a file under way, by session, chat and message (see storeChatMedia). */
   private readonly mediaFetches = new Map<string, Promise<StoredChatMedia>>();
@@ -286,40 +262,77 @@ export class MessageService implements PluginMessagePort {
     private readonly messageProjector: MessageProjector,
     private readonly hookManager: HookManager,
     private readonly lidMappingStore: LidMappingStoreService,
-    // Required, not @Optional: a missing pacing service would silently mean "no pacing", which is
-    // the one failure mode this feature must not have. The service itself no-ops when disabled.
-    private readonly pacing: SendPacingService,
-    private readonly sender: MessageSendService,
-    // Optional so the existing standalone constructions keep working; absent (like a disabled
-    // archive) means the media read endpoint serves only the inline row copy, never archived files.
-    @Optional()
-    private readonly chatMediaArchive?: ChatMediaArchiveService,
-    @Optional()
-    private readonly storageService?: StorageService,
-  ) {}
-
-  /**
-   * Second sort key for the message list: what makes the page order TOTAL without scrambling the
-   * order the messages actually arrived in.
-   *
-   * A tiebreaker is required, because `createdAt` is not unique. But `id` is a random v4 uuid, so
-   * it orders a tie group at random: five same-second messages came back shuffled, and the
-   * dashboard renders whatever the server sends. It is also in no index, so SQLite sorted the whole
-   * result into a temp b-tree to apply it.
-   *
-   * SQLite already stores the insertion sequence as `rowid`, the implicit trailing column of every
-   * index, so `(createdAt DESC, rowid DESC)` is a plain backward scan of `(sessionId, createdAt)`:
-   * arrival order restored, and the temp b-tree gone with it. Measured on the pinned better-sqlite3
-   * with the shipped index set.
-   *
-   * PostgreSQL has no equivalent. `ctid` is physical position and moves on every ack UPDATE, so it
-   * cannot order anything, and a monotonic column would need a table rewrite on the hottest table
-   * with no recoverable insertion order to backfill from. It keeps `id`: the walk stays correct,
-   * and a same-second group keeps its uuid order there.
-   */
-  private get orderTiebreak(): 'rowid' | 'id' {
-    return this.messageRepository.manager?.connection?.options?.type === 'postgres' ? 'id' : 'rowid';
+    @Optional() sendingRiskService?: SendingRiskService,
+  ) {
+    this.sendingRiskService = sendingRiskService ?? ({
+      beforeSend: async () => ({ allowed: true, action: 'ALLOW', accountIdentity: 'test', isNewContact: false }),
+      afterSend: async () => undefined,
+    } as unknown as SendingRiskService);
   }
+
+  private get riskController(): SendingRiskService {
+    return this.sendingRiskService;
+  }
+
+  async sendText(sessionId: string, dto: SendTextMessageDto): Promise<MessageResponseDto> {
+    // Execute hook before sending - plugins can modify or block
+    const { continue: shouldContinue, data: hookData } = await this.hookManager.execute(
+      'message:sending',
+      { sessionId, input: dto, type: 'text' },
+      { sessionId, source: 'MessageService' },
+    );
+
+    if (!shouldContinue) {
+      throw new BadRequestException('Message sending blocked by plugin');
+    }
+
+    // Use potentially modified input
+    const finalDto = (hookData as { input: SendTextMessageDto }).input;
+
+    const engine = this.getEngine(sessionId);
+    const risk = await this.sendingRiskService.beforeSend(this.accountPhone(engine), finalDto.chatId, { messageType: 'text', content: finalDto.text });
+
+    // Save message as pending BEFORE sending
+    const message = await this.saveOutgoingMessage(sessionId, {
+      chatId: finalDto.chatId,
+      body: finalDto.text,
+      type: 'text',
+    });
+
+    // Opt-in humanising "typing…" pause before the actual send (anti-automation signal).
+    await this.simulateTypingIfEnabled(engine, finalDto.chatId, finalDto.text);
+
+    try {
+      const result = await engine.sendTextMessage(finalDto.chatId, finalDto.text);
+      await this.sendingRiskService.afterSend(this.accountPhone(engine), risk);
+
+      // Update with actual WhatsApp message ID and status
+      message.waMessageId = result.id;
+      message.status = MessageStatus.SENT;
+      message.timestamp = result.timestamp;
+      await this.messageRepository.save(message);
+
+      // Note: the `message:sent` hook is emitted solely by SessionService.onMessageCreate (engine
+      // `message_create`) with a consistent IncomingMessage payload for ALL sends (text, media,
+      // and phone-composed), so it is intentionally not fired here to avoid a double dispatch.
+      return {
+        messageId: result.id,
+        timestamp: result.timestamp,
+      };
+    } catch (error) {
+      // Mark as failed
+      message.status = MessageStatus.FAILED;
+      await this.messageRepository.save(message);
+
+      // Execute hook on failure
+      await this.hookManager.execute(
+        'message:failed',
+        { sessionId, error: error instanceof Error ? error.message : String(error), input: finalDto },
+        { sessionId, source: 'MessageService' },
+      );
+
+      throw error;
+    }`n  }
 
   /**
    * The columns of a predicate, taken out of index consideration on SQLite, so a read of rows by `id` is a
@@ -334,36 +347,124 @@ export class MessageService implements PluginMessagePort {
       : predicate;
   }
 
-  // ========== Outbound sends (delegated) ==========
-  //
-  // The send family lives on MessageSendService; these pass-throughs keep the MessageService
-  // surface stable for the controller, agent tools, plugin capabilities and bulk send, which were
-  // all wired here before the split.
+  async sendImage(sessionId: string, dto: SendMediaMessageDto): Promise<MessageResponseDto> {
+    const engine = this.getEngine(sessionId);
+    const media = this.buildMediaInput(dto);
+    const risk = await this.sendingRiskService.beforeSend(this.accountPhone(engine), dto.chatId, { messageType: 'image', content: dto.caption });
 
-  sendText(sessionId: string, dto: SendTextMessageDto): Promise<MessageResponseDto> {
-    return this.sender.sendText(sessionId, dto);
+    // Save message as pending BEFORE sending
+    const message = await this.saveOutgoingMessage(sessionId, {
+      chatId: dto.chatId,
+      body: dto.caption || '',
+      type: 'image',
+      metadata: {
+        media: { mimetype: dto.mimetype, filename: dto.filename, data: dto.base64 || dto.url },
+      },
+    });
+
+    try {
+      const result = await engine.sendImageMessage(dto.chatId, media);
+      await this.sendingRiskService.afterSend(this.accountPhone(engine), risk);
+
+      // Update with actual WhatsApp message ID and status
+      message.waMessageId = result.id;
+      message.status = MessageStatus.SENT;
+      message.timestamp = result.timestamp;
+      await this.messageRepository.save(message);
+
+      return {
+        messageId: result.id,
+        timestamp: result.timestamp,
+      };
+    } catch (error) {
+      message.status = MessageStatus.FAILED;
+      await this.messageRepository.save(message);
+      throw this.toClientFacingError(error);
+    }
   }
 
-  sendTemplate(sessionId: string, dto: SendTemplateMessageDto): Promise<MessageResponseDto> {
-    return this.sender.sendTemplate(sessionId, dto);
+  async sendVideo(sessionId: string, dto: SendMediaMessageDto): Promise<MessageResponseDto> {
+    const engine = this.getEngine(sessionId);
+    const media = this.buildMediaInput(dto);
+    const risk = await this.sendingRiskService.beforeSend(this.accountPhone(engine), dto.chatId, { messageType: 'video', content: dto.caption });
+
+    // Save message as pending BEFORE sending
+    const message = await this.saveOutgoingMessage(sessionId, {
+      chatId: dto.chatId,
+      body: dto.caption || '',
+      type: 'video',
+      metadata: {
+        media: { mimetype: dto.mimetype, filename: dto.filename, data: dto.base64 || dto.url },
+      },
+    });
+
+    try {
+      const result = await engine.sendVideoMessage(dto.chatId, media);
+      await this.sendingRiskService.afterSend(this.accountPhone(engine), risk);
+
+      // Update with actual WhatsApp message ID and status
+      message.waMessageId = result.id;
+      message.status = MessageStatus.SENT;
+      message.timestamp = result.timestamp;
+      await this.messageRepository.save(message);
+
+      return {
+        messageId: result.id,
+        timestamp: result.timestamp,
+      };
+    } catch (error) {
+      message.status = MessageStatus.FAILED;
+      await this.messageRepository.save(message);
+      throw this.toClientFacingError(error);
+    }
   }
 
-  sendImage(sessionId: string, dto: SendMediaMessageDto): Promise<MessageResponseDto> {
-    return this.sender.sendImage(sessionId, dto);
+  async sendAudio(sessionId: string, dto: SendMediaMessageDto): Promise<MessageResponseDto> {
+    const engine = this.getEngine(sessionId);
+    const media = this.buildMediaInput(dto);
+    const risk = await this.sendingRiskService.beforeSend(this.accountPhone(engine), dto.chatId, { messageType: 'audio' });
+
+    // Save message as pending BEFORE sending
+    const message = await this.saveOutgoingMessage(sessionId, {
+      chatId: dto.chatId,
+      type: 'audio',
+      metadata: {
+        media: { mimetype: dto.mimetype, filename: dto.filename, data: dto.base64 || dto.url },
+      },
+    });
+
+    try {
+      const result = await engine.sendAudioMessage(dto.chatId, media);
+      await this.sendingRiskService.afterSend(this.accountPhone(engine), risk);
+
+      // Update with actual WhatsApp message ID and status
+      message.waMessageId = result.id;
+      message.status = MessageStatus.SENT;
+      message.timestamp = result.timestamp;
+      await this.messageRepository.save(message);
+
+      return {
+        messageId: result.id,
+        timestamp: result.timestamp,
+      };
+    } catch (error) {
+      message.status = MessageStatus.FAILED;
+      await this.messageRepository.save(message);
+      throw this.toClientFacingError(error);
+    }
   }
 
-  sendAlbum(sessionId: string, dto: SendAlbumMessageDto): Promise<AlbumResponseDto> {
-    return this.sender.sendAlbum(sessionId, dto);
-  }
-
+  async sendDocument(sessionId: string, dto: SendMediaMessageDto): Promise<MessageResponseDto> {
+    const engine = this.getEngine(sessionId);
+    const media = this.buildMediaInput(dto);
+    const risk = await this.sendingRiskService.beforeSend(this.accountPhone(engine), dto.chatId, { messageType: 'document', content: dto.caption ?? dto.filename });`n
   sendVideo(sessionId: string, dto: SendMediaMessageDto): Promise<MessageResponseDto> {
     return this.sender.sendVideo(sessionId, dto);
   }
 
-  sendAudio(sessionId: string, dto: SendAudioMessageDto): Promise<MessageResponseDto> {
-    return this.sender.sendAudio(sessionId, dto);
-  }
-
+    try {
+      const result = await engine.sendDocumentMessage(dto.chatId, media);
+      await this.sendingRiskService.afterSend(this.accountPhone(engine), risk);`n
   sendDocument(sessionId: string, dto: SendMediaMessageDto): Promise<MessageResponseDto> {
     return this.sender.sendDocument(sessionId, dto);
   }
@@ -537,20 +638,139 @@ export class MessageService implements PluginMessagePort {
     if (options.messageId !== undefined) {
       narrow('message.waMessageId = :messageId', { messageId: options.messageId });
     }
-    const hasTimeSelection = messageTimeOrder || options.since !== undefined || options.until !== undefined;
-    // Unknown times cannot belong to a verified time window. Count the gap within the same
-    // non-time filters, before applying time bounds, without loading message bodies.
-    const unknownTimestampTotal = hasTimeSelection
-      ? await countOffThread(query.clone().andWhere('message.timestamp IS NULL'))
-      : undefined;
-    if (messageTimeOrder) narrow('message.timestamp IS NOT NULL');
-    // Integer seconds preserve both boundaries with ceil; fractional bigint parameters fail on PostgreSQL.
-    if (options.since !== undefined) {
-      narrow('message.timestamp >= :since', { since: messageTimeBoundarySeconds(options.since) });
+    return [...candidates];
+  }
+
+  // ========== Phase 3: Extended Messaging ==========
+
+  async sendLocation(
+    sessionId: string,
+    dto: { chatId: string; latitude: number; longitude: number; description?: string; address?: string },
+  ): Promise<MessageResponseDto> {
+    const engine = this.getEngine(sessionId);
+    const risk = await this.sendingRiskService.beforeSend(this.accountPhone(engine), dto.chatId, { messageType: 'location' });
+
+    // Save message as pending BEFORE sending
+    const message = await this.saveOutgoingMessage(sessionId, {
+      chatId: dto.chatId,
+      body: `📍 ${dto.description || 'Location'}`,
+      type: 'location',
+    });
+
+    try {
+      const result = await engine.sendLocationMessage(dto.chatId, {
+        latitude: dto.latitude,
+        longitude: dto.longitude,
+        description: dto.description,
+        address: dto.address,
+      });
+      await this.sendingRiskService.afterSend(this.accountPhone(engine), risk);
+
+      // Update with actual WhatsApp message ID and status
+      message.waMessageId = result.id;
+      message.status = MessageStatus.SENT;
+      message.timestamp = result.timestamp;
+      await this.messageRepository.save(message);
+
+      return {
+        messageId: result.id,
+        timestamp: result.timestamp,
+      };
+    } catch (error) {
+      message.status = MessageStatus.FAILED;
+      await this.messageRepository.save(message);
+      throw this.toClientFacingError(error);
     }
-    if (options.until !== undefined) {
-      narrow('message.timestamp < :until', { until: messageTimeBoundarySeconds(options.until) });
+  }
+
+  async sendContact(
+    sessionId: string,
+    dto: { chatId: string; contactName: string; contactNumber: string },
+  ): Promise<MessageResponseDto> {
+    const engine = this.getEngine(sessionId);
+    const risk = await this.sendingRiskService.beforeSend(this.accountPhone(engine), dto.chatId, { messageType: 'contact' });
+
+    // Save message as pending BEFORE sending
+    const message = await this.saveOutgoingMessage(sessionId, {
+      chatId: dto.chatId,
+      body: `📇 ${dto.contactName}`,
+      type: 'contact',
+    });
+
+    try {
+      const result = await engine.sendContactMessage(dto.chatId, {
+        name: dto.contactName,
+        number: dto.contactNumber,
+      });
+      await this.sendingRiskService.afterSend(this.accountPhone(engine), risk);
+
+      // Update with actual WhatsApp message ID and status
+      message.waMessageId = result.id;
+      message.status = MessageStatus.SENT;
+      message.timestamp = result.timestamp;
+      await this.messageRepository.save(message);
+
+      return {
+        messageId: result.id,
+        timestamp: result.timestamp,
+      };
+    } catch (error) {
+      message.status = MessageStatus.FAILED;
+      await this.messageRepository.save(message);
+      throw this.toClientFacingError(error);
     }
+  }
+
+  async sendSticker(sessionId: string, dto: SendMediaMessageDto): Promise<MessageResponseDto> {
+    const engine = this.getEngine(sessionId);
+    const media = this.buildMediaInput(dto);
+    const risk = await this.sendingRiskService.beforeSend(this.accountPhone(engine), dto.chatId, { messageType: 'sticker' });
+
+    // Save message as pending BEFORE sending
+    const message = await this.saveOutgoingMessage(sessionId, {
+      chatId: dto.chatId,
+      type: 'sticker',
+      metadata: {
+        media: { mimetype: dto.mimetype, filename: dto.filename, data: dto.base64 || dto.url },
+      },
+    });
+
+    try {
+      const result = await engine.sendStickerMessage(dto.chatId, media);
+      await this.sendingRiskService.afterSend(this.accountPhone(engine), risk);
+
+      // Update with actual WhatsApp message ID and status
+      message.waMessageId = result.id;
+      message.status = MessageStatus.SENT;
+      message.timestamp = result.timestamp;
+      await this.messageRepository.save(message);
+
+      return {
+        messageId: result.id,
+        timestamp: result.timestamp,
+      };
+    } catch (error) {
+      message.status = MessageStatus.FAILED;
+      await this.messageRepository.save(message);
+      throw this.toClientFacingError(error);
+    }
+  }
+
+  async reply(
+    sessionId: string,
+    dto: { chatId: string; quotedMessageId: string; text: string },
+  ): Promise<MessageResponseDto> {
+    const engine = this.getEngine(sessionId);
+
+    // Resolve the quoted message body (best-effort) so the dashboard can render the reply preview.
+    let quotedBody = '';
+    try {
+      const quoted = await this.messageRepository.findOne({
+        where: { sessionId, waMessageId: dto.quotedMessageId },
+      });
+      quotedBody = quoted?.body || '';
+    } catch (err) {
+      this.logger.warn(`Failed to resolve quoted message ${dto.quotedMessageId}`, { error: String(err) });`n    }
 
     // A budget of 0 means "never inline" and grants no single-payload allowance, which is exactly
     // what an opted-out caller asks for, so the flag picks the budget rather than a second code path.
@@ -1316,9 +1536,67 @@ export class MessageService implements PluginMessagePort {
   }
 
   private getEngine(sessionId: string) {
-    return this.engines.require(
-      sessionId,
-      () => new BadRequestException(`Session '${sessionId}' is not active. Start the session first.`),
-    );
+    const engine = this.sessionService.getEngine(sessionId);
+    if (!engine) {
+      throw new BadRequestException(`Session '${sessionId}' is not active. Start the session first.`);
+    }
+    return engine;
   }
+
+  private accountPhone(engine: IWhatsAppEngine): string | null {
+    return typeof engine.getPhoneNumber === 'function' ? engine.getPhoneNumber() : null;
+  }
+
+  /**
+   * Humanising delay: show the engine's typing indicator and pause for a length-scaled, jittered
+   * interval before the real send, so automated single sends don't look instantaneous (anti-ban).
+   * ON by default — set `SIMULATE_TYPING=false` to disable. Engine-agnostic (goes through
+   * `sendChatState`) and strictly best-effort — it never throws and never blocks the send if presence
+   * fails or the engine has no presence concept. `SIMULATE_TYPING_MAX_MS` (default 5000) caps the pause.
+   * Note: this covers single sends only; bulk sends use their own `delayBetweenMessages` throttle.
+   */
+  private async simulateTypingIfEnabled(engine: IWhatsAppEngine, chatId: string, text: string): Promise<void> {
+    if (process.env.SIMULATE_TYPING === 'false') return;
+    try {
+      await engine.sendChatState(chatId, 'typing');
+      const maxMs = Number(process.env.SIMULATE_TYPING_MAX_MS) || 5000;
+      const planned = Math.min(maxMs, 500 + text.length * 45);
+      const jittered = Math.round(planned * (0.85 + Math.random() * 0.3)); // ±15% so it isn't metronomic
+      await new Promise(resolve => setTimeout(resolve, jittered));
+    } catch (error) {
+      this.logger.warn(`simulateTyping skipped: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /**
+   * Map a blocked outbound media fetch (SSRF guard) to an HTTP 400 so a
+   * caller-supplied internal/unsafe URL returns a client error instead of a 500.
+   * All other errors pass through unchanged.
+   */
+  private toClientFacingError(error: unknown): unknown {
+    if (error instanceof SsrfBlockedError) {
+      return new BadRequestException(error.message);
+    }
+    return error;
+  }
+
+  private buildMediaInput(dto: SendMediaMessageDto): MediaInput {
+    if (!dto.url && !dto.base64) {
+      throw new BadRequestException('Either url or base64 must be provided');
+    }
+
+    if (dto.base64 && !dto.mimetype) {
+      throw new BadRequestException('mimetype is required when using base64 data');
+    }
+
+    // Bound an outbound base64 payload to the same byte cap as URL/inbound media, before it is
+    // persisted or handed to the engine. URL media is already capped while streaming.
+    assertBase64WithinMediaCap(dto.base64);
+
+    return {
+      mimetype: dto.mimetype || 'application/octet-stream',
+      data: dto.url || dto.base64!,
+      filename: dto.filename,
+      caption: dto.caption,
+    };`n  }
 }

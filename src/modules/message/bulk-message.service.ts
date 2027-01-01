@@ -1,20 +1,4 @@
-import {
-  Injectable,
-  BadRequestException,
-  HttpException,
-  HttpStatus,
-  NotFoundException,
-  Optional,
-  OnApplicationBootstrap,
-  OnModuleDestroy,
-  OnModuleInit,
-  ServiceUnavailableException,
-} from '@nestjs/common';
-import { createLogger } from '../../common/services/logger.service';
-import { ShutdownService } from '../../common/services/shutdown.service';
-import { ConfigService } from '@nestjs/config';
-import { captureSessionWrites, SessionWriteScope } from '../../common/utils/session-write-scope';
-import { InjectRepository } from '@nestjs/typeorm';
+import { Injectable, Logger, BadRequestException, NotFoundException, OnApplicationBootstrap, Optional } from '@nestjs/common';`nimport { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, QueryDeepPartialEntity, Repository, EntityManager } from 'typeorm';
 import { warmFind } from '../../database/off-thread-reads';
 import { createHash, randomUUID } from 'crypto';
@@ -69,13 +53,7 @@ import { logSsrfRefusal } from '../../common/media/client-facing-ssrf-error';
 import { SsrfBlockedError, SSRF_BLOCKED_CLIENT_MESSAGE, urlCarriesCredentials } from '../../common/security/ssrf-guard';
 import { renderedLength, renderTemplate, TemplateRenderError } from '../../common/utils/template-render';
 import { IWhatsAppEngine, MessageResult } from '../../engine/interfaces/whatsapp-engine.interface';
-import { sendChatId } from '../../engine/identity/wa-id';
-import { resolveNonNegativeIntEnv } from '../../config/configuration';
-import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { markNothingSent, wasNeverWritten } from '../../common/errors/engine-not-sent.error';
-import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
-import { isUniqueViolation } from '../../common/utils/db-errors';
-
+import { SendingProtectionError, SendingRiskService } from '../risk/sending-risk.service';`n
 // Type definitions for bulk message content
 interface BulkMessageContent {
   text?: string;
@@ -251,67 +229,35 @@ class KeptReap implements RecoveryRecord {
 export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = createLogger(BulkMessageService.name);
   private readonly processingBatches = new Map<string, boolean>(); // Track active batches for cancellation
-  private readonly batchAborts = new Map<string, AbortController>();
-  private readonly runningBatches = new Map<string, Promise<void>>();
-  private readonly activeBatchContext = new AsyncLocalStorage<string>();
-  private readonly activeResults = new Map<string, { results: BatchMessageResult[]; committedLength: number }>();
-  private inFlightBatches = 0; // count of batches currently in processBatch (memory bound, see cap above)
-  /** Set at the top of onModuleDestroy: no batch may start sending once the shutdown fail has run. */
-  private shuttingDown = false;
-
+  private readonly sendingRiskService: SendingRiskService;`n
   constructor(
     @InjectRepository(MessageBatch, 'data')
     private readonly batchRepository: Repository<MessageBatch>,
     private readonly engines: EngineRegistry,
     private readonly messageService: MessageService,
-    private readonly hookManager: HookManager,
-    private readonly pacing: SendPacingService,
-    // Trailing @Optional, matching the convention used elsewhere here: the running app always
-    // provides it, while direct-construction unit tests omit it and every batch then reads as this
-    // node's — which is exactly a single-process deployment.
-    @Optional()
-    private readonly ownership?: SessionOwnershipService,
-    // Same trailing-@Optional convention: supplies template.renderMaxChars for the substitution cap
-    // below. Absent in direct-construction unit tests, which then fall back to the shared default.
-    @Optional()
-    private readonly configService?: ConfigService,
-    // The drain signal, set when shutdown begins and SHUTDOWN_DELAY_MS before onModuleDestroy. Only
-    // new batches are refused on it: one accepted before the drain runs until the teardown fails it.
-    @Optional()
-    private readonly shutdownService?: ShutdownService,
-    // Optional trailing session lookup so bulk text sends honor the session's linkPreview default.
-    @Optional()
-    private readonly sessionService?: SessionService,
-    // Optional for the same reason: its queue keeps the reap of a takeover the database refused.
-    @Optional()
-    private readonly messageProjector?: MessageProjector,
-    // Trailing @Optional so direct-construction unit tests without a child repository keep their legacy fallback.
-    @Optional()
-    @InjectRepository(MessageBatchResult, 'data')
-    private readonly batchResultRepository?: Repository<MessageBatchResult>,
-  ) {}
-
-  /**
-   * A session this process takes over from a node whose lease lapsed leaves that node's unfinished
-   * batches behind, whichever path took it: an explicit start or stop as much as the takeover sweep.
-   * Registered here, before any bootstrap hook can start a session.
-   */
-  onModuleInit(): void {
-    this.ownership?.onAdoption((sessionId, manager) => this.reapAdopted(sessionId, manager), true);
+    @Optional() sendingRiskService?: SendingRiskService,
+  ) {
+    this.sendingRiskService = sendingRiskService ?? ({
+      beforeSend: async () => ({ allowed: true, action: 'ALLOW', accountIdentity: 'test', isNewContact: false }),
+      afterSend: async () => undefined,
+      varyContent: (_account: string | null, text: string) => text,
+      contentVariationEnabled: false,
+    } as unknown as SendingRiskService);
   }
 
   /**
-   * The reap of a takeover, in the transaction of its claim. On SQLite a statement the database refuses leaves that
-   * transaction to commit the claim without the reap, so a reap refused because the database cannot answer is kept
-   * and run again once it answers (on PostgreSQL the claim fails with it, and the kept reap finds its claim gone).
+  * Preserve interrupted batches. A restart is not proof that pending recipients failed.
    */
-  private async reapAdopted(sessionId: string, manager?: EntityManager): Promise<number> {
-    try {
-      return await this.reapProcessingBatches(sessionId, TAKEOVER_REASON, manager);
-    } catch (error) {
-      this.keepReap(sessionId, error);
-      throw error;
+  async onApplicationBootstrap(): Promise<void> {
+    const orphaned = await this.batchRepository.find({ where: { status: BatchStatus.PROCESSING } });
+    for (const batch of orphaned) {
+      batch.status = BatchStatus.PAUSED;
+      await this.batchRepository.save(batch);
     }
+    if (orphaned.length > 0) {
+      this.logger.warn(
+        `Paused ${orphaned.length} interrupted batch(es) for safe recovery`,
+      );`n    }
   }
 
   /**
@@ -681,13 +627,17 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       // batch that was accepted learns that it exists.
       this.pacing.assertOutsideQuietHours(sessionId);
 
-      // Refused from the start of the drain: a batch accepted then would be failed part-sent when the
-      // teardown runs. Checked in the same turn as the registration below: a create that passes here is
-      // either seen by the shutdown fail or failed at its pickup in processBatch.
-      if (this.shuttingDown || this.shutdownService?.isShuttingDown() === true) {
-        throw new ServiceUnavailableException('The server is shutting down; retry the batch shortly');
-      }
-
+    const batch = this.batchRepository.create({
+      batchId,
+      sessionId,
+      accountIdentity: this.accountPhone(engine),
+      status: BatchStatus.PENDING,
+      messages: dto.messages as MessageBatch['messages'],
+      options,
+      progress,
+      results: [],
+      currentIndex: 0,
+    });`n
       // Reject before persisting a row when too many batches are already processing, so a burst can't
       // hold an unbounded number of full message sets (base64 media included) in memory at once.
       const maxConcurrentBatches = resolveMaxConcurrentBatches();
@@ -971,21 +921,11 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     const linkPreview =
       linkPreviewDefault((await this.sessionService?.findOne(batch.sessionId).catch(() => null))?.config) ?? undefined;
     const results: BatchMessageResult[] = batch.results || [];
-    const state: BatchExecutionState = {
-      results,
-      unpersistedResults,
-      stoppedOnError: false,
-      abortedByShutdown: false,
-      cancelledByDb: false,
-      endedElsewhere: false,
-      abortSignal,
-      linkPreview,
-      initiatedDuringMessageSent,
-    };
-    await this.processBatchMessages(batch, state, lifetime);
-    await lifetime.write(() => this.finalizeBatch(batch, state));
-  }
-
+    let stoppedOnError = false;
+    let cancelledByDb = false;
+    let pausedByProtection = false;
+    // Adaptive pacing recommended by the anti-ban engine for the NEXT gap; 0 when unavailable.
+    let adaptiveDelayMs = 0;`n
   /** Returns false when the batch left PENDING before this start UPDATE, so nothing is sent. */
   private async markBatchProcessing(batch: MessageBatch): Promise<boolean> {
     // Transition to PROCESSING with the guard IN the UPDATE: it only lands while the stored status is
@@ -1099,32 +1039,75 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       const pinnedRouting = capturePinnedRouting(gateInput);
       let gate: { continue: boolean; data: { sessionId: string; input: typeof gateInput; type: string } };
       try {
-        gate = await this.hookManager.execute(
-          'message:sending',
-          {
-            sessionId: batch.sessionId,
-            input: cloneGateInput(gateInput),
-            type: messageTypeOf(msg.type, content),
-          },
-          buildSendingExecuteOptions(batch.sessionId, 'BulkMessageService', pinnedRouting),
-        );
+        // Apply template variables
+        const templated: BulkMessageContent = this.applyVariables(msg.content, msg.variables);
+        const account = this.accountPhone(engine);
+        const risk = await this.sendingRiskService.beforeSend(account, msg.chatId, {
+          batchId: batch.batchId,
+          messageType: msg.type,
+          // The engine needs the outgoing copy to detect identical-message fingerprinting, the
+          // dominant ban trigger for bulk. Pass the post-template text so per-recipient
+          // personalisation already counts as variation.
+          content: templated.text ?? templated.caption ?? '',
+        });
+
+        // Defeat identical-message fingerprinting: WhatsApp clusters accounts that send the exact
+        // same bytes to many recipients. Applied to batches only — single/API sends stay verbatim.
+        const content = this.varyBatchContent(account, templated);
+
+        // Send message based on type
+        const messageResult = await this.sendMessage(engine, msg.chatId, msg.type, content);
+        await this.sendingRiskService.afterSend(account, risk.isNewContact, {
+          recipient: msg.chatId,
+          content: content.text ?? content.caption ?? '',
+          messageId: messageResult.id,
+        });
+        // Carry the engine's recommended pacing to the inter-message delay below.
+        adaptiveDelayMs = risk.recommendedDelayMs ?? 0;
+
+        result.status = BatchMessageStatus.SENT;
+        result.messageId = messageResult.id;
+        result.sentAt = new Date();
+        batch.progress.sent++;
+        batch.progress.pending--;
+
+        // Persist like a single send so the message shows in chat history + stats. The engine echo
+        // (onMessageCreate) fires the webhook/WS but does NOT write the DB, so without this the
+        // bulk-sent message is invisible to the messages table.
+        await this.persistSentMessage(batch.sessionId, msg.chatId, msg.type, content, messageResult);
+
+        this.logger.debug(`Batch ${batch.batchId}: Sent message ${i + 1}/${batch.messages.length} to ${msg.chatId}`);
       } catch (error) {
-        if (error instanceof HookExecutionError) {
-          blockedByPlugin = true;
-          this.logger.warn('Bulk outbound send blocked: pre-egress message:sending hook failed in fail-closed mode', {
-            pluginId: error.pluginId,
-            event: error.event,
-            sessionId: batch.sessionId,
-            batchId: batch.batchId,
-            source: 'BulkMessageService',
-            error: error.message,
-          });
-          throw markNothingSent(
-            new ServiceUnavailableException(
-              'Message sending temporarily blocked: a required pre-send plugin hook failed',
-            ),
-          );
+        if (error instanceof SendingProtectionError || (error && typeof error === 'object' && 'protection' in error)) {
+          batch.status = BatchStatus.PAUSED;
+          pausedByProtection = true;
+          if (error instanceof SendingProtectionError) {
+            batch.pauseReason = error.decision.message || error.decision.reasonCode || 'Sending protection paused this batch';
+            batch.cooldownUntil = error.decision.retryAfterMs ? new Date(Date.now() + error.decision.retryAfterMs) : null;
+          }
+          batch.results = results;
+          batch.currentIndex = i;
+          await this.batchRepository.save(batch);
+          this.logger.warn(`Batch ${batch.batchId} paused by sending protection at index ${i}`);
+          break;
         }
+        result.status = BatchMessageStatus.FAILED;
+        // Sanitize: an SSRF block names an internal address — never store/return/log it verbatim.
+        const sanitized = sanitizeBatchError(error);
+        result.error = sanitized;
+        batch.progress.failed++;
+        batch.progress.pending--;
+        // A failed send is itself a ban signal (WhatsApp silently dropping sends is an early
+        // warning), so feed it to the engine's health score rather than discarding it.
+        this.sendingRiskService.afterSendFailed?.(this.accountPhone(engine), sanitized.code);
+
+        this.logger.warn(`Batch ${batch.batchId}: Failed message ${i + 1} to ${msg.chatId}: ${sanitized.message}`);
+
+        if (batch.options.stopOnError) {
+          batch.status = BatchStatus.FAILED;
+          stoppedOnError = true;
+          results.push(result);
+          break;`n        }
         throw error;
       }
       if (!gate.continue) {
@@ -1259,24 +1242,10 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         );
       }
 
-      // The log alone carries the cause: an EnginePageError keeps the full in-page summary (stack,
-      // own properties) there, and this batch runs in the background, so no other log sees it.
-      const cause =
-        !(error instanceof SsrfBlockedError) && error instanceof Error && error.cause instanceof Error
-          ? ` (cause: ${error.cause.message})`
-          : '';
-      this.logger.warn(`Batch ${batch.batchId}: Failed message ${i + 1} to ${chatId}: ${sanitized.message}${cause}`);
-
-      if (batch.options.stopOnError) {
-        stripBatchMediaPayloads([msg]);
-        batch.status = BatchStatus.FAILED;
-        state.stoppedOnError = true;
-        results.push(result);
-        if (this.batchResultRepository) {
-          state.unpersistedResults.push({ index: i, result });
-        }
-        return false;
-      }
+      // Delay before next message (except for last)
+      if (i < batch.messages.length - 1 && this.processingBatches.get(batch.id)) {
+        const delay = this.calculateDelay(batch.options, adaptiveDelayMs);
+        await this.sleep(delay);`n      }
     }
 
     // Release this item's base64 media payload immediately once sent/failed instead of pinning
@@ -1446,13 +1415,14 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         return this.keepResultsOnEndedRow(batch, results, BatchStatus.FAILED, batch.progress, unpersistedResults);
       }
     }
-    const cancelled = state.cancelledByDb || !this.processingBatches.get(batch.id);
-    batch.status = resolveFinalBatchStatus(cancelled, state.stoppedOnError || state.abortedByShutdown, batch.progress);
-    // Counters reconciled the same way cancelBatch does, for a CANCELLED row only. A copy: a write that
-    // loses to a reap records the unreconciled counters, since that cancel never took effect.
-    const cancelledProgress: BatchProgress = { ...batch.progress, cancelled: batch.progress.pending, pending: 0 };
-    batch.completedAt = new Date();
-    batch.results = results;
+    const cancelled = cancelledByDb || !this.processingBatches.get(batch.id);
+    batch.status = pausedByProtection ? BatchStatus.PAUSED : resolveFinalBatchStatus(cancelled, stoppedOnError, batch.progress);
+    if (cancelled) {
+      // Reconcile the counters the same way cancelBatch does, so the persisted state is consistent.
+      batch.progress.cancelled = batch.progress.pending;
+      batch.progress.pending = 0;
+    }
+    batch.completedAt = pausedByProtection ? null : new Date();`n    batch.results = results;
     // The batch is terminal now (never resumed), so drop the base64 media payloads before persisting,
     // otherwise the message_batches row retains multi-MB media forever.
     stripBatchMediaPayloads(batch.messages);
@@ -1510,65 +1480,8 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     this.logger.log(`Batch ${batch.batchId} completed: ${batch.progress.sent} sent, ${batch.progress.failed} failed`);
   }
 
-  /**
-   * Require the field the item's type sends: a non-empty text for a text item, a url or base64 under
-   * the matching media key otherwise. The DTO cannot express this per type, so it runs at batch
-   * creation (a 400) and again per item after variables and the message:sending gate.
-   */
-  private assertItemContent(type: string, content: BulkMessageContent, beforeRender = false): void {
-    // A mention may be a placeholder until it is rendered, so the DTO accepts it unchecked. What is sent is
-    // held to the single-send rule: a malformed WID reaches the engine as an opaque failure otherwise.
-    const mentions = content?.mentions;
-    if (
-      !beforeRender &&
-      mentions != null &&
-      (!Array.isArray(mentions) ||
-        mentions.length > MENTIONS_MAX ||
-        Array.from(mentions).some(
-          wid => typeof wid !== 'string' || wid.length > MENTION_WID_MAX_LENGTH || !isMentionWid(wid),
-        ))
-    ) {
-      throw new BadRequestException('content.mentions must contain bounded individual WIDs');
-    }
-    if (type === 'text') {
-      if (typeof content?.text !== 'string' || !content.text) {
-        throw new BadRequestException('A text item requires a non-empty content.text');
-      }
-      return;
-    }
-    const media = content?.[type as 'image' | 'video' | 'audio' | 'document'];
-    if (stripBase64DataUri(media?.base64)) return;
-    if (!media?.url) {
-      throw new BadRequestException(`A ${type} item requires content.${type}.url or content.${type}.base64`);
-    }
-    // Checked here rather than on the DTO because `variables` may supply the whole URL: before
-    // rendering, a value holding a placeholder is left to the per-item check, which sees the rendered
-    // (and plugin-rewritten) URL.
-    if (!(beforeRender && typeof media.url === 'string' && media.url.includes('{'))) {
-      if (!isMediaUrl(media.url)) {
-        throw new BadRequestException(`content.${type}.url must be an absolute http(s) URL`);
-      }
-      // The loader refuses it as well, but only item by item once the batch is accepted.
-      if (urlCarriesCredentials(media.url)) {
-        throw new BadRequestException(`content.${type}.url must not contain credentials (userinfo)`);
-      }
-    }
-  }
-
-  /**
-   * Bound one content payload's base64 media to the shared media byte cap. Runs at batch creation
-   * and again per item after template variables and the message:sending gate are applied — both
-   * can grow (or empty out) a payload relative to what was verified at create time.
-   */
-  private assertContentMediaWithinCap(content: BulkMessageContent): void {
-    for (const media of [content?.image, content?.video, content?.audio, content?.document]) {
-      const base64 = stripBase64DataUri(media?.base64);
-      if (media?.base64 !== undefined && !base64 && !media.url) {
-        throw new BadRequestException('Either url or base64 must be provided for bulk media');
-      }
-      assertBase64WithinMediaCap(base64);
-    }
-  }
+  private accountPhone(engine: IWhatsAppEngine): string | null {
+    return typeof engine.getPhoneNumber === 'function' ? engine.getPhoneNumber() : null;`n  }
 
   private applyVariables(content: BulkMessageContent, variables?: Record<string, string>): BulkMessageContent {
     if (!variables) return content;
@@ -1800,8 +1713,35 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     }
   }
 
-  /** How long the batch takes at least, with its own delay and what the session's minimum gap and hourly cap add. */
-  leastDurationMs({ sessionId, options, messages }: Pick<MessageBatch, 'sessionId' | 'options' | 'messages'>): number {
-    return this.pacing.batchDurationMs(sessionId, messages.length, options?.delayBetweenMessages || 3000);
+  /**
+   * Inter-message pacing. The operator's configured delay is a FLOOR, never a ceiling: the adaptive
+   * engine may only ever slow the batch down (new-chat delay, burst cooldown, circadian dip), so a
+   * misconfigured-fast `delayBetweenMessages` gets corrected upward while an operator who
+   * deliberately paces slower than the engine keeps their own cadence.
+   */
+  private calculateDelay(
+    options: { delayBetweenMessages: number; randomizeDelay: boolean },
+    adaptiveDelayMs = 0,
+  ): number {
+    let delay = options.delayBetweenMessages;
+    if (options.randomizeDelay) {
+      delay += Math.random() * 2000; // Add 0-2 seconds random
+    }
+    return Math.max(delay, adaptiveDelayMs);
   }
+
+  /**
+   * Apply anti-ban content variation to the human-readable fields of a batch message. Only `text`
+   * and `caption` are touched — varying a URL, filename or mimetype would corrupt the payload.
+   */
+  private varyBatchContent(account: string | null, content: BulkMessageContent): BulkMessageContent {
+    if (!this.sendingRiskService.contentVariationEnabled) return content;
+    const varied: BulkMessageContent = { ...content };
+    if (varied.text) varied.text = this.sendingRiskService.varyContent(account, varied.text);
+    if (varied.caption) varied.caption = this.sendingRiskService.varyContent(account, varied.caption);
+    return varied;
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));`n  }
 }

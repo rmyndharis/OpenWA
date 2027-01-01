@@ -21,12 +21,36 @@
   gap: 1.5rem;
 }
 
-.message-tester .compose-panel,
-.message-tester .response-panel {
-  /* A grid item will not shrink below its content: a long group name or an unbroken token in an error would widen
-     the whole form past a phone screen, where the page clips what falls outside. */
-  min-width: 0;
-  background: var(--bg-white);
+.message-tester .mode-switch{
+  display: inline-flex;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  margin-bottom: 1rem;
+  background: var(--bg-light);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.message-tester .mode-switch button{
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.625rem 0.875rem;
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.message-tester .mode-switch button.active{
+  color: white;
+  background: var(--primary);
+}
+
+.message-tester .compose-panel, .message-tester .response-panel{`n  background: var(--bg-white);
   border-radius: 12px;
   padding: 1.5rem;
   box-shadow: var(--shadow-sm);
@@ -148,8 +172,338 @@
   cursor: not-allowed;
 }
 
-.message-tester .response-status {
+.message-tester .secondary-btn, .message-tester .file-picker{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.625rem 0.875rem;
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  background: var(--bg-white);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s;
+}
+
+.message-tester .secondary-btn:hover:not(:disabled), .message-tester .file-picker:hover{
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
+.message-tester .secondary-btn:disabled{
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.message-tester .file-picker input{
+  display: none;
+}
+
+.message-tester .csv-actions, .message-tester .bulk-button-row{
   display: flex;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.message-tester .bulk-button-row .send-btn{
+  flex: 1;
+}
+
+.message-tester .form-row{
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+
+.message-tester .placeholder-row{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.625rem;
+}
+
+.message-tester .placeholder-row button{
+  max-width: 100%;
+  padding: 0.375rem 0.625rem;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.8125rem;
+  color: var(--primary);
+  background: rgba(37, 211, 102, 0.08);
+  border: 1px solid rgba(37, 211, 102, 0.3);
+  border-radius: 999px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message-tester .ai-box{
+  padding: 1rem;
+  margin-bottom: 1.25rem;
+  background: var(--bg-light);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.message-tester .ai-box.enabled{
+  background: rgba(37, 211, 102, 0.06);
+  border-color: rgba(37, 211, 102, 0.3);
+}
+
+.message-tester .ai-toggle{
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  margin-bottom: 0;
+  font-size: 0.9375rem;
+  font-weight: 800;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.message-tester .ai-toggle input, .message-tester .inline-check input{
+  width: auto;
+}
+
+.message-tester .ai-toggle span{
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.message-tester .ai-box.enabled .ai-toggle{
+  margin-bottom: 1rem;
+}
+
+.message-tester .ai-preview-action{
+  display: flex;
+  flex-direction: column;
+}
+
+.message-tester .ai-preview-action .secondary-btn{
+  min-height: 2.85rem;
+}
+
+.message-tester .inline-check{
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+}
+
+.message-tester .bulk-options{
+  display: grid;
+  gap: 0.625rem;
+  margin: 0.25rem 0 1.25rem;
+}
+
+.message-tester .bulk-options label{
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+}
+
+.message-tester .bulk-options input{
+  width: auto;
+}
+
+.message-tester .bulk-stats{
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.message-tester .bulk-stats div{
+  padding: 0.875rem;
+  background: var(--bg-light);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.message-tester .bulk-stats strong{
+  display: block;
+  font-size: 1.35rem;
+  color: var(--text-primary);
+}
+
+.message-tester .bulk-stats span{
+  display: block;
+  margin-top: 0.125rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.message-tester .preview-toolbar{
+  display: grid;
+  grid-template-columns: minmax(120px, auto) 1fr;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.message-tester .preview-toolbar label{
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.message-tester .preview-toolbar select{
+  width: 100%;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.message-tester .whatsapp-preview{
+  padding: 1rem;
+  margin-bottom: 1rem;
+  background: #EEF7F0;
+  border: 1px solid #D6EBDD;
+  border-radius: var(--radius);
+}
+
+.message-tester .preview-meta{
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+  font-size: 0.75rem;
+  color: #476454;
+}
+
+.message-tester .message-bubble{
+  width: fit-content;
+  max-width: 88%;
+  margin-left: auto;
+  padding: 0.75rem 0.875rem;
+  white-space: pre-wrap;
+  line-height: 1.45;
+  color: #0F2D1E;
+  background: #DCF8C6;
+  border: 1px solid #BCE5A4;
+  border-radius: 8px 8px 2px 8px;
+}
+
+.message-tester .recipient-table{
+  margin-bottom: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.message-tester .recipient-table-head, .message-tester .recipient-row{
+  display: grid;
+  grid-template-columns: 1.1fr 1fr 1.2fr;
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.625rem 0.75rem;
+}
+
+.message-tester .recipient-table-head{
+  font-size: 0.7rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  background: var(--bg-light);
+}
+
+.message-tester .recipient-row{
+  font-size: 0.8125rem;
+  border-top: 1px solid var(--border);
+}
+
+.message-tester .recipient-row span{
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message-tester .recipient-status{
+  color: var(--text-muted);
+}
+
+.message-tester .recipient-status.resolved, .message-tester .recipient-status.sent{
+  color: var(--primary);
+}
+
+.message-tester .recipient-status.failed, .message-tester .recipient-status.invalid{
+  color: #DC2626;
+}
+
+.message-tester .table-more{
+  padding: 0.625rem 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+  background: var(--bg-light);
+  border-top: 1px solid var(--border);
+}
+
+.message-tester .batch-panel{
+  padding: 1rem;
+  margin-bottom: 1rem;
+  background: var(--bg-light);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.message-tester .batch-title{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.message-tester .batch-title button{
+  padding: 0.375rem 0.625rem;
+  color: #DC2626;
+  background: #FEE2E2;
+  border: 1px solid #FECACA;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.message-tester .progress-track{
+  height: 0.625rem;
+  overflow: hidden;
+  background: #E5E7EB;
+  border-radius: 999px;
+}
+
+.message-tester .progress-fill{
+  height: 100%;
+  background: var(--primary);
+  transition: width 0.3s ease;
+}
+
+.message-tester .batch-grid{
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}
+
+.message-tester .refresh-btn{
+  margin-top: 0.75rem;
+}
+
+.message-tester .response-status{`n  display: flex;
   align-items: center;
   gap: 0.5rem;
   padding: 0.75rem 1rem;
@@ -740,8 +1094,24 @@
     border-color: var(--primary) !important;
   }
 
-  .message-tester .send-btn {
-    font-size: 0.9375rem;
+  .message-tester .form-row, .message-tester .preview-toolbar{
+    grid-template-columns: 1fr;
+  }
+
+  .message-tester .bulk-stats, .message-tester .batch-grid{
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .message-tester .recipient-table-head, .message-tester .recipient-row{
+    grid-template-columns: 1fr;
+    gap: 0.25rem;
+  }
+
+  .message-tester .bulk-button-row, .message-tester .csv-actions{
+    flex-direction: column;
+  }
+
+  .message-tester .send-btn{`n    font-size: 0.9375rem;
     padding: 0.75rem 1rem;
   }
 

@@ -46,11 +46,12 @@ import { HooksModule } from './core/hooks';
 import { PluginsModule } from './core/plugins';
 import { PluginsApiModule } from './modules/plugins/plugins.module';
 import { AgentToolsModule } from './core/agent-tools/agent-tools.module';
+import { LeadsModule } from './modules/leads/leads.module';
+import { RiskModule } from './modules/risk/risk.module';
 import { IntegrationModule } from './modules/integration/integration.module';
 import { SearchModule } from './modules/search/search.module';
 import { SqlitePermissionsBoot } from './database/sqlite-file-permissions';
 import { DatabaseUnavailableFilter } from './common/filters/database-unavailable.filter';
-
 // Only import QueueModule if explicitly enabled to avoid Redis connection errors
 const queueModules: Array<Type | DynamicModule> = [];
 if (process.env.QUEUE_ENABLED === 'true') {
@@ -159,6 +160,8 @@ if (dashboardServingEnabled && dashboardBuildPresent) {
             __dirname + '/modules/webhook/**/*.entity{.ts,.js}',
             __dirname + '/modules/message/**/*.entity{.ts,.js}',
             __dirname + '/modules/template/**/*.entity{.ts,.js}',
+            __dirname + '/modules/leads/**/*.entity{.ts,.js}',
+            __dirname + '/modules/risk/**/*.entity{.ts,.js}',
             __dirname + '/engine/**/*.entity{.ts,.js}',
             __dirname + '/modules/integration/**/*.entity{.ts,.js}',
             __dirname + '/modules/status-store/**/*.entity{.ts,.js}',
@@ -298,6 +301,8 @@ if (dashboardServingEnabled && dashboardBuildPresent) {
     SessionModule,
     MessageModule,
     TemplateModule,
+    LeadsModule,
+    RiskModule,
     WebhookModule,
     HealthModule,
     SettingsModule,

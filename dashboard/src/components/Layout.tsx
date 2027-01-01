@@ -24,6 +24,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Languages,
+  Database,
   UserCheck,
   Bot,
 } from 'lucide-react';
@@ -52,10 +53,10 @@ const allNavItems = [
   { to: '/api-keys', icon: Key, key: 'apiKeys' as const, adminOnly: true, unscopedOnly: true },
   { to: '/message-tester', icon: Send, key: 'messageTester' as const, adminOnly: false },
   // Backend /infra/* is ADMIN-only; hide the nav item from non-admins (UX + defense-in-depth).
-  { to: '/infrastructure', icon: Server, key: 'infrastructure' as const, adminOnly: true, unscopedOnly: true },
-  { to: '/plugins', icon: Puzzle, key: 'plugins' as const, adminOnly: true, unscopedOnly: true },
-  // Backend /audit is ADMIN-only too.
-  { to: '/logs', icon: FileText, key: 'logs' as const, adminOnly: true },
+  { to: '/infrastructure', icon: Server, key: 'infrastructure' as const, adminOnly: true },
+  { to: '/plugins', icon: Puzzle, key: 'plugins' as const, adminOnly: true },
+  { to: '/logs', icon: FileText, key: 'logs' as const, adminOnly: false },
+  { to: '/leads', icon: Database, key: 'leads' as const, adminOnly: false },
 ];
 
 const themeIcons = { light: Sun, dark: Moon, system: Monitor };

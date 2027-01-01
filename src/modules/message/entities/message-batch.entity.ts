@@ -5,6 +5,7 @@ import { jsonColumnType, dateColumnType } from '../../../common/utils/column-typ
 export enum BatchStatus {
   PENDING = 'pending',
   PROCESSING = 'processing',
+  PAUSED = 'paused',
   COMPLETED = 'completed',
   CANCELLED = 'cancelled',
   FAILED = 'failed',
@@ -45,6 +46,7 @@ export interface BatchProgress {
   failed: number;
   pending: number;
   cancelled: number;
+  blocked?: number;
 }
 
 @Entity('message_batches')
@@ -62,6 +64,14 @@ export class MessageBatch {
 
   @Column({ name: 'session_id' })
   sessionId!: string;
+
+  @Column({ name: 'account_identity', type: 'varchar', nullable: true })
+  accountIdentity: string | null;
+
+  @Column({ name: 'cooldown_until', type: dateColumnType(), nullable: true, transformer: DateTransformer })
+  cooldownUntil: Date | null;
+  @Column({ name: 'pause_reason', type: 'text', nullable: true })
+  pauseReason: string | null;
 
   @Column({ type: 'varchar', default: BatchStatus.PENDING })
   status!: BatchStatus;

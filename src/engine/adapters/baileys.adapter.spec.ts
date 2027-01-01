@@ -17454,3 +17454,176 @@ describe('BaileysAdapter chat.update', () => {
     await expect(adapter.getChats()).resolves.toEqual([expect.objectContaining({ id: '628111@c.us', archived: true })]);
   });
 });
+
+describe('BaileysAdapter anti-ban socket hardening', () => {
+  const ORIGINAL_ENV = { ...process.env };
+
+  beforeEach(() => {
+    fakeSock.user = undefined;
+    fakeSock.resetEmitter();
+    jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    process.env = { ...ORIGINAL_ENV };
+    jest.useRealTimers();
+  });
+
+  /** Read the options the adapter passed to makeWASocket on its most recent call. */
+  function lastSocketOptions(): Record<string, unknown> {
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+    const makeWASocket = jest.requireMock('@whiskeysockets/baileys').default as jest.Mock;
+    return makeWASocket.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+  }
+
+  it('connects without broadcasting presence so the client does not snap online like a bot', async () => {
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    const opts = lastSocketOptions();
+    expect(opts.markOnlineOnConnect).toBe(false);
+    // A browser tuple is always sent — randomised by the package, or the built-in default.
+    expect(Array.isArray(opts.browser)).toBe(true);
+    expect(opts.browser).toHaveLength(3);
+  });
+
+  it('keeps the operator-chosen device label when BAILEYS_BROWSER_NAME is set', async () => {
+    process.env.BAILEYS_BROWSER_NAME = 'AcmeDesk';
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    // The label is a trust signal in Linked Devices, so an explicit one is never randomised away.
+    expect((lastSocketOptions().browser as string[])[0]).toBe('AcmeDesk');
+  });
+
+  it('falls back to plain Baileys behaviour when stealth connect is disabled', async () => {
+    process.env.ANTIBAN_STEALTH_CONNECT = 'false';
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    const opts = lastSocketOptions();
+    // No stealth config => the adapter must not set markOnlineOnConnect at all (Baileys' own default wins).
+    expect(opts.markOnlineOnConnect).toBeUndefined();
+    expect(opts.browser).toEqual(['OpenWA', 'Chrome', '120.0.0']);
+  });
+
+  it('honours the device label even with stealth connect disabled', async () => {
+    process.env.ANTIBAN_STEALTH_CONNECT = 'false';
+    process.env.BAILEYS_BROWSER_NAME = 'AcmeDesk';
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    expect(lastSocketOptions().browser).toEqual(['AcmeDesk', 'Chrome', '120.0.0']);
+  });
+
+  it('randomises the browser/version slots even when the label is pinned', async () => {
+    process.env.BAILEYS_BROWSER_NAME = 'AcmeDesk';
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    const browser = lastSocketOptions().browser as string[];
+    // Pinning a label must not also pin the rest of the fingerprint back to the shared default.
+    expect(browser[0]).toBe('AcmeDesk');
+    expect(browser).toHaveLength(3);
+  });
+
+  it('ramps presence online only after a delay, never at the instant of connect', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    fakeSock.user = { id: '628999:12@s.whatsapp.net', name: 'Me' };
+    fakeSock.fire('connection.update', { connection: 'open' });
+    // Connecting must NOT announce presence — that is the automation tell we are avoiding.
+    expect(fakeSock.sendPresenceUpdate).not.toHaveBeenCalled();
+    // The ramp window is randomised in [30s, 90s]; past the ceiling it must have fired exactly once.
+    jest.advanceTimersByTime(90_001);
+    await Promise.resolve();
+    expect(fakeSock.sendPresenceUpdate).toHaveBeenCalledTimes(1);
+    expect(fakeSock.sendPresenceUpdate).toHaveBeenCalledWith('available');
+  });
+
+  it('cancels a pending presence ramp when the connection closes first', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    fakeSock.fire('connection.update', { connection: 'open' });
+    // A close mid-ramp must cancel it, or the delayed update fires against a dead socket.
+    fakeSock.fire('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 401 } } },
+    });
+    jest.advanceTimersByTime(90_001);
+    await Promise.resolve();
+    expect(fakeSock.sendPresenceUpdate).not.toHaveBeenCalled();
+  });
+
+  it('cancels a pending presence ramp on disconnect()', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    fakeSock.fire('connection.update', { connection: 'open' });
+    await adapter.disconnect();
+    jest.advanceTimersByTime(90_001);
+    await Promise.resolve();
+    expect(fakeSock.sendPresenceUpdate).not.toHaveBeenCalled();
+  });
+
+  it('does not ramp presence when stealth connect is disabled', async () => {
+    process.env.ANTIBAN_STEALTH_CONNECT = 'false';
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    fakeSock.fire('connection.update', { connection: 'open' });
+    jest.advanceTimersByTime(90_001);
+    await Promise.resolve();
+    expect(fakeSock.sendPresenceUpdate).not.toHaveBeenCalled();
+  });
+
+  it('scores unexpected disconnects as ban risk and clears on reconnect', async () => {
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    expect(adapter.getConnectionHealth()).toBeNull(); // nothing recorded yet
+
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    fakeSock.fire('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 403 } } },
+    });
+    const health = adapter.getConnectionHealth();
+    // A 403 is the classic "WhatsApp is unhappy with you" signal, so it must register.
+    expect(health).not.toBeNull();
+    expect(['low', 'medium', 'high', 'critical']).toContain(health!.risk);
+    expect(health!.stats?.forbiddenErrors ?? 0).toBeGreaterThan(0);
+  });
+
+  it('does not score an intentional disconnect as a ban signal', async () => {
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    await adapter.disconnect();
+    fakeSock.fire('connection.update', { connection: 'close' });
+    // Operator-initiated shutdowns are not evidence of anything; health must stay untouched.
+    expect(adapter.getConnectionHealth()).toBeNull();
+  });
+
+  it('still reconnects on 515/428 despite the package classifying them as fatal', async () => {
+    // Regression guard: baileys-antiban's classifyDisconnect() reports 515 (restartRequired, fired
+    // right after pairing) and 428 (connectionClosed) as fatal/do-not-reconnect. Honouring that would
+    // leave every freshly-paired session permanently stuck. Classification is diagnostics only.
+    for (const statusCode of [515, 428]) {
+      fakeSock.resetEmitter();
+      jest.clearAllMocks();
+      const adapter = newAdapter();
+      await adapter.initialize({});
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+      const makeWASocket = jest.requireMock('@whiskeysockets/baileys').default as jest.Mock;
+      makeWASocket.mockClear();
+      jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+      try {
+        fakeSock.fire('connection.update', {
+          connection: 'close',
+          lastDisconnect: { error: { output: { statusCode } } },
+        });
+        jest.advanceTimersByTime(1_000);
+        await new Promise(r => setImmediate(r));
+        expect(makeWASocket).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  });
+});

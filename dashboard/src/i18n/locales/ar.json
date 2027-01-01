@@ -81,7 +81,8 @@
     "messageTester": "اختبار الرسائل",
     "infrastructure": "البنية التحتية",
     "plugins": "الإضافات",
-    "logs": "السجلات"
+    "logs": "السجلات",
+    "leads": "العملاء المحتملون"
   },
   "chats": {
     "edited": "مُعدّلة",

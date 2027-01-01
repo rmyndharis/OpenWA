@@ -130,39 +130,15 @@ describe('BulkMessageService.onApplicationBootstrap', () => {
     service = module.get<BulkMessageService>(BulkMessageService);
   });
 
-  it('marks an orphaned PROCESSING batch FAILED on startup (no auto-resume)', async () => {
+  it('pauses an orphaned PROCESSING batch on startup without losing pending recipients', async () => {
     const batch = { id: 'b1', status: BatchStatus.PROCESSING } as unknown as MessageBatch;
     repo.find.mockResolvedValue([batch]);
 
     await service.onApplicationBootstrap();
 
-    expect(repo.find).toHaveBeenCalledWith({
-      select: { id: true, sessionId: true },
-      where: { status: In([BatchStatus.PENDING, BatchStatus.PROCESSING]) },
-    });
-    expect(repo.update).toHaveBeenCalledWith(...failedWrite('b1'));
-    expect(repo.save).not.toHaveBeenCalled();
-  });
-
-  // The process died between persisting the batch and its start transition. No run exists at boot,
-  // so the row would otherwise stay PENDING forever: no reaper or retention sweep ever selects it.
-  it('marks a PENDING batch a previous process never started FAILED on startup', async () => {
-    repo.find.mockResolvedValue([{ id: 'b-new', status: BatchStatus.PENDING, messages: [] }]);
-
-    await service.onApplicationBootstrap();
-
-    expect(repo.update).toHaveBeenCalledWith(...failedWrite('b-new'));
-  });
-
-  // FAILED is terminal, and the status route documents completedAt as null only while a batch runs.
-  it('stamps completedAt on a batch it fails, like every other terminal write', async () => {
-    repo.find.mockResolvedValue([{ id: 'b1', status: BatchStatus.PROCESSING, messages: [] }]);
-
-    await service.onApplicationBootstrap();
-
-    const written = (repo.update.mock.calls[0] as [unknown, Partial<MessageBatch>])[1];
-    expect(written.completedAt).toBeInstanceOf(Date);
-  });
+    expect(repo.find).toHaveBeenCalledWith({ where: { status: BatchStatus.PROCESSING } });
+    expect(batch.status).toBe(BatchStatus.PAUSED);
+    expect(repo.save).toHaveBeenCalledWith(batch);`n  });
 
   it('does nothing when there are no orphaned batches', async () => {
     repo.find.mockResolvedValue([]);
