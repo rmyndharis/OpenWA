@@ -9,9 +9,10 @@ import { Message, MessageDirection, MessageStatus } from '../message/entities/me
 import { mediaFetch, SESSION } from '../../../test/helpers/message-media-fetch';
 
 /** The library's own message over a page model, as its events hand it over. */
-const { Message: PageMessage } = jest.requireActual<{ Message: new (client: unknown, model: unknown) => object }>(
-  'whatsapp-web.js',
-);
+const { Message: PageMessage, Client: PageClient } = jest.requireActual<{
+  Message: new (client: unknown, model: unknown) => object;
+  Client: { prototype: { attachEventListeners: () => Promise<void> } };
+}>('whatsapp-web.js');
 
 const ME = '628000@c.us';
 const MY_LID = '999888777@lid';
@@ -154,6 +155,84 @@ describe('the chat a whatsapp-web.js message is announced and stored in', () => 
     await settle();
     expect(announced('message.revoked')).toEqual([expect.objectContaining({ chatId: CHANNEL, from: ME, to: CHANNEL })]);
     expect(await gateway.row(idOf(POSTED_ON_PHONE))).toMatchObject({ chatId: CHANNEL, type: 'revoked', body: '' });
+  });
+
+  /**
+   * WhatsApp Web files a deleted message under the id of the delete notice. The library keeps the last message that
+   * changed, whichever chat it is of, and hands over what was deleted only while that is still the deleted one.
+   */
+  describe('a message deleted for everyone', () => {
+    const OTHER: PageModel = { fromMe: true, remote: CHANNEL, from: ME, to: CHANNEL, key: 'OTHER' };
+    let raise: Record<string, (model: object) => void>;
+
+    beforeEach(async () => {
+      raise = {};
+      const pupPage = {
+        evaluate: () => Promise.resolve(false),
+        exposeFunction: (name: string, raised: (model: object) => void) => Promise.resolve((raise[name] = raised)),
+      };
+      await PageClient.prototype.attachEventListeners.call(Object.assign(client, { pupPage }));
+    });
+
+    const keyOf = (model: PageModel): object => ({
+      fromMe: model.fromMe,
+      remote: model.remote,
+      id: model.key ?? 'KEY',
+      _serialized: idOf(model),
+    });
+    /** The events of a deletion whose notice names the message by `named`, with another message changed or not. */
+    const remove = async (model: PageModel, named: PageModel, otherChanged: boolean): Promise<void> => {
+      const notice = {
+        t: 1786000060,
+        ...model,
+        id: keyOf({ ...model, key: 'NOTICE' }),
+        protocolMessageKey: keyOf(named),
+      };
+      raise.onChangeMessageEvent({ ...notice, type: 'chat', body: 'hello' });
+      if (otherChanged) raise.onChangeMessageEvent({ ...OTHER, type: 'chat', body: 'hi', id: keyOf(OTHER) });
+      raise.onChangeMessageTypeEvent({ ...notice, type: 'revoked', body: '' });
+      await settle();
+    };
+    const RECEIVED: PageModel = { fromMe: false, remote: LID, from: LID, to: ME };
+    const IN_GROUP: PageModel = { fromMe: false, remote: GROUP, from: GROUP, to: ME, author: LID };
+    const SENT: PageModel = { fromMe: true, remote: LID, from: ME, to: LID };
+
+    it.each<[string, PageModel, PageModel, boolean]>([
+      ['one received', RECEIVED, RECEIVED, false],
+      ['one received, after another message changed', RECEIVED, RECEIVED, true],
+      ['one received in a group, after another message changed', IN_GROUP, IN_GROUP, true],
+      ['one sent, after another message changed', SENT, SENT, true],
+      [
+        'one received whose notice names the number, after another message changed',
+        RECEIVED,
+        { ...RECEIVED, remote: PHONE },
+        true,
+      ],
+    ])('is named and cleared: %s', async (_which, model, named, otherChanged) => {
+      await arrive(model);
+
+      await remove(model, named, otherChanged);
+
+      expect(announced('message.revoked')).toEqual([
+        expect.objectContaining({
+          id: idOf({ ...model, key: 'NOTICE' }),
+          revokedId: idOf(named),
+          chatId: model.remote,
+        }),
+      ]);
+      expect(await gateway.messages.find()).toEqual([
+        expect.objectContaining({ waMessageId: idOf(model), type: 'revoked', body: '' }),
+      ]);
+    });
+
+    it('is not announced with its text when it was deleted while it was processed', async () => {
+      client.emit('message', onPage(RECEIVED));
+      await remove(RECEIVED, RECEIVED, true);
+
+      expect(announced('message.received')).toEqual([]);
+      expect(announced('message.revoked')).toEqual([expect.objectContaining({ revokedId: idOf(RECEIVED) })]);
+      expect(await gateway.messages.find()).toEqual([]);
+    });
   });
 
   const LIST_COPY: PageModel = { fromMe: true, remote: LID, from: ME, to: PHONE, broadcast: true };

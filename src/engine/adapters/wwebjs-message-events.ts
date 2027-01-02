@@ -472,21 +472,22 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
       // Emit structured data only; the engine layer never produces a localized
       // display string. The dashboard renders the localized "message deleted" text.
       //
-      // `after` is the revocation notification (its own id); `before` is the
-      // ORIGINAL deleted message (when whatsapp-web.js has it in the local store).
-      // We forward `before.id` as `revokedId` so consumers can reconcile the
-      // deleted message in their own storage.
-      // Both ids read `$1` before giving up (#747). `revokedId` needs it even on a patched tree:
-      // `Client.js` overwrites the normalized id with a raw spread of `protocolMessageKey`
-      // (`revoked_msg.id = { ...message.protocolMessageKey }`), and that key is normalized by
-      // neither the structure constructor nor the injected serializer — so this is the one place a
-      // patched build still hands us a raw MsgKey. Losing it strands the revocation: the UPDATE
-      // falls back to the notification's own id, matches no row, and the deleted body stays put.
+      // `after` is the revocation notification (its own id), and its `protocolMessageKey` names the
+      // ORIGINAL deleted message. `before` is that message, but only while it is the last one that
+      // changed on the page: any other change in between leaves it undefined. We forward the
+      // original's id as `revokedId` so consumers can reconcile the deleted message in their own
+      // storage. Without it the UPDATE falls back to the notification's own id, matches no row, and
+      // the deleted body stays put.
+      // All ids read `$1` before giving up (#747), also on a patched tree: `protocolMessageKey`, and
+      // the id `Client.js` spreads from it onto `before`, are normalized by neither the structure
+      // constructor nor the injected serializer, so this is the one place a patched build still
+      // hands us a raw MsgKey.
       const afterId = after.id as unknown as SerializedWid | undefined;
+      const originalKey = (after as unknown as { protocolMessageKey?: SerializedWid | string }).protocolMessageKey;
       const beforeId = before?.id as unknown as SerializedWid | undefined;
       const payload: RevokedMessage = {
         id: readWid(afterId) ?? '',
-        revokedId: readWid(beforeId),
+        revokedId: readWid(originalKey) ?? readWid(beforeId),
         ...endsOf(after),
         type: 'revoked',
         body: '',
