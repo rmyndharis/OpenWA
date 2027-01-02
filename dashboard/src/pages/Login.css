@@ -20,9 +20,10 @@
    shorter than the group the margins give way and the container scrolls from its top edge. */
 .login-container .login-card {
   background: var(--bg-white);
-  border-radius: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
   box-shadow: var(--shadow-lg);
-  padding: 3rem;
+  padding: 2.75rem;
   width: 100%;
   max-width: 420px;
   text-align: center;
@@ -39,8 +40,8 @@
 }
 
 .login-container .logo-icon {
-  width: 127px;
-  height: 127px;
+  width: 112px;
+  height: 112px;
   object-fit: contain;
 }
 
@@ -48,6 +49,7 @@
   font-size: 0.75rem;
   color: var(--text-muted);
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .login-container .login-language {
@@ -76,7 +78,7 @@
   border-color: var(--focus-ring);
   box-shadow:
     0 0 0 1px var(--focus-ring),
-    0 0 0 3px rgba(37, 211, 102, 0.1);
+    0 0 0 3px color-mix(in srgb, var(--focus-ring) 14%, transparent);
 }
 
 /* The box rings on :focus-within, so the select's own outline would be a second frame around one control. */

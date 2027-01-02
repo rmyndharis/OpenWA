@@ -1,0 +1,24 @@
+[package]
+name = "openwa-rust-edge"
+version = "0.1.0"
+edition = "2024"
+description = "Low-RAM Rust Edge Gateway, Static Dashboard Server, Rate Limiter, and Webhook Dispatcher for OpenWA"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

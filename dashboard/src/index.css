@@ -182,11 +182,12 @@ select:disabled {
 /* Modal Card */
 .modal {
   background: var(--bg-white, #fff);
-  border-radius: 16px;
-  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
   width: 90%;
   max-width: 480px;
-  animation: slideUp 0.3s ease;
+  animation: slideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1);
   /* Cap height and lay out as a flex column so the body scrolls while the header and footer stay
      pinned — config-heavy modals no longer push the title/Save button off-screen. */
   display: flex;
@@ -206,7 +207,7 @@ select:disabled {
 @keyframes slideUp {
   from {
     opacity: 0;
-    transform: translateY(20px);
+    transform: translateY(12px);
   }
   to {
     opacity: 1;
@@ -218,18 +219,18 @@ select:disabled {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 1.5rem 1.5rem 1rem;
+  padding: 1.25rem 1.5rem 1rem;
   border-bottom: 1px solid var(--border, #e2e8f0);
   flex-shrink: 0;
 }
 
 .modal-header h2 {
-  font-size: 1.25rem;
+  font-size: 1.125rem;
   font-weight: 700;
   color: var(--text-primary, #1e293b);
   margin: 0;
   text-transform: none;
-  letter-spacing: normal;
+  letter-spacing: -0.015em;
 }
 
 .modal-body {
@@ -249,12 +250,14 @@ select:disabled {
 
 .modal-body input {
   width: 100%;
-  padding: 0.875rem 1rem;
+  padding: 0.75rem 0.9rem;
   border: 1px solid var(--control-border);
   border-radius: 8px;
   font-size: 0.9375rem;
   background: var(--bg-light, #f8fafc);
-  transition: all 0.2s;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
   box-sizing: border-box;
 }
 
