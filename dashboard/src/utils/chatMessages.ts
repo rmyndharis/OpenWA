@@ -768,7 +768,7 @@ export function patchMatchingMessage(
  * The event carries two candidate ids: `id`, and `revokedId` — the ORIGINAL deleted message, which
  * whatsapp-web.js resolves separately because its revoke event can carry an id of its own that never
  * matches a stored row. Baileys sets the two identically, and wwebjs leaves `revokedId` undefined
- * when the original isn't in its local store.
+ * when the event does not name the original.
  *
  * Both candidates are tried rather than preferring `revokedId` (the `revokedId ?? id` shape the
  * backend uses to key its own UPDATE): matching either id is a superset that stays correct whichever

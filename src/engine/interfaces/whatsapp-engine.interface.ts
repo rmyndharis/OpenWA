@@ -771,8 +771,8 @@ export interface RevokedMessage {
    * This is the reliable cross-engine field for reconciling the deleted message in
    * your own storage — both adapters populate it with the original message id:
    *  - whatsapp-web.js: `id` is the revocation NOTIFICATION (a distinct message), so
-   *    `id !== revokedId`. `revokedId` may be undefined when the original is not in
-   *    the local store.
+   *    `id !== revokedId`. `revokedId` may be undefined when the notification does not
+   *    name the original.
    *  - Baileys: the revoke arrives as a protocolMessage whose key already points at
    *    the original, so `id === revokedId`.
    *

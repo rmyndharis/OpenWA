@@ -71,8 +71,8 @@ interface MessageRevokedEvent {
   sessionId: string;
   id: string;
   /**
-   * Id of the ORIGINAL deleted message. Optional: whatsapp-web.js can only resolve it when the
-   * original is still in its local store, and Baileys sets it identical to `id`.
+   * Id of the ORIGINAL deleted message. Optional: whatsapp-web.js leaves it out when the event does
+   * not name the original, and Baileys sets it identical to `id`.
    */
   revokedId?: string;
   chatId: string;
