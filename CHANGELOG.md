@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a chat held under a privacy id is no longer listed by the masked phone number WhatsApp sends for it once the
   number is known, and that masked number is no longer reported as the `pushName` of the contact.
 - Dashboard: a shared contact with several phones shows the number that is on WhatsApp, where it showed the first one
-  listed, such as a landline.
+  listed, such as a landline. Thanks @iskhakovzak.
 
 ## [0.43.1] - 2026-12-30
 
