@@ -51,6 +51,29 @@ test('parseVCard takes FN over N wherever N stands', () => {
   assert.equal(parseVCard(card.replace('FN:Dr. John Doe\n', '')).name, 'John Doe');
 });
 
+test('parseVCard takes the number that is on WhatsApp over one listed before it', () => {
+  // WhatsApp lists every number of the contact and marks with a waid only those that have an account.
+  const card = [
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    'N:;Carlos;;;',
+    'FN:Carlos',
+    'item1.TEL:+54 11 4000-1234',
+    'item1.X-ABLabel:Casa',
+    'item2.TEL;waid=5491161862313:+54 9 11 6186-2313',
+    'item2.X-ABLabel:Celular',
+    'item3.TEL;waid=5491170000000:+54 9 11 7000-0000',
+    'END:VCARD',
+  ].join('\n');
+  assert.deepEqual(parseVCard(card), { name: 'Carlos', phone: '+54 9 11 6186-2313', waid: '5491161862313' });
+  assert.equal(contactSnippet(card, 'Contact'), `Carlos · ${isolateNumber('+54 9 11 6186-2313')}`);
+});
+
+test('parseVCard takes the first number when none is on WhatsApp', () => {
+  const card = 'BEGIN:VCARD\nFN:Ana\nTEL:+54 11 4000-1234\nTEL;waid=:+54 11 4000-5678\nEND:VCARD';
+  assert.deepEqual(parseVCard(card), { name: 'Ana', phone: '+54 11 4000-1234', waid: '541140001234' });
+});
+
 test('text that is not a vCard is never read as one', () => {
   assert.deepEqual(parseVCards('FN:Mallory\nTEL:+1 555 000 0000'), []);
   assert.equal(contactSnippet('Note: FN:Mallory', 'Contact'), 'Note: FN:Mallory');

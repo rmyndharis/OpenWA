@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: a message deleted for everyone is cleared in the stored messages, and `message.revoked` names it in
   `revokedId`, also when another message changed on the page just before. The event then came without `revokedId`, and
   the deleted text stayed in `GET /api/sessions/:sessionId/messages`. Thanks @Asadulelah.
+- Dashboard: a shared contact with several phones shows the number that is on WhatsApp, where it showed the first one
+  listed, such as a landline. Thanks @iskhakovzak.
 
 ## [0.43.1] - 2026-12-30
 

@@ -59,10 +59,13 @@ export function parseVCard(vcard: string): ParsedVCard {
       // N:Last;First;Middle;Prefix;Suffix. WhatsApp often leaves Last empty and puts the given name in First.
       const parts = value.split(';').map(unescapeVCard);
       structured = [parts[1], parts[0], parts[2]].filter(Boolean).join(' ').trim() || parts.filter(Boolean).join(' ');
-    } else if (prop === 'TEL' && !phone) {
-      phone = unescapeVCard(value);
-      const waidMatch = left.match(/waid=([^;:]+)/i);
-      if (waidMatch) waid = waidMatch[1].replace(/\D/g, '');
+    } else if (prop === 'TEL' && value && !waid) {
+      // Only a number with a WhatsApp account carries a waid, so it wins over a landline listed before it.
+      const digits = (left.match(/waid=([^;:]+)/i)?.[1] ?? '').replace(/\D/g, '');
+      if (digits || !phone) {
+        phone = unescapeVCard(value);
+        waid = digits;
+      }
     }
   }
   if (!waid && phone) waid = phone.replace(/\D/g, '');
