@@ -609,6 +609,11 @@ export interface StatusPostOptions {
    * post to the account's status-privacy audience, and refuses a list that names anybody with a 501.
    */
   recipients?: string[];
+  /**
+   * Post to this group (`<id>@g.us`) as a group status, shown to its members, and not to the account's own status.
+   * Baileys only, and never with `recipients` (400). whatsapp-web.js refuses it with a 501.
+   */
+  groupId?: string;
   /** Hex background colour (#RRGGBB). Honoured on text statuses by both engines, and on voice statuses by Baileys. */
   backgroundColor?: string;
   /**

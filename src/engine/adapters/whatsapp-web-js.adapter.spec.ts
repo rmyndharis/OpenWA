@@ -4347,6 +4347,20 @@ describe('WhatsAppWebJsAdapter status methods', () => {
     },
   );
 
+  it.each([['postTextStatus'], ['postImageStatus'], ['postVideoStatus'], ['postVoiceStatus']] as const)(
+    '%s refuses a group, and posts nothing',
+    async method => {
+      const sendMessage = jest.fn();
+      const adapter = readyAdapter({ sendMessage });
+      const to = { groupId: '120363000000000000@g.us' };
+      const call = method === 'postTextStatus' ? adapter.postTextStatus('hello', to) : adapter[method](media, to);
+
+      await expect(call).rejects.toBeInstanceOf(EngineNotSupportedError);
+      expect(provesNothingSent(await call.catch((error: unknown) => error))).toBe(true);
+      expect(sendMessage).not.toHaveBeenCalled();
+    },
+  );
+
   it('posts a status whose recipients list is empty, as one without a list', async () => {
     const sendMessage = jest.fn().mockResolvedValue({ id: { _serialized: 'STATUS0' }, timestamp: 1700000009 });
     await expect(readyAdapter({ sendMessage }).postTextStatus('hello', { recipients: [] })).resolves.toMatchObject({

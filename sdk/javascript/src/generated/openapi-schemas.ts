@@ -919,6 +919,7 @@ export interface SendImageStatusDto {
   image: StatusMediaInput;
   caption?: string;
   recipients?: string[];
+  groupId?: string;
 }
 
 export interface SendLocationDto {
@@ -978,18 +979,21 @@ export interface SendTextStatusDto {
   backgroundColor?: string;
   font?: 0 | 1 | 2 | 6 | 7 | 8 | 9 | 10;
   recipients?: string[];
+  groupId?: string;
 }
 
 export interface SendVideoStatusDto {
   video: StatusMediaInput;
   caption?: string;
   recipients?: string[];
+  groupId?: string;
 }
 
 export interface SendVoiceStatusDto {
   audio: StatusMediaInput;
   backgroundColor?: string;
   recipients?: string[];
+  groupId?: string;
 }
 
 export interface SessionActionResponseDto {

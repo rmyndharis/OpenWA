@@ -1,3 +1,4 @@
+import { applyDecorators } from '@nestjs/common';
 import { IsString, IsOptional, IsInt, IsIn, Matches, MaxLength, IsArray, ArrayMaxSize } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { ToStrictArray, ToStrictNumber, ToStrictString } from '../../../common/utils/strict-boolean';
@@ -7,6 +8,26 @@ import { ToStrictArray, ToStrictNumber, ToStrictString } from '../../../common/u
  * digits, none starting with 0 or 10), or a privacy id. The status DTO specs hold the two rules together.
  */
 export const STATUS_RECIPIENT_PATTERN = /^((?!10)[1-9]\d{4,19}@c\.us|\d+@lid)$/;
+
+/** A group id: `<id>@g.us`, or the older `<phone>-<time>@g.us`. */
+export const STATUS_GROUP_PATTERN = /^\d+(-\d+)?@g\.us$/;
+
+/** The `groupId` of the four status posts. */
+export const IsStatusGroupId = (): PropertyDecorator =>
+  applyDecorators(
+    ApiPropertyOptional({
+      description:
+        'Post to this group as a group status, which its members see, instead of to the status of the account. One ' +
+        'group per request. Baileys only: whatsapp-web.js refuses it with a 501. It cannot be combined with ' +
+        '`recipients` (400).',
+      type: String,
+      example: '120363000000000000@g.us',
+    }),
+    IsOptional(),
+    ToStrictString(),
+    IsString(),
+    Matches(STATUS_GROUP_PATTERN, { message: 'groupId must be a group id (<id>@g.us)' }),
+  );
 
 export class SendTextStatusDto {
   @ApiProperty({
@@ -44,8 +65,8 @@ export class SendTextStatusDto {
 
   @ApiPropertyOptional({
     description:
-      'Recipient JIDs (0–256). WhatsApp Status is not posted to a group — use @c.us or @lid individuals. ' +
-      'Required on the Baileys engine (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, ' +
+      'Recipient JIDs (0–256), @c.us or @lid individuals; to post to a group, use `groupId`. ' +
+      'Required on the Baileys engine without a `groupId` (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, ' +
       "which can only post to the account's status-privacy audience and refuses a list with a 501.",
     type: String,
     isArray: true,
@@ -59,4 +80,7 @@ export class SendTextStatusDto {
   @IsString({ each: true })
   @Matches(STATUS_RECIPIENT_PATTERN, { each: true, message: 'Invalid recipient JID' })
   recipients?: string[];
+
+  @IsStatusGroupId()
+  groupId?: string;
 }

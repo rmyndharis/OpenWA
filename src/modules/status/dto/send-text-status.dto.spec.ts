@@ -130,3 +130,19 @@ describe('SendTextStatusDto backgroundColor validation', () => {
     expect(await failing(color)).toEqual(['backgroundColor']);
   });
 });
+
+describe('groupId of the status posts', () => {
+  const failing = async (groupId: unknown): Promise<string[]> =>
+    (await validate(plainToInstance(SendTextStatusDto, { text: 'hi', groupId }))).map(e => e.property);
+
+  it.each(['120363000000000000@g.us', '628123456789-1600000000@g.us'])('accepts the group %s', async groupId => {
+    expect(await failing(groupId)).toEqual([]);
+  });
+
+  it.each(['', '628123456789@c.us', 'status@broadcast', '123@newsletter', 'abc@g.us', '1@g.us@g.us', 123, ['1@g.us']])(
+    'rejects %p',
+    async groupId => {
+      expect(await failing(groupId)).toEqual(['groupId']);
+    },
+  );
+});

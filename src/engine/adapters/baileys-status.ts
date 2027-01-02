@@ -12,8 +12,10 @@ import {
 } from './baileys-messaging';
 import { describeAudio, describeVideo } from './baileys-audio-probe';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { markNothingSent } from '../../common/errors/engine-not-sent.error';
+import { chatKind } from '../identity/wa-id';
 import { assertBuildableId } from './baileys-identity-query';
 import { BAILEYS_QUERY_BUDGET_MS, acceptedByWhatsApp, listenForAnswer } from './baileys-query-deadline';
 
@@ -48,6 +50,8 @@ export interface BaileysStatusHost {
 /** A status posted here, or its deletion: whom it went to, and what it says, which a deleted status no longer does. */
 export interface PostedStatus {
   readonly jids: string[];
+  /** The group a group status went to. It names nobody in `jids`: whoever is in the group may have it. */
+  readonly group?: string;
   message?: WAMessage['message'];
 }
 
@@ -77,13 +81,14 @@ export class BaileysStatus {
   }
 
   /**
-   * Send to `status@broadcast`. A send that fails after a stop or logout has torn its socket down is
-   * not ready (409), as a chat send is, and says what `lost` says about the post or the revoke, unless the failure
-   * proves the write was never reached; a failure on a socket still in place propagates. A proxied
+   * Send to `status@broadcast`, or to a group as a group status. A send that fails after a stop or logout has torn its
+   * socket down is not ready (409), as a chat send is, and says what `lost` says about the post or the revoke, unless
+   * the failure proves the write was never reached; a failure on a socket still in place propagates. A proxied
    * session's media upload gets a deadline, as a chat send's does (BaileysMessaging.uploadTimeoutMs).
    */
   private async sendStatus(
     content: AnyMessageContent,
+    { jids, group }: PostedStatus,
     options: Parameters<WASocket['sendMessage']>[2],
     expected?: WASocket,
     lost = CONNECTION_LOST_DURING_STATUS_POST,
@@ -91,9 +96,14 @@ export class BaileysStatus {
     const sock = this.sock(expected);
     const deadline = this.host.sessionProxyUrl() ? { mediaUploadTimeoutMs: BAILEYS_QUERY_BUDGET_MS } : {};
     // The library takes this option and its type does not list it, so it goes through a variable.
-    const sendOptions = { ...options, ...deadline, upload: uploadBeforeRelay(sock) };
+    const sendOptions = {
+      ...options,
+      ...(group ? { groupStatus: true } : { statusJidList: jids }),
+      ...deadline,
+      upload: uploadBeforeRelay(sock),
+    };
     try {
-      return await sock.sendMessage('status@broadcast', content, sendOptions);
+      return await sock.sendMessage(group ?? 'status@broadcast', content, sendOptions);
     } catch (error) {
       // As a chat send: the write may already be on the wire, unless the failure proves it was never reached.
       const mapped = mapSendRefusal(error);
@@ -126,7 +136,7 @@ export class BaileysStatus {
   ): Promise<StatusResult> {
     const socket = this.sock();
     // Before the media is fetched or probed: a status that cannot be posted costs neither.
-    this.requireRecipients(options);
+    this.audienceOf(options);
     // The kind's default labels a URL whose host serves a generic type, rather than octet-stream.
     const fallbackType = kind === 'image' ? 'image/jpeg' : kind === 'video' ? 'video/mp4' : 'audio/ogg; codecs=opus';
     const { data, mimetype } = await resolveMediaBuffer(media, this.host.sessionProxyUrl(), fallbackType);
@@ -149,13 +159,27 @@ export class BaileysStatus {
   /**
    * Baileys posts to exactly the statusJidList allow-list, so a status without recipients is a client error. So is one
    * that names a malformed recipient: each goes, as written, into the query for the devices the status is sent to.
+   * A group status goes to its group instead, and naming people as well would promise a limit it does not have.
    */
-  private requireRecipients(options: StatusPostOptions): string[] {
+  private audienceOf(options: StatusPostOptions): Pick<PostedStatus, 'jids' | 'group'> {
+    if (options.groupId !== undefined) {
+      if (options.recipients?.length) {
+        throw markNothingSent(
+          new BadRequestException('a status goes either to recipients or to a groupId, not to both'),
+        );
+      }
+      // Checked here too: a plugin can rewrite the options after the request was validated.
+      if (chatKind(options.groupId) !== 'group') {
+        throw markNothingSent(new BadRequestException('groupId must be a group id (<id>@g.us)'));
+      }
+      assertBuildableId(options.groupId);
+      return { jids: [], group: this.host.toEngineJid(options.groupId) };
+    }
     if (!options.recipients?.length) {
       throw markNothingSent(new BadRequestException('recipients is required to post a status on the Baileys engine'));
     }
     options.recipients.forEach(recipient => assertBuildableId(recipient));
-    return options.recipients;
+    return { jids: options.recipients.map(recipient => this.host.toEngineJid(recipient)) };
   }
 
   /**
@@ -182,17 +206,18 @@ export class BaileysStatus {
     const deletion = this.sendStatus(
       {
         delete: {
-          remoteJid: 'status@broadcast',
+          remoteJid: audience.group ?? 'status@broadcast',
           fromMe: true,
           id: statusId,
           participant: this.host.toEngineJid(this.host.normalizedSelfJid()),
         },
       },
-      { statusJidList: audience.jids, messageId },
+      audience,
+      { messageId },
       sock,
       CONNECTION_LOST_DURING_STATUS_REVOKE,
     ).then(sent => {
-      this.keep(messageId, audience.jids, sent?.message);
+      this.keep(messageId, audience, sent?.message);
       return acceptedByWhatsApp(answer, this.queryBudgetMs, 'the status deletion', () =>
         this.host.getSocketOrNull() === sock
           ? undefined
@@ -205,7 +230,7 @@ export class BaileysStatus {
   }
 
   /**
-   * Post a status (story) to `status@broadcast` with a denormalized `statusJidList` (the allow-list of
+   * Post a status (story) to a group, or to `status@broadcast` with a denormalized `statusJidList` (the allow-list of
    * neutral recipients folded back to the engine dialect). Image/video variants route through here too.
    * The outbound status echo is NOT persisted: status isn't a chat message (its id is recorded below
    * so handleMessagesUpsert skips the `type:'append'` echo as ours).
@@ -219,28 +244,48 @@ export class BaileysStatus {
     // Baileys posts to exactly the statusJidList allow-list, so unlike whatsapp-web.js (which
     // broadcasts) an absent/empty recipients list would publish to nobody — reject it as a client
     // error here rather than send a status no contact can see.
-    const statusJidList = this.requireRecipients(options).map(r => this.host.toEngineJid(r));
+    const audience = this.audienceOf(options);
+    // A send resolves once it is written, and WhatsApp can turn a group status down after that: the group may not allow
+    // it, or the stanza may not be to its liking. Its answer is waited for, so that a 201 means it was accepted.
+    const messageId = audience.group ? await this.host.newChangeId() : undefined;
+    const answer = messageId ? listenForAnswer(socket, messageId) : undefined;
     const sent = await this.sendStatus(
       content,
+      audience,
       {
-        statusJidList,
+        ...(messageId && { messageId }),
         backgroundColor: options.backgroundColor,
         font: options.font,
       },
       socket,
     );
     this.host.rememberOwnSend(sent?.key?.id);
-    if (sent?.key?.id) this.keep(sent.key.id, statusJidList, sent.message);
+    if (sent?.key?.id) this.keep(sent.key.id, audience, sent.message);
+    if (answer) {
+      try {
+        await acceptedByWhatsApp(answer, this.queryBudgetMs, 'the group status', () =>
+          this.host.getSocketOrNull() === socket
+            ? undefined
+            : new EngineNotReadyError(CONNECTION_LOST_DURING_STATUS_POST),
+        );
+      } catch (error) {
+        if (error instanceof EngineRefusedError || error instanceof EngineThrottledError) {
+          if (sent?.key?.id) this.audiences.delete(sent.key.id);
+          throw markNothingSent(error);
+        }
+        throw error;
+      }
+    }
     return this.toStatusResult(sent);
   }
 
-  private keep(id: string, jids: string[], message: WAMessage['message']): void {
+  private keep(id: string, audience: PostedStatus, message: WAMessage['message']): void {
     const now = Date.now();
     for (const [oldest, { expiresAt }] of this.audiences) {
       if (expiresAt > now) break;
       this.audiences.delete(oldest);
     }
-    this.audiences.set(id, { jids, message, expiresAt: now + STATUS_TTL_MS });
+    this.audiences.set(id, { ...audience, message, expiresAt: now + STATUS_TTL_MS });
   }
 
   /** What was posted here under this id, a status or the deletion of one, for as long as a status is up. */

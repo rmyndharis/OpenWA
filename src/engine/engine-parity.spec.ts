@@ -118,6 +118,8 @@ const ANY_THROW_SITE_RE = /(?:new EngineNotSupportedError|this\.unsupported)\(/;
  * an unlisted conditional site would otherwise register as a pseudo-method nothing reads.
  */
 const CONDITIONAL_THROW_SITES: Readonly<Record<string, string>> = {
+  'postStatus(groupId: whatsapp-web.js cannot post a status to a group)':
+    'the status posts work on wwebjs without a groupId; WhatsApp Web has no way to post a group status',
   'postStatus(recipients: whatsapp-web.js cannot limit a status to a list of people, so leave them out)':
     'wwjs posts a status of every kind; it refuses only a request that carries recipients, because whatsapp-web.js has no way to limit a status to a list and would post it to the whole status-privacy audience of the account',
   'sendTextMessage(customPreview)':

@@ -16,7 +16,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsMediaUrl } from '../../../common/media/media-url';
 import { stripBase64DataUri } from '../../message/media-cap.util';
 import { ToStrictArray, ToStrictString } from '../../../common/utils/strict-boolean';
-import { STATUS_RECIPIENT_PATTERN } from './send-text-status.dto';
+import { IsStatusGroupId, STATUS_RECIPIENT_PATTERN } from './send-text-status.dto';
 
 class StatusMediaInput {
   @ApiPropertyOptional({
@@ -70,7 +70,7 @@ export class SendImageStatusDto {
 
   @ApiPropertyOptional({
     description:
-      'Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this ' +
+      'Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine without a `groupId` (it posts to exactly this ' +
       "allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy " +
       'audience and refuses a list with a 501.',
     type: String,
@@ -85,6 +85,9 @@ export class SendImageStatusDto {
   @IsString({ each: true })
   @Matches(STATUS_RECIPIENT_PATTERN, { each: true, message: 'Invalid recipient JID' })
   recipients?: string[];
+
+  @IsStatusGroupId()
+  groupId?: string;
 }
 
 export class SendVideoStatusDto {
@@ -104,7 +107,7 @@ export class SendVideoStatusDto {
 
   @ApiPropertyOptional({
     description:
-      'Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this ' +
+      'Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine without a `groupId` (it posts to exactly this ' +
       "allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy " +
       'audience and refuses a list with a 501.',
     type: String,
@@ -119,6 +122,9 @@ export class SendVideoStatusDto {
   @IsString({ each: true })
   @Matches(STATUS_RECIPIENT_PATTERN, { each: true, message: 'Invalid recipient JID' })
   recipients?: string[];
+
+  @IsStatusGroupId()
+  groupId?: string;
 }
 
 /**
@@ -152,7 +158,7 @@ export class SendVoiceStatusDto {
 
   @ApiPropertyOptional({
     description:
-      'Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this ' +
+      'Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine without a `groupId` (it posts to exactly this ' +
       "allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy " +
       'audience and refuses a list with a 501.',
     type: String,
@@ -167,4 +173,7 @@ export class SendVoiceStatusDto {
   @IsString({ each: true })
   @Matches(STATUS_RECIPIENT_PATTERN, { each: true, message: 'Invalid recipient JID' })
   recipients?: string[];
+
+  @IsStatusGroupId()
+  groupId?: string;
 }

@@ -85,8 +85,10 @@ const (
 // SendTextStatusRequest posts a text status. Recipients is required on the Baileys
 // engine only (absent/empty → 400 there); whatsapp-web.js refuses it with a 501, so leave it nil there.
 type SendTextStatusRequest struct {
-	Text            string      `json:"text"`
-	Recipients      []string    `json:"recipients,omitempty"`
+	Text       string   `json:"text"`
+	Recipients []string `json:"recipients,omitempty"`
+	// GroupID posts to this group ("<id>@g.us") as a group status instead. Baileys only, without Recipients.
+	GroupID         string      `json:"groupId,omitempty"`
 	BackgroundColor string      `json:"backgroundColor,omitempty"`
 	Font            *StatusFont `json:"font,omitempty"`
 }
@@ -103,7 +105,9 @@ type StatusMediaInput struct {
 type SendImageStatusRequest struct {
 	Image      StatusMediaInput `json:"image"`
 	Recipients []string         `json:"recipients,omitempty"`
-	Caption    string           `json:"caption,omitempty"`
+	// GroupID posts to this group ("<id>@g.us") as a group status instead. Baileys only, without Recipients.
+	GroupID string `json:"groupId,omitempty"`
+	Caption string `json:"caption,omitempty"`
 }
 
 // SendVideoStatusRequest posts a video status (nested {video:{...}} body).
@@ -111,7 +115,9 @@ type SendImageStatusRequest struct {
 type SendVideoStatusRequest struct {
 	Video      StatusMediaInput `json:"video"`
 	Recipients []string         `json:"recipients,omitempty"`
-	Caption    string           `json:"caption,omitempty"`
+	// GroupID posts to this group ("<id>@g.us") as a group status instead. Baileys only, without Recipients.
+	GroupID string `json:"groupId,omitempty"`
+	Caption string `json:"caption,omitempty"`
 }
 
 // SendVoiceStatusRequest posts an audio status as a voice note. It carries no
@@ -123,6 +129,8 @@ type SendVideoStatusRequest struct {
 type SendVoiceStatusRequest struct {
 	Audio      StatusMediaInput `json:"audio"`
 	Recipients []string         `json:"recipients,omitempty"`
+	// GroupID posts to this group ("<id>@g.us") as a group status instead. Baileys only, without Recipients.
+	GroupID string `json:"groupId,omitempty"`
 	// BackgroundColor as "#RRGGBB", rendered behind the voice-note bubble.
 	// Baileys only; whatsapp-web.js ignores it.
 	BackgroundColor string `json:"backgroundColor,omitempty"`

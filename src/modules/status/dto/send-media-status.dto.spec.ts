@@ -180,3 +180,19 @@ describe('status media precedence through the global validation options', () => 
     }
   });
 });
+
+describe('groupId of the media status posts', () => {
+  const media = { url: 'https://example.com/a' };
+
+  it.each([
+    [SendImageStatusDto, { image: media }],
+    [SendVideoStatusDto, { video: media }],
+    [SendVoiceStatusDto, { audio: media }],
+  ])('%p takes a group and nothing else', async (dto, body) => {
+    const failing = async (groupId: string): Promise<string[]> =>
+      (await validate(plainToInstance<object, object>(dto, { ...body, groupId }))).map(e => e.property);
+
+    expect(await failing('120363000000000000@g.us')).toEqual([]);
+    expect(await failing('628123456789@c.us')).toEqual(['groupId']);
+  });
+});

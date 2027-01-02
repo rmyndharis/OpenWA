@@ -10,13 +10,18 @@ import java.util.List;
  * mimetype defaults to {@code audio/ogg; codecs=opus}, the only format WhatsApp plays as one —
  * neither engine transcodes, so produce those bytes with {@code MediaResource.convertVoice}.
  */
-public record SendVoiceStatusRequest(StatusMediaInput audio, List<String> recipients, String backgroundColor) {
+public record SendVoiceStatusRequest(StatusMediaInput audio, List<String> recipients, String backgroundColor, String groupId) {
+    /** Back-compat constructor for callers written before {@code groupId} existed; leaves it unset. */
+    public SendVoiceStatusRequest(StatusMediaInput audio, List<String> recipients, String backgroundColor) {
+        this(audio, recipients, backgroundColor, null);
+    }
+
     /**
      * Back-compat constructor for callers written before {@code backgroundColor} existed; leaves it
      * unset, which sends no colour.
      */
     public SendVoiceStatusRequest(StatusMediaInput audio, List<String> recipients) {
-        this(audio, recipients, null);
+        this(audio, recipients, null, null);
     }
 
     public static Builder builder() {
@@ -26,6 +31,7 @@ public record SendVoiceStatusRequest(StatusMediaInput audio, List<String> recipi
     public static final class Builder {
         private StatusMediaInput audio;
         private List<String> recipients;
+        private String groupId;
         private String backgroundColor;
 
         /** Media payload: provide {@code url} OR {@code base64}. */
@@ -40,6 +46,12 @@ public record SendVoiceStatusRequest(StatusMediaInput audio, List<String> recipi
             return this;
         }
 
+        /** Post to this group ({@code <id>@g.us}) as a group status instead. Baileys only, without recipients. */
+        public Builder groupId(String v) {
+            this.groupId = v;
+            return this;
+        }
+
         /** Background colour as {@code #RRGGBB}, behind the voice-note bubble. Baileys only. */
         public Builder backgroundColor(String v) {
             this.backgroundColor = v;
@@ -47,7 +59,7 @@ public record SendVoiceStatusRequest(StatusMediaInput audio, List<String> recipi
         }
 
         public SendVoiceStatusRequest build() {
-            return new SendVoiceStatusRequest(audio, recipients, backgroundColor);
+            return new SendVoiceStatusRequest(audio, recipients, backgroundColor, groupId);
         }
     }
 }

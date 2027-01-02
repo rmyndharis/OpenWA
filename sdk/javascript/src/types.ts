@@ -1500,6 +1500,8 @@ export interface SendTextStatusRequest {
   text: string;
   /** Recipient JIDs. Required on the Baileys engine (absent/empty → 400); omit on whatsapp-web.js, which broadcasts instead. */
   recipients?: string[];
+  /** Post to this group (`<id>@g.us`) as a group status instead. Baileys only, without `recipients`; whatsapp-web.js answers 501. */
+  groupId?: string;
   /** Hex background color, e.g. `#25D366`. */
   backgroundColor?: string;
   /**
@@ -1526,6 +1528,8 @@ export interface SendImageStatusRequest {
   image: StatusMediaInput;
   /** Recipient JIDs. Required on the Baileys engine (absent/empty → 400); omit on whatsapp-web.js, which broadcasts instead. */
   recipients?: string[];
+  /** Post to this group (`<id>@g.us`) as a group status instead. Baileys only, without `recipients`; whatsapp-web.js answers 501. */
+  groupId?: string;
   caption?: string;
 }
 
@@ -1534,6 +1538,8 @@ export interface SendVideoStatusRequest {
   video: StatusMediaInput;
   /** Recipient JIDs. Required on the Baileys engine (absent/empty → 400); omit on whatsapp-web.js, which broadcasts instead. */
   recipients?: string[];
+  /** Post to this group (`<id>@g.us`) as a group status instead. Baileys only, without `recipients`; whatsapp-web.js answers 501. */
+  groupId?: string;
   caption?: string;
 }
 
@@ -1547,6 +1553,8 @@ export interface SendVoiceStatusRequest {
   audio: StatusMediaInput;
   /** Recipient JIDs. Required on the Baileys engine (absent/empty → 400); omit on whatsapp-web.js, which broadcasts instead. */
   recipients?: string[];
+  /** Post to this group (`<id>@g.us`) as a group status instead. Baileys only, without `recipients`; whatsapp-web.js answers 501. */
+  groupId?: string;
   /** Background colour as `#RRGGBB`, rendered behind the voice-note bubble. Baileys only; whatsapp-web.js ignores it. */
   backgroundColor?: string;
 }

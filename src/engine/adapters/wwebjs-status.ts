@@ -313,9 +313,15 @@ export class WwebjsStatus {
 
   /**
    * whatsapp-web.js has no way to limit a status to a list, so one posted with `recipients` would reach the account's
-   * whole status audience: people the caller meant to leave out. Refused, with nothing posted.
+   * whole status audience: people the caller meant to leave out. So would one meant for a group, which WhatsApp Web
+   * cannot post. Refused, with nothing posted.
    */
   private refuseRecipients(options: StatusPostOptions): void {
+    if (options.groupId !== undefined) {
+      throw markNothingSent(
+        new EngineNotSupportedError('postStatus(groupId: whatsapp-web.js cannot post a status to a group)'),
+      );
+    }
     if (!options.recipients?.length) return;
     throw markNothingSent(
       new EngineNotSupportedError(

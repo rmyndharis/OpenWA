@@ -14,6 +14,7 @@ import {
   MEDIA_URL_PROXY_503,
   MESSAGE_CHANGE_409,
   SESSION_NOT_STARTED_404,
+  STATUS_POST_403,
   STATUS_POST_409,
   STATUS_POST_500,
   STATUS_RECIPIENTS_501,
@@ -98,16 +99,21 @@ export class StatusController {
         summary: 'Baileys: to the people named, which it requires',
         value: { text: 'Out for delivery', backgroundColor: '#25D366', font: 0, recipients: ['628123456789@c.us'] },
       },
+      toGroup: {
+        summary: 'Baileys: to a group, as a group status',
+        value: { text: 'Out for delivery', groupId: '120363000000000000@g.us' },
+      },
     },
   })
   @ApiResponse({
     status: 201,
     description:
-      'Text status posted. Baileys posts it to the `recipients` given; whatsapp-web.js posts it to the ' +
+      'Text status posted. Baileys posts it to the `recipients` or the group given; whatsapp-web.js posts it to the ' +
       "account's status-privacy audience.",
     type: StatusResultDto,
   })
   @ApiResponse({ status: 400, description: 'Invalid request, or the post was blocked by a plugin.' })
+  @ApiResponse({ status: 403, description: STATUS_POST_403 })
   @ApiResponse({ status: 503, description: STATUS_POST_503 })
   @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 500, description: STATUS_POST_500 })
@@ -116,6 +122,7 @@ export class StatusController {
   async sendTextStatus(@Param('sessionId') sessionId: string, @Body() dto: SendTextStatusDto) {
     return this.statusService.postTextStatus(sessionId, dto.text, {
       recipients: dto.recipients,
+      groupId: dto.groupId,
       backgroundColor: dto.backgroundColor,
       font: dto.font,
     });
@@ -141,12 +148,16 @@ export class StatusController {
           recipients: ['628123456789@c.us'],
         },
       },
+      toGroup: {
+        summary: 'Baileys: to a group, as a group status',
+        value: { image: { url: 'https://example.com/banner.jpg' }, groupId: '120363000000000000@g.us' },
+      },
     },
   })
   @ApiResponse({
     status: 201,
     description:
-      'Image status posted. Baileys posts it to the `recipients` given; whatsapp-web.js posts it to the ' +
+      'Image status posted. Baileys posts it to the `recipients` or the group given; whatsapp-web.js posts it to the ' +
       "account's status-privacy audience.",
     type: StatusResultDto,
   })
@@ -157,6 +168,7 @@ export class StatusController {
       'post was blocked by a plugin.',
   })
   @ApiResponse({ status: 413, description: MEDIA_TOO_LARGE_413 })
+  @ApiResponse({ status: 403, description: STATUS_POST_403 })
   @ApiResponse({ status: 503, description: `${MEDIA_URL_PROXY_503} ${STATUS_POST_503}` })
   @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 500, description: STATUS_POST_500 })
@@ -165,6 +177,7 @@ export class StatusController {
   async sendImageStatus(@Param('sessionId') sessionId: string, @Body() dto: SendImageStatusDto) {
     return this.statusService.postImageStatus(sessionId, dto.image, {
       recipients: dto.recipients,
+      groupId: dto.groupId,
       caption: dto.caption,
     });
   }
@@ -185,12 +198,16 @@ export class StatusController {
         summary: 'Baileys: to the people named, which it requires',
         value: { video: { url: 'https://example.com/clip.mp4' }, caption: 'Demo', recipients: ['628123456789@c.us'] },
       },
+      toGroup: {
+        summary: 'Baileys: to a group, as a group status',
+        value: { video: { url: 'https://example.com/clip.mp4' }, groupId: '120363000000000000@g.us' },
+      },
     },
   })
   @ApiResponse({
     status: 201,
     description:
-      'Video status posted. Baileys posts it to the `recipients` given; whatsapp-web.js posts it to the ' +
+      'Video status posted. Baileys posts it to the `recipients` or the group given; whatsapp-web.js posts it to the ' +
       "account's status-privacy audience.",
     type: StatusResultDto,
   })
@@ -201,6 +218,7 @@ export class StatusController {
       'post was blocked by a plugin.',
   })
   @ApiResponse({ status: 413, description: MEDIA_TOO_LARGE_413 })
+  @ApiResponse({ status: 403, description: STATUS_POST_403 })
   @ApiResponse({ status: 503, description: `${MEDIA_URL_PROXY_503} ${STATUS_POST_503}` })
   @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 500, description: STATUS_POST_500 })
@@ -209,6 +227,7 @@ export class StatusController {
   async sendVideoStatus(@Param('sessionId') sessionId: string, @Body() dto: SendVideoStatusDto) {
     return this.statusService.postVideoStatus(sessionId, dto.video, {
       recipients: dto.recipients,
+      groupId: dto.groupId,
       caption: dto.caption,
     });
   }
@@ -233,6 +252,10 @@ export class StatusController {
           recipients: ['628123456789@c.us'],
         },
       },
+      toGroup: {
+        summary: 'Baileys: to a group, as a group status',
+        value: { audio: { url: 'https://example.com/voice.ogg' }, groupId: '120363000000000000@g.us' },
+      },
     },
   })
   @ApiResponse({
@@ -240,7 +263,7 @@ export class StatusController {
     description:
       'Voice status posted. WhatsApp plays a status voice note only as Ogg/Opus and neither engine ' +
       'transcodes, so convert first via POST /media/convert/voice. Baileys posts it to the `recipients` ' +
-      "given; whatsapp-web.js posts it to the account's status-privacy audience.",
+      "or the group given; whatsapp-web.js posts it to the account's status-privacy audience.",
     type: StatusResultDto,
   })
   @ApiResponse({
@@ -250,6 +273,7 @@ export class StatusController {
       'post was blocked by a plugin.',
   })
   @ApiResponse({ status: 413, description: MEDIA_TOO_LARGE_413 })
+  @ApiResponse({ status: 403, description: STATUS_POST_403 })
   @ApiResponse({ status: 503, description: `${MEDIA_URL_PROXY_503} ${STATUS_POST_503}` })
   @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 500, description: STATUS_POST_500 })
@@ -258,6 +282,7 @@ export class StatusController {
   async sendVoiceStatus(@Param('sessionId') sessionId: string, @Body() dto: SendVoiceStatusDto) {
     return this.statusService.postVoiceStatus(sessionId, dto.audio, {
       recipients: dto.recipients,
+      groupId: dto.groupId,
       backgroundColor: dto.backgroundColor,
     });
   }

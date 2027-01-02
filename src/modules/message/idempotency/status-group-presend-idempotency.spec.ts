@@ -310,6 +310,51 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
       expect(mocks.markFailed).toHaveBeenCalledWith('s1:k-bs-mid');
       expect(mocks.release).not.toHaveBeenCalled();
     });
+
+    it('releases the key and counts toward the breaker when WhatsApp refuses a group status with 403', async () => {
+      const settle = jest.fn();
+      const waitForMessage = jest
+        .fn()
+        .mockResolvedValueOnce({ tag: 'ack', attrs: { class: 'message', error: '479' } })
+        .mockResolvedValueOnce({ tag: 'ack', attrs: { class: 'message' } });
+      const socket = {
+        sendMessage: jest.fn().mockResolvedValue({ key: { id: '3EB0GRP' }, messageTimestamp: 1700000000 }),
+        waUploadToServer: jest.fn(),
+        waitForMessage,
+      } as unknown as WASocket;
+      const host = makeBaileysHost({
+        getSocket: jest.fn().mockReturnValue(socket),
+        getSocketOrNull: jest.fn().mockReturnValue(socket),
+        newChangeId: jest.fn().mockResolvedValue('3EB0GRP'),
+      });
+      const delegate = new BaileysStatus(host);
+      const { service, pacing } = makeStatusService({
+        postTextStatus: (text, opts) => delegate.postTextStatus(text, opts),
+      });
+      pacing.assertSendAllowed.mockResolvedValue(settle);
+      const { mocks, store } = makeStatefulIdempotencyStore();
+
+      const err = await runIdempotentSend(
+        store,
+        { sessionId: 's1', key: 'k-bs-grp-403', route: 'send-text', body: { text: 'hi', groupId: GID } },
+        () => service.postTextStatus('s1', 'hi', { groupId: GID }),
+      ).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(EngineRefusedError);
+      expect(provesNothingSent(err)).toBe(true);
+      expect(pacing.recordSendFailure).toHaveBeenCalledWith('s1');
+      expect(settle).toHaveBeenCalledTimes(1);
+      expect(mocks.release).toHaveBeenCalledWith('s1:k-bs-grp-403');
+      expect(mocks.markFailed).not.toHaveBeenCalled();
+
+      const retry = await runIdempotentSend(
+        store,
+        { sessionId: 's1', key: 'k-bs-grp-403', route: 'send-text', body: { text: 'hi', groupId: GID } },
+        () => service.postTextStatus('s1', 'hi', { groupId: GID }),
+      );
+      expect(retry.replayed).toBe(false);
+      expect(mocks.complete).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('WwebjsStatus via StatusService', () => {
