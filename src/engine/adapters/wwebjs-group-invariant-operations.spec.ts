@@ -191,7 +191,7 @@ describe('WhatsAppWebJsAdapter group operations when groupMetadata.update hits i
     await expect(adapter.deleteMessage(GROUP, 'M1', true)).resolves.toMatchObject({ id: 'M1' });
     await expect(adapter.pinMessage(GROUP, 'M1', 86400)).resolves.toBeUndefined();
     expect(react).toHaveBeenCalledWith('👍');
-    expect(edit).toHaveBeenCalledWith('edited');
+    expect(edit).toHaveBeenCalledWith('edited', { linkPreview: false });
     expect(del).toHaveBeenCalledWith(true);
     expect(pin).toHaveBeenCalledWith(86400);
   });

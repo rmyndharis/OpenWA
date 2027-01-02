@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   chat is learned later, or when a later part of the history sync brings that name again.
 - Baileys: a chat held under a privacy id is no longer listed by the masked phone number WhatsApp sends for it once the
   number is known, and that masked number is no longer reported as the `pushName` of the contact.
+- whatsapp-web.js: editing a message to a text or caption with a link works for an account that has link previews turned
+  off in its privacy settings, and when WhatsApp Web fails to look the preview up. `POST /api/sessions/:sessionId/messages/edit`
+  answered with an error then, and the message kept its old text. An edit no longer looks up a preview; the one
+  it found never reached the message. Thanks @Asadulelah.
 - whatsapp-web.js: a message deleted for everyone is cleared in the stored messages, and `message.revoked` names it in
   `revokedId`, also when another message changed on the page just before. The event then came without `revokedId`, and
   the deleted text stayed in `GET /api/sessions/:sessionId/messages`. Thanks @Asadulelah.

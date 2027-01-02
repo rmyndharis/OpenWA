@@ -7064,7 +7064,7 @@ describe('editMessage', () => {
     const edit = jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1700000002 });
     const adapter = ready(chatWith([{ id: { _serialized: 'M1', id: 'RAW1' }, edit }]));
     const res = await adapter.editMessage('628123456789@c.us', 'M1', 'new body');
-    expect(edit).toHaveBeenCalledWith('new body');
+    expect(edit).toHaveBeenCalledWith('new body', { linkPreview: false });
     expect(res).toEqual({ id: 'M1', timestamp: 1700000002 });
   });
 
@@ -7083,24 +7083,24 @@ describe('editMessage', () => {
     expect(res.engineChatId).toBe('99887766@lid');
   });
 
-  it('edit re-applies participant tags, and sends no options bag when none were asked for', async () => {
+  it('edit re-applies participant tags, and names none when none were asked for', async () => {
     const edit = jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1700000002 });
     const adapter = ready(chatWith([{ id: { _serialized: 'M1', id: 'RAW1' }, edit }]));
 
     await adapter.editMessage('628123456789@c.us', 'M1', 'new @62811', ['62811@c.us']);
-    expect(edit).toHaveBeenCalledWith('new @62811', { mentions: ['62811@c.us'] });
+    expect(edit).toHaveBeenCalledWith('new @62811', { linkPreview: false, mentions: ['62811@c.us'] });
 
-    // Control: without tags the library call keeps its single-argument shape.
+    // Control: without tags the library call names none.
     edit.mockClear();
     await adapter.editMessage('628123456789@c.us', 'M1', 'new body', []);
-    expect(edit).toHaveBeenCalledWith('new body');
+    expect(edit).toHaveBeenCalledWith('new body', { linkPreview: false });
   });
 
   it('also matches the bare id.id fallback (like deleteMessage)', async () => {
     const edit = jest.fn().mockResolvedValue({ id: { _serialized: 'true_628@c.us_RAW1' }, timestamp: 1700000002 });
     const adapter = ready(chatWith([{ id: { _serialized: 'true_628@c.us_RAW1', id: 'RAW1' }, edit }]));
     const res = await adapter.editMessage('628123456789@c.us', 'RAW1', 'new body');
-    expect(edit).toHaveBeenCalledWith('new body');
+    expect(edit).toHaveBeenCalledWith('new body', { linkPreview: false });
     expect(res.id).toBe('true_628@c.us_RAW1');
   });
 
