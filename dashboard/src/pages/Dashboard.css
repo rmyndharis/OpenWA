@@ -56,18 +56,18 @@
   position: relative;
   background: var(--bg-white);
   border-radius: 12px;
-  padding: 1.5rem;
+  padding: 1.375rem 1.5rem;
   box-shadow: var(--shadow-sm);
   border: 1px solid var(--border);
   min-width: 0;
   overflow: hidden;
   transition:
-    transform 0.2s ease,
-    box-shadow 0.2s ease;
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
 .dashboard .stat-card:hover {
-  transform: translateY(-2px);
+  border-color: var(--control-border);
   box-shadow: var(--shadow-md);
 }
 
@@ -75,7 +75,7 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 0.75rem;
+  margin-bottom: 0.625rem;
 }
 
 .dashboard .stat-icon {
@@ -85,31 +85,22 @@
 }
 
 .dashboard .stat-watermark {
-  position: absolute;
-  inset-inline-end: -10px;
-  bottom: -15px;
-  width: 96px;
-  height: 96px;
-  opacity: 0.04;
-  color: var(--text-primary);
-  transform: rotate(-15deg);
-  pointer-events: none;
-  z-index: 1;
+  display: none;
 }
 
 .dashboard .stat-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  font-size: 0.8125rem;
+  font-weight: 500;
   color: var(--text-secondary);
   position: relative;
   z-index: 2;
 }
 
 .dashboard .stat-value {
-  font-size: 2rem;
+  font-size: 1.875rem;
   font-weight: 700;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
   color: var(--text-primary);
   position: relative;
   z-index: 2;
