@@ -14,6 +14,7 @@ import {
   MEDIA_URL_PROXY_503,
   MESSAGE_CHANGE_409,
   SESSION_NOT_STARTED_404,
+  STATUS_POST_403,
   STATUS_POST_409,
   STATUS_POST_500,
   STATUS_RECIPIENTS_501,
@@ -112,6 +113,7 @@ export class StatusController {
     type: StatusResultDto,
   })
   @ApiResponse({ status: 400, description: 'Invalid request, or the post was blocked by a plugin.' })
+  @ApiResponse({ status: 403, description: STATUS_POST_403 })
   @ApiResponse({ status: 503, description: STATUS_POST_503 })
   @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 500, description: STATUS_POST_500 })
@@ -166,6 +168,7 @@ export class StatusController {
       'post was blocked by a plugin.',
   })
   @ApiResponse({ status: 413, description: MEDIA_TOO_LARGE_413 })
+  @ApiResponse({ status: 403, description: STATUS_POST_403 })
   @ApiResponse({ status: 503, description: `${MEDIA_URL_PROXY_503} ${STATUS_POST_503}` })
   @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 500, description: STATUS_POST_500 })
@@ -215,6 +218,7 @@ export class StatusController {
       'post was blocked by a plugin.',
   })
   @ApiResponse({ status: 413, description: MEDIA_TOO_LARGE_413 })
+  @ApiResponse({ status: 403, description: STATUS_POST_403 })
   @ApiResponse({ status: 503, description: `${MEDIA_URL_PROXY_503} ${STATUS_POST_503}` })
   @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 500, description: STATUS_POST_500 })
@@ -269,6 +273,7 @@ export class StatusController {
       'post was blocked by a plugin.',
   })
   @ApiResponse({ status: 413, description: MEDIA_TOO_LARGE_413 })
+  @ApiResponse({ status: 403, description: STATUS_POST_403 })
   @ApiResponse({ status: 503, description: `${MEDIA_URL_PROXY_503} ${STATUS_POST_503}` })
   @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 500, description: STATUS_POST_500 })

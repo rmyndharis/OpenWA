@@ -11,6 +11,9 @@ const logger = createLogger('SendingGate');
  */
 const PINNED_ROUTING_FIELDS = ['chatId', 'toChatId', 'fromChatId', 'quotedMessageId', 'messageId'] as const;
 
+/** StatusService routing fields under `input.options` that plugins may inspect but must never alter. */
+const PINNED_OPTION_FIELDS = ['recipients', 'groupId'] as const;
+
 /**
  * Where a send that is nothing but its text holds it, by type. A handler may rewrite that text, not take it away: the
  * send would go out empty. A bulk item is held to the same rule by `BulkMessageService.assertItemContent`.
@@ -92,10 +95,10 @@ export function sanitizeGateInputObject(raw: Record<string, unknown>): Record<st
 
 export interface PinnedRoutingSnapshot {
   fields: Array<{ field: string; present: boolean; value: unknown }>;
-  optionsRecipients: { present: boolean; value: unknown };
+  optionsFields: Array<{ field: string; present: boolean; value: unknown }>;
 }
 
-/** Capture caller-owned routing fields (including StatusService `options.recipients`) before running hooks. */
+/** Capture caller-owned routing fields (including StatusService `options.recipients` and `options.groupId`) before running hooks. */
 export function capturePinnedRouting(input: object): PinnedRoutingSnapshot {
   const original = input as Record<string, unknown>;
   const fields = PINNED_ROUTING_FIELDS.map(field => ({
@@ -104,18 +107,16 @@ export function capturePinnedRouting(input: object): PinnedRoutingSnapshot {
     value: original[field],
   }));
 
-  let optionsRecipients: { present: boolean; value: unknown } = { present: false, value: undefined };
-  if (Object.hasOwn(original, 'options') && isRecordObject(original.options)) {
-    const origOptions = original.options;
-    if (Object.hasOwn(origOptions, 'recipients') && origOptions.recipients !== undefined) {
-      optionsRecipients = {
-        present: true,
-        value: cloneHookData(origOptions.recipients),
-      };
-    }
-  }
+  const origOptions =
+    Object.hasOwn(original, 'options') && isRecordObject(original.options) ? original.options : undefined;
+  const optionsFields = PINNED_OPTION_FIELDS.map(field => ({
+    field,
+    present: origOptions !== undefined && Object.hasOwn(origOptions, field) && origOptions[field] !== undefined,
+    value:
+      origOptions !== undefined && Object.hasOwn(origOptions, field) ? cloneHookData(origOptions[field]) : undefined,
+  }));
 
-  return { fields, optionsRecipients };
+  return { fields, optionsFields };
 }
 
 /** Recursively sanitize a gated input object and restore/strip all pinned routing fields from `snapshot`. */
@@ -133,14 +134,20 @@ export function applyPinnedRouting(
   }
   if (Object.hasOwn(gated, 'options') && isRecordObject(gated.options)) {
     const gatedOptions = sanitizeGateInputObject(gated.options);
-    if (snapshot.optionsRecipients.present) {
-      gatedOptions.recipients = cloneHookData(snapshot.optionsRecipients.value);
-    } else {
-      delete gatedOptions.recipients;
+    for (const { field, present, value } of snapshot.optionsFields) {
+      if (present) {
+        gatedOptions[field] = cloneHookData(value);
+      } else {
+        delete gatedOptions[field];
+      }
     }
     gated.options = gatedOptions;
-  } else if (snapshot.optionsRecipients.present) {
-    gated.options = { recipients: cloneHookData(snapshot.optionsRecipients.value) };
+  } else {
+    const restored: Record<string, unknown> = {};
+    for (const { field, present, value } of snapshot.optionsFields) {
+      if (present) restored[field] = cloneHookData(value);
+    }
+    if (Object.keys(restored).length > 0) gated.options = restored;
   }
   return gated;
 }

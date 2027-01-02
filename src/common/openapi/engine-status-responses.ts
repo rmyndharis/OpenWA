@@ -157,12 +157,19 @@ export const CHANNEL_POST_ID_503 =
  * The same refusals on a Baileys status post. It has no recipient to look up,
  * so the text names the post and its Idempotency-Key handling.
  */
+/** `EngineRefusedError` (403) on a Baileys group status post WhatsApp refused. */
+export const STATUS_POST_403 =
+  'Key lacks OPERATOR role, or on Baileys WhatsApp refused the group status post (nothing was posted, and a ' +
+  'keyed post frees its `Idempotency-Key`).';
+
 export const STATUS_POST_503 =
   'On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was ' +
   'posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the ' +
   'outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). ' +
   'The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post ' +
-  'frees its `Idempotency-Key`).';
+  'frees its `Idempotency-Key`). For a group status, also when WhatsApp answers with a server error (5xx) or does ' +
+  'not confirm the post within 30 seconds (the post may have been published, and a keyed post keeps its ' +
+  '`Idempotency-Key` taken).';
 
 /** `EngineNotSupportedError` (501) on a status post that names recipients or a group on whatsapp-web.js. */
 export const STATUS_RECIPIENTS_501 =

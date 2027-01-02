@@ -12,6 +12,7 @@ import {
 } from './baileys-messaging';
 import { describeAudio, describeVideo } from './baileys-audio-probe';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { chatKind } from '../identity/wa-id';
@@ -261,11 +262,19 @@ export class BaileysStatus {
     this.host.rememberOwnSend(sent?.key?.id);
     if (sent?.key?.id) this.keep(sent.key.id, audience, sent.message);
     if (answer) {
-      await acceptedByWhatsApp(answer, this.queryBudgetMs, 'the group status', () =>
-        this.host.getSocketOrNull() === socket
-          ? undefined
-          : new EngineNotReadyError(CONNECTION_LOST_DURING_STATUS_POST),
-      );
+      try {
+        await acceptedByWhatsApp(answer, this.queryBudgetMs, 'the group status', () =>
+          this.host.getSocketOrNull() === socket
+            ? undefined
+            : new EngineNotReadyError(CONNECTION_LOST_DURING_STATUS_POST),
+        );
+      } catch (error) {
+        if (error instanceof EngineRefusedError || error instanceof EngineThrottledError) {
+          if (sent?.key?.id) this.audiences.delete(sent.key.id);
+          throw markNothingSent(error);
+        }
+        throw error;
+      }
     }
     return this.toStatusResult(sent);
   }

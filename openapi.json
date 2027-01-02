@@ -16348,7 +16348,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
+            "description": "Key lacks OPERATOR role, or on Baileys WhatsApp refused the group status post (nothing was posted, and a keyed post frees its `Idempotency-Key`). Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16408,7 +16408,7 @@
             }
           },
           "503": {
-            "description": "On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`).",
+            "description": "On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`). For a group status, also when WhatsApp answers with a server error (5xx) or does not confirm the post within 30 seconds (the post may have been published, and a keyed post keeps its `Idempotency-Key` taken).",
             "content": {
               "application/json": {
                 "schema": {
@@ -16520,7 +16520,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
+            "description": "Key lacks OPERATOR role, or on Baileys WhatsApp refused the group status post (nothing was posted, and a keyed post frees its `Idempotency-Key`). Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16590,7 +16590,7 @@
             }
           },
           "503": {
-            "description": "The session routes its `url` fetches through an egress proxy, and the fetch failed or timed out before any response arrived, so the request was not carried out. The proxy or the target behind it may be at fault; the gateway cannot tell which. Retryable, but a `503` that persists while the proxy works points at the `url`. Without a session proxy the same failure answers `400`. On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`).",
+            "description": "The session routes its `url` fetches through an egress proxy, and the fetch failed or timed out before any response arrived, so the request was not carried out. The proxy or the target behind it may be at fault; the gateway cannot tell which. Retryable, but a `503` that persists while the proxy works points at the `url`. Without a session proxy the same failure answers `400`. On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`). For a group status, also when WhatsApp answers with a server error (5xx) or does not confirm the post within 30 seconds (the post may have been published, and a keyed post keeps its `Idempotency-Key` taken).",
             "content": {
               "application/json": {
                 "schema": {
@@ -16702,7 +16702,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
+            "description": "Key lacks OPERATOR role, or on Baileys WhatsApp refused the group status post (nothing was posted, and a keyed post frees its `Idempotency-Key`). Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16772,7 +16772,7 @@
             }
           },
           "503": {
-            "description": "The session routes its `url` fetches through an egress proxy, and the fetch failed or timed out before any response arrived, so the request was not carried out. The proxy or the target behind it may be at fault; the gateway cannot tell which. Retryable, but a `503` that persists while the proxy works points at the `url`. Without a session proxy the same failure answers `400`. On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`).",
+            "description": "The session routes its `url` fetches through an egress proxy, and the fetch failed or timed out before any response arrived, so the request was not carried out. The proxy or the target behind it may be at fault; the gateway cannot tell which. Retryable, but a `503` that persists while the proxy works points at the `url`. Without a session proxy the same failure answers `400`. On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`). For a group status, also when WhatsApp answers with a server error (5xx) or does not confirm the post within 30 seconds (the post may have been published, and a keyed post keeps its `Idempotency-Key` taken).",
             "content": {
               "application/json": {
                 "schema": {
@@ -16884,7 +16884,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
+            "description": "Key lacks OPERATOR role, or on Baileys WhatsApp refused the group status post (nothing was posted, and a keyed post frees its `Idempotency-Key`). Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16954,7 +16954,7 @@
             }
           },
           "503": {
-            "description": "The session routes its `url` fetches through an egress proxy, and the fetch failed or timed out before any response arrived, so the request was not carried out. The proxy or the target behind it may be at fault; the gateway cannot tell which. Retryable, but a `503` that persists while the proxy works points at the `url`. Without a session proxy the same failure answers `400`. On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`).",
+            "description": "The session routes its `url` fetches through an egress proxy, and the fetch failed or timed out before any response arrived, so the request was not carried out. The proxy or the target behind it may be at fault; the gateway cannot tell which. Retryable, but a `503` that persists while the proxy works points at the `url`. Without a session proxy the same failure answers `400`. On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`). For a group status, also when WhatsApp answers with a server error (5xx) or does not confirm the post within 30 seconds (the post may have been published, and a keyed post keeps its `Idempotency-Key` taken).",
             "content": {
               "application/json": {
                 "schema": {

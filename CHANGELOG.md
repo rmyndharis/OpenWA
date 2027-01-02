@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: the four status posts take a `groupId` and post to that group as a group status, which
   `DELETE /api/sessions/{sessionId}/status/{id}` takes down again. The post waits for WhatsApp to accept it, and answers
   `403` when it is refused. whatsapp-web.js cannot post one and answers `501`. The SDK request types carry the field.
+  Thanks @mi3lix9.
 
 ### Fixed
 

@@ -325,6 +325,82 @@ describe('applySendingGate', () => {
     });
   });
 
+  it('pins StatusService options.groupId against rewrites, deletion, and injection while preserving other option edits', async () => {
+    const hm = new HookManager();
+    const seenByModerator: unknown[] = [];
+
+    hm.register(
+      'rewriter',
+      'message:sending',
+      ctx => {
+        const data = ctx.data as { input: { text: string; options?: Record<string, unknown> } };
+        return Promise.resolve({
+          continue: true,
+          data: {
+            ...data,
+            input: {
+              text: 'edited-status',
+              options: { ...data.input.options, backgroundColor: '#000000', groupId: '999999@g.us' },
+            },
+          },
+        });
+      },
+      10,
+    );
+    hm.register(
+      'moderator',
+      'message:sending',
+      ctx => {
+        const data = ctx.data as { input: { options?: { groupId?: unknown } } };
+        seenByModerator.push(data.input.options?.groupId);
+        return Promise.resolve({ continue: true, data });
+      },
+      20,
+    );
+
+    const withGroup = await applySendingGate(
+      hm,
+      's1',
+      'status-text',
+      { text: 'orig', options: { groupId: '120363000000000000@g.us', backgroundColor: '#ffffff' } },
+      'StatusService',
+    );
+    expect(seenByModerator).toEqual(['120363000000000000@g.us']);
+    expect(withGroup).toEqual({
+      text: 'edited-status',
+      options: { groupId: '120363000000000000@g.us', backgroundColor: '#000000' },
+    });
+
+    seenByModerator.length = 0;
+    const withoutGroup = await applySendingGate(
+      hm,
+      's1',
+      'status-text',
+      { text: 'orig', options: { recipients: ['alice@c.us'], backgroundColor: '#ffffff' } },
+      'StatusService',
+    );
+    expect(seenByModerator).toEqual([undefined]);
+    expect(withoutGroup).toEqual({
+      text: 'edited-status',
+      options: { recipients: ['alice@c.us'], backgroundColor: '#000000' },
+    });
+    expect(Object.hasOwn(withoutGroup.options, 'groupId')).toBe(false);
+
+    const dropOptionsHm = new HookManager();
+    dropOptionsHm.register('dropper', 'message:sending', ctx => {
+      const data = ctx.data as { input: Record<string, unknown> };
+      return Promise.resolve({ continue: true, data: { ...data, input: { text: 'dropped' } } });
+    });
+    const preserved = await applySendingGate(
+      dropOptionsHm,
+      's1',
+      'status-text',
+      { text: 'orig', options: { groupId: '120363000000000000@g.us' } },
+      'StatusService',
+    );
+    expect(preserved).toEqual({ text: 'dropped', options: { groupId: '120363000000000000@g.us' } });
+  });
+
   it('fails closed when a plugin returns a payload nested deeper than MAX_SANITIZE_DEPTH', async () => {
     let deep: Record<string, unknown> = { leaf: 'x' };
     for (let i = 0; i < 70; i++) {

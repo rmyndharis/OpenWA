@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
 import { BaileysStatus, type BaileysStatusHost } from './baileys-status';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { BAILEYS_QUERY_BUDGET_MS } from './baileys-query-deadline';
 
@@ -263,7 +264,29 @@ describe('BaileysStatus posts to a group', () => {
     const { status, socket } = makeStatus(sendMessage);
     socket.waitForMessage.mockResolvedValue({ tag: 'ack', attrs: { class: 'message', error: '479' } });
 
-    await expect(status.postTextStatus('hello', { groupId: GROUP })).rejects.toThrow(EngineRefusedError);
+    const error: unknown = await status.postTextStatus('hello', { groupId: GROUP }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(EngineRefusedError);
+    expect(provesNothingSent(error)).toBe(true);
+    expect(status.posted('3EB0CHANGE')).toBeUndefined();
+  });
+
+  it('forgets a group status WhatsApp rate-limited, and keeps one WhatsApp never answered', async () => {
+    const sendMessage = jest
+      .fn()
+      .mockResolvedValue({ key: { id: '3EB0CHANGE' }, message: { groupStatusMessageV2: {} } });
+    const { status, socket } = makeStatus(sendMessage);
+
+    socket.waitForMessage.mockResolvedValueOnce({ tag: 'ack', attrs: { class: 'message', error: '429' } });
+    const throttled: unknown = await status.postTextStatus('hello', { groupId: GROUP }).catch((e: unknown) => e);
+    expect(throttled).toBeInstanceOf(EngineThrottledError);
+    expect(provesNothingSent(throttled)).toBe(true);
+    expect(status.posted('3EB0CHANGE')).toBeUndefined();
+
+    socket.waitForMessage.mockRejectedValueOnce(new Error('no answer'));
+    const unanswered: unknown = await status.postTextStatus('hello', { groupId: GROUP }).catch((e: unknown) => e);
+    expect(unanswered).toBeInstanceOf(EngineTransportError);
+    expect(provesNothingSent(unanswered)).toBe(false);
+    expect(status.posted('3EB0CHANGE')).toMatchObject({ group: GROUP });
   });
 
   it.each([
